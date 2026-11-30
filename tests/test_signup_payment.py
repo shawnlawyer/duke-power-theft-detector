@@ -78,7 +78,7 @@ def paid_session(reference, **changes):
         "subscription": {"id": "sub_123", "status": "active", "current_period_end": 1784505600},
         "payment_intent": {"id": "pi_123", "charges": {"data": [{"receipt_url": "https://pay.stripe.com/receipts/test"}]}},
         "payment_status": "paid",
-        "amount_total": 23988,
+        "amount_total": 9999,
         "currency": "usd",
         "metadata": {"plan_id": "home"},
         **changes,

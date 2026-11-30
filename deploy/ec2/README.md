@@ -23,6 +23,7 @@ The current control status and remaining enterprise gates are tracked in `ENTERP
    - `STRIPE_SECRET_KEY`
    - `STRIPE_WEBHOOK_SECRET`
    - `STRIPE_PRICE_HOME`
+   - `STRIPE_PRICE_HOME_MONTHLY`
    - `STRIPE_PRICE_REVIEW`
 4. Create the host folders and give them to the container user. The image runs as the unprivileged `app` user, uid/gid `10001`, so the bind-mounted host folders must be owned (or at least writable) by uid `10001`:
 
@@ -53,7 +54,7 @@ sudo systemctl enable --now home-energy-watch-utility-sync.timer
    - `POWER_PUBLIC_BASE_URL=https://app.homeenergywatch.com`
    - `POWER_MARKETING_BASE_URL=https://homeenergywatch.com`
 
-Billing uses direct backend Stripe Checkout. Store `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and the annual `STRIPE_PRICE_HOME` only in the ignored production env file or approved secret store. Each account is billed $239.88 per year. Checkout remains closed unless `POWER_BILLING_ENABLED=true`; do not enable it until the annual Stripe Price ID has been installed for Home Energy Watch. Configure the Stripe webhook endpoint as `https://app.homeenergywatch.com/stripe/webhook`.
+Billing uses direct backend Stripe Checkout. Store `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and the yearly `STRIPE_PRICE_HOME` ($99.99) and monthly `STRIPE_PRICE_HOME_MONTHLY` ($9.99) only in the ignored production env file or approved secret store. Each account is billed $9.99 per month or $99.99 per year, chosen at checkout. Checkout remains closed unless `POWER_BILLING_ENABLED=true`; do not enable it until both Stripe Price IDs have been installed for Home Energy Watch. Configure the Stripe webhook endpoint as `https://app.homeenergywatch.com/stripe/webhook`.
 
 Set `POWER_ENV=production`, use a unique `POWER_APP_SECRET` of at least 32 characters, and generate a dedicated Fernet key for `POWER_DATA_ENCRYPTION_KEY`:
 

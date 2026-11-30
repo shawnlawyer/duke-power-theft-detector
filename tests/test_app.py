@@ -48,6 +48,7 @@ def configure_tmp_paths(tmp_path, monkeypatch):
     monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
     monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
     monkeypatch.delenv("STRIPE_PRICE_HOME", raising=False)
+    monkeypatch.delenv("STRIPE_PRICE_HOME_MONTHLY", raising=False)
     monkeypatch.delenv("STRIPE_PRICE_REVIEW", raising=False)
     monkeypatch.delenv("STRIPE_PRICE_AGENCY", raising=False)
     monkeypatch.setenv(
@@ -2834,11 +2835,14 @@ def test_billing_plans_do_not_publish_unapproved_prices(monkeypatch):
     plans = app.list_billing_plans()
     home = next(plan for plan in plans if plan["id"] == "home")
 
-    assert len(plans) == 1
-    assert home["annual_price_label"] == "$239.88 / year"
-    assert home["billing_interval"] == "year"
-    assert home["account_limit"] == 1
-    assert home["payment_ready"] is False
+    monthly = next(plan for plan in plans if plan["id"] == "home-monthly")
+
+    assert [plan["id"] for plan in plans] == ["home-monthly", "home"]
+    assert (home["price_label"], home["unit_amount"], home["billing_interval"]) == ("$99.99 / year", 9999, "year")
+    assert (monthly["price_label"], monthly["unit_amount"], monthly["billing_interval"]) == ("$9.99 / month", 999, "month")
+    assert monthly["stripe_price_env"] == "STRIPE_PRICE_HOME_MONTHLY"
+    assert home["account_limit"] == monthly["account_limit"] == 1
+    assert home["payment_ready"] is False and monthly["payment_ready"] is False
 
 
 def test_customer_signup_saves_selected_billing_plan(tmp_path, monkeypatch):
@@ -2933,7 +2937,7 @@ class FakeStripeCheckout:
 
 
 class FakeStripePrice:
-    retrieve_result = {"active": True, "unit_amount": 23988, "currency": "usd", "recurring": {"interval": "year", "interval_count": 1}, "livemode": False}
+    retrieve_result = {"active": True, "unit_amount": 9999, "currency": "usd", "recurring": {"interval": "year", "interval_count": 1}, "livemode": False}
 
     @classmethod
     def retrieve(cls, _price_id):
@@ -3017,7 +3021,7 @@ class FakeStripe:
 
 
 def install_fake_stripe(monkeypatch):
-    FakeStripePrice.retrieve_result = {"active": True, "unit_amount": 23988, "currency": "usd", "recurring": {"interval": "year", "interval_count": 1}, "livemode": False}
+    FakeStripePrice.retrieve_result = {"active": True, "unit_amount": 9999, "currency": "usd", "recurring": {"interval": "year", "interval_count": 1}, "livemode": False}
     FakeStripeCheckoutSession.calls = []
     FakeStripeCheckoutSession.retrieve_result = None
     FakeStripeBillingPortalSession.calls = []
@@ -3132,9 +3136,15 @@ def test_customer_checkout_rejects_monthly_price(tmp_path, monkeypatch):
         "active": True, "unit_amount": 1900, "currency": "usd",
         "recurring": {"interval": "month", "interval_count": 1}, "livemode": False,
     }
-    with pytest.raises(ValueError, match="Home Watch price is not configured"):
+    monkeypatch.setenv("STRIPE_PRICE_HOME_MONTHLY", "price_home_monthly")
+    with pytest.raises(ValueError, match="Home Watch Yearly price is not configured"):
         app.create_customer_checkout_session(customer, "home", "https://app.homeenergywatch.com", "duke-checkout")
+    with pytest.raises(ValueError, match="Home Watch Monthly price is not configured"):
+        app.create_customer_checkout_session(customer, "home-monthly", "https://app.homeenergywatch.com", "duke-checkout")
     assert FakeStripeCheckoutSession.calls == []
+    FakeStripePrice.retrieve_result = {**FakeStripePrice.retrieve_result, "unit_amount": 999}
+    app.create_customer_checkout_session(customer, "home-monthly", "https://app.homeenergywatch.com", "duke-checkout")
+    assert len(FakeStripeCheckoutSession.calls) == 1
 
 
 def test_customer_checkout_redirects_to_stripe_checkout_session(tmp_path, monkeypatch):
@@ -3420,8 +3430,8 @@ def test_marketing_host_renders_public_homepage(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert b"Every kilowatt tells a story. Understand yours." in response.data
     assert b"From your utility data to everyday clarity." in response.data
-    assert b"$239.88" in response.data and b"Home Watch" in response.data
-    assert b"/month" not in response.data
+    assert b"$99.99" in response.data and b"$9.99" in response.data and b"Home Watch" in response.data
+    assert b"/month" in response.data and b"/year" in response.data
     # Sample figures are labelled, and no cost estimate is claimed.
     assert b"Sample data" in response.data
     assert b"Est. cost" not in response.data
@@ -3536,10 +3546,10 @@ def test_marketing_pricing_page_uses_public_copy(tmp_path, monkeypatch):
 
     assert response.status_code == 200
     assert b"Find the right view of your energy." in response.data
-    assert b"$239.88" in response.data
-    assert b"billed annually" in response.data
+    assert b"$99.99" in response.data and b"$9.99" in response.data
+    assert b"$9.99 a month or $99.99 a year" in response.data
     assert b"signup?plan_id=home" in response.data
-    for name in (b"Essential", b"<h3>Plus</h3>", b"<h3>Professional</h3>", b"/month"):
+    for name in (b"Essential", b"<h3>Plus</h3>", b"<h3>Professional</h3>", b"$239.88"):
         assert name not in response.data
     assert b"commission access is free, with read-only review" in response.data
     assert b"Pricing being finalized" not in response.data
