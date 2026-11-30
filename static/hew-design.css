@@ -1555,3 +1555,35 @@ body.hew-app {
   .hew-press-about { grid-template-columns: 1fr; gap: 16px; }
   .hew-press-grid, .hew-press-brand { grid-template-columns: 1fr; }
 }
+
+/* Voice home inventory */
+.hew-app .voice-inventory { margin: 18px 0; padding: 18px; border: 1px solid var(--hew-teal-100); border-radius: var(--hew-radius); background: var(--hew-teal-50); }
+.hew-app .voice-inventory-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.hew-app .voice-inventory-head h3 { margin: 2px 0 6px; }
+.hew-app .voice-controls { display: flex; gap: 8px; }
+.hew-app .voice-controls button { display: inline-flex; align-items: center; gap: 8px; }
+.hew-app .voice-controls .hew-icon { width: 18px; height: 18px; }
+.hew-app .voice-status { margin: 10px 0; color: var(--hew-ink-2); font-size: 0.9rem; }
+.hew-app .voice-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 16px; }
+.hew-app .voice-transcript { max-height: 360px; overflow-y: auto; display: grid; gap: 8px; align-content: start; }
+.hew-app .voice-transcript:empty { display: none; }
+.hew-app .voice-line { padding: 8px 12px; border-radius: 12px; background: var(--hew-surface); max-width: 92%; }
+.hew-app .voice-line.is-user { justify-self: end; background: var(--hew-forest-900); color: #fff; }
+.hew-app .voice-line span { display: block; font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7; }
+.hew-app .voice-line p { margin: 2px 0 0; }
+.hew-app .voice-proposals { display: grid; gap: 10px; align-content: start; }
+.hew-app .voice-proposals-title { margin: 0; font-weight: 600; }
+.hew-app .voice-item { margin: 0; padding: 12px; border: 1px solid var(--hew-line); border-radius: var(--hew-radius-sm); background: var(--hew-surface); display: grid; grid-template-columns: auto minmax(0, 2fr) minmax(70px, 0.7fr) minmax(90px, 1fr); gap: 8px 10px; align-items: end; }
+.hew-app .voice-item label { display: grid; gap: 4px; font-size: 0.8rem; color: var(--hew-ink-2); }
+.hew-app .voice-item > input[type="checkbox"] { align-self: center; width: 18px; height: 18px; }
+.hew-app .voice-item .voice-item-check { grid-column: 2 / -1; display: flex; align-items: center; gap: 6px; }
+.hew-app .voice-item-meta { grid-column: 2 / -1; margin: 0; font-size: 0.78rem; color: var(--hew-ink-3); }
+.hew-app .voice-proposal-actions { display: flex; align-items: center; gap: 12px; }
+.hew-app .voice-type-form { display: flex; gap: 8px; margin-top: 12px; }
+.hew-app .voice-type-form input { flex: 1; }
+@media (max-width: 860px) {
+  .hew-app .voice-panes { grid-template-columns: 1fr; }
+  .hew-app .voice-item { grid-template-columns: auto 1fr 1fr; }
+  .hew-app .voice-item label:nth-of-type(1) { grid-column: 2 / -1; }
+}
+.hew-app .voice-inventory [hidden] { display: none !important; }

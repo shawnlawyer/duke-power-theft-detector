@@ -1,0 +1,925 @@
+{
+ "version": 1,
+ "items": [
+  {
+   "label": "Refrigerator",
+   "watts_each": 150,
+   "always_on": true,
+   "words": [
+    "refrigerator",
+    "fridge",
+    "icebox"
+   ]
+  },
+  {
+   "label": "Small refrigerator",
+   "watts_each": 100,
+   "always_on": true,
+   "words": [
+    "mini fridge",
+    "small fridge",
+    "dorm fridge",
+    "beverage fridge",
+    "wine fridge",
+    "wine cooler",
+    "bar fridge"
+   ]
+  },
+  {
+   "label": "Freezer",
+   "watts_each": 200,
+   "always_on": true,
+   "words": [
+    "freezer",
+    "chest freezer",
+    "upright freezer",
+    "deep freezer"
+   ]
+  },
+  {
+   "label": "Ice maker",
+   "watts_each": 150,
+   "always_on": true,
+   "words": [
+    "ice maker",
+    "ice machine"
+   ]
+  },
+  {
+   "label": "Router",
+   "watts_each": 15,
+   "always_on": true,
+   "words": [
+    "router",
+    "wifi",
+    "wi-fi",
+    "mesh"
+   ]
+  },
+  {
+   "label": "Modem",
+   "watts_each": 15,
+   "always_on": true,
+   "words": [
+    "modem"
+   ]
+  },
+  {
+   "label": "Network switch or server",
+   "watts_each": 150,
+   "always_on": true,
+   "words": [
+    "server",
+    "network switch",
+    "nas",
+    "network rack",
+    "home server"
+   ]
+  },
+  {
+   "label": "Security camera",
+   "watts_each": 10,
+   "always_on": true,
+   "words": [
+    "security camera",
+    "camera",
+    "doorbell camera",
+    "video doorbell"
+   ]
+  },
+  {
+   "label": "Security system",
+   "watts_each": 20,
+   "always_on": true,
+   "words": [
+    "alarm system",
+    "security system",
+    "alarm panel"
+   ]
+  },
+  {
+   "label": "Smart speaker",
+   "watts_each": 5,
+   "always_on": true,
+   "words": [
+    "smart speaker",
+    "alexa",
+    "echo",
+    "google home",
+    "homepod"
+   ]
+  },
+  {
+   "label": "LED light bulb",
+   "watts_each": 10,
+   "always_on": false,
+   "words": [
+    "led bulb",
+    "light bulb",
+    "bulb",
+    "lamp",
+    "light"
+   ]
+  },
+  {
+   "label": "Ceiling light fixture",
+   "watts_each": 60,
+   "always_on": false,
+   "words": [
+    "ceiling light",
+    "light fixture",
+    "overhead light",
+    "chandelier"
+   ]
+  },
+  {
+   "label": "Kitchen light",
+   "watts_each": 60,
+   "always_on": false,
+   "words": [
+    "kitchen light"
+   ]
+  },
+  {
+   "label": "Bathroom light",
+   "watts_each": 40,
+   "always_on": false,
+   "words": [
+    "bathroom light",
+    "vanity light"
+   ]
+  },
+  {
+   "label": "Bedroom light",
+   "watts_each": 40,
+   "always_on": false,
+   "words": [
+    "bedroom light"
+   ]
+  },
+  {
+   "label": "Garage light",
+   "watts_each": 60,
+   "always_on": false,
+   "words": [
+    "garage light",
+    "shop light"
+   ]
+  },
+  {
+   "label": "Outdoor light",
+   "watts_each": 60,
+   "always_on": false,
+   "words": [
+    "outdoor light",
+    "porch light",
+    "flood light",
+    "floodlight",
+    "yard light",
+    "security light"
+   ]
+  },
+  {
+   "label": "Holiday lights",
+   "watts_each": 200,
+   "always_on": false,
+   "words": [
+    "christmas lights",
+    "holiday lights",
+    "string lights",
+    "decorations"
+   ]
+  },
+  {
+   "label": "Stove light",
+   "watts_each": 40,
+   "always_on": false,
+   "words": [
+    "stove light"
+   ]
+  },
+  {
+   "label": "Range hood fan",
+   "watts_each": 150,
+   "always_on": false,
+   "words": [
+    "range hood",
+    "vent hood",
+    "hood fan"
+   ]
+  },
+  {
+   "label": "Ceiling fan",
+   "watts_each": 75,
+   "always_on": false,
+   "words": [
+    "ceiling fan"
+   ]
+  },
+  {
+   "label": "Bathroom exhaust fan",
+   "watts_each": 50,
+   "always_on": false,
+   "words": [
+    "exhaust fan",
+    "bathroom fan"
+   ]
+  },
+  {
+   "label": "Box fan",
+   "watts_each": 75,
+   "always_on": false,
+   "words": [
+    "box fan",
+    "floor fan",
+    "tower fan",
+    "desk fan",
+    "fan"
+   ]
+  },
+  {
+   "label": "Attic fan",
+   "watts_each": 400,
+   "always_on": false,
+   "words": [
+    "attic fan",
+    "whole house fan",
+    "whole-house fan"
+   ]
+  },
+  {
+   "label": "Electric stove or range",
+   "watts_each": 3000,
+   "always_on": false,
+   "words": [
+    "stove",
+    "range",
+    "cooktop",
+    "induction"
+   ]
+  },
+  {
+   "label": "Electric oven",
+   "watts_each": 2500,
+   "always_on": false,
+   "words": [
+    "oven",
+    "wall oven"
+   ]
+  },
+  {
+   "label": "Microwave",
+   "watts_each": 1200,
+   "always_on": false,
+   "words": [
+    "microwave"
+   ]
+  },
+  {
+   "label": "Toaster oven",
+   "watts_each": 1500,
+   "always_on": false,
+   "words": [
+    "toaster oven",
+    "air fryer",
+    "convection oven"
+   ]
+  },
+  {
+   "label": "Dishwasher",
+   "watts_each": 1200,
+   "always_on": false,
+   "words": [
+    "dishwasher"
+   ]
+  },
+  {
+   "label": "Garbage disposal",
+   "watts_each": 500,
+   "always_on": false,
+   "words": [
+    "garbage disposal",
+    "disposal"
+   ]
+  },
+  {
+   "label": "Toaster",
+   "watts_each": 1200,
+   "always_on": false,
+   "words": [
+    "toaster"
+   ]
+  },
+  {
+   "label": "Coffee maker",
+   "watts_each": 1000,
+   "always_on": false,
+   "words": [
+    "coffee maker",
+    "coffee machine",
+    "espresso",
+    "keurig"
+   ]
+  },
+  {
+   "label": "Electric kettle",
+   "watts_each": 1500,
+   "always_on": false,
+   "words": [
+    "kettle"
+   ]
+  },
+  {
+   "label": "Slow cooker",
+   "watts_each": 250,
+   "always_on": false,
+   "words": [
+    "slow cooker",
+    "crock pot",
+    "crockpot",
+    "instant pot",
+    "pressure cooker",
+    "rice cooker"
+   ]
+  },
+  {
+   "label": "Blender",
+   "watts_each": 500,
+   "always_on": false,
+   "words": [
+    "blender",
+    "mixer",
+    "food processor"
+   ]
+  },
+  {
+   "label": "Washing machine",
+   "watts_each": 500,
+   "always_on": false,
+   "words": [
+    "washing machine",
+    "washer",
+    "clothes washer"
+   ]
+  },
+  {
+   "label": "Electric dryer",
+   "watts_each": 5000,
+   "always_on": false,
+   "words": [
+    "dryer",
+    "clothes dryer"
+   ]
+  },
+  {
+   "label": "Washer-dryer combo",
+   "watts_each": 1200,
+   "always_on": false,
+   "words": [
+    "washer dryer combo",
+    "washer-dryer",
+    "all-in-one washer"
+   ]
+  },
+  {
+   "label": "Iron",
+   "watts_each": 1200,
+   "always_on": false,
+   "words": [
+    "iron",
+    "steamer"
+   ]
+  },
+  {
+   "label": "Hair dryer",
+   "watts_each": 1500,
+   "always_on": false,
+   "words": [
+    "hair dryer",
+    "blow dryer",
+    "hair straightener",
+    "curling iron"
+   ]
+  },
+  {
+   "label": "Television",
+   "watts_each": 100,
+   "always_on": false,
+   "words": [
+    "television",
+    "tv",
+    "t.v."
+   ]
+  },
+  {
+   "label": "Sound system",
+   "watts_each": 100,
+   "always_on": false,
+   "words": [
+    "sound bar",
+    "soundbar",
+    "stereo",
+    "receiver",
+    "speakers",
+    "subwoofer"
+   ]
+  },
+  {
+   "label": "Streaming box or cable box",
+   "watts_each": 20,
+   "always_on": true,
+   "words": [
+    "cable box",
+    "dvr",
+    "streaming box",
+    "roku",
+    "apple tv",
+    "satellite receiver"
+   ]
+  },
+  {
+   "label": "Desktop computer",
+   "watts_each": 150,
+   "always_on": false,
+   "words": [
+    "desktop",
+    "computer",
+    "pc",
+    "gaming computer",
+    "gaming pc"
+   ]
+  },
+  {
+   "label": "Laptop computer",
+   "watts_each": 65,
+   "always_on": false,
+   "words": [
+    "laptop",
+    "notebook computer",
+    "chromebook"
+   ]
+  },
+  {
+   "label": "Computer monitor",
+   "watts_each": 40,
+   "always_on": false,
+   "words": [
+    "monitor",
+    "screen"
+   ]
+  },
+  {
+   "label": "Printer",
+   "watts_each": 30,
+   "always_on": false,
+   "words": [
+    "printer",
+    "3d printer"
+   ]
+  },
+  {
+   "label": "Phone charger",
+   "watts_each": 10,
+   "always_on": false,
+   "words": [
+    "phone charger",
+    "charger",
+    "tablet"
+   ]
+  },
+  {
+   "label": "Game console",
+   "watts_each": 200,
+   "always_on": false,
+   "words": [
+    "game console",
+    "xbox",
+    "playstation",
+    "nintendo",
+    "switch"
+   ]
+  },
+  {
+   "label": "Space heater",
+   "watts_each": 1500,
+   "always_on": false,
+   "words": [
+    "space heater",
+    "portable heater",
+    "oil heater",
+    "radiant heater"
+   ]
+  },
+  {
+   "label": "Electric baseboard heater",
+   "watts_each": 1500,
+   "always_on": false,
+   "words": [
+    "baseboard heater",
+    "baseboard heat",
+    "wall heater"
+   ]
+  },
+  {
+   "label": "Electric heat strips",
+   "watts_each": 10000,
+   "always_on": false,
+   "words": [
+    "heat strip",
+    "heat strips",
+    "electric furnace",
+    "auxiliary heat",
+    "aux heat",
+    "emergency heat"
+   ]
+  },
+  {
+   "label": "Electric water heater",
+   "watts_each": 4500,
+   "always_on": false,
+   "words": [
+    "water heater",
+    "hot water heater",
+    "hot water tank"
+   ]
+  },
+  {
+   "label": "Heat pump water heater",
+   "watts_each": 500,
+   "always_on": false,
+   "words": [
+    "heat pump water heater",
+    "hybrid water heater"
+   ]
+  },
+  {
+   "label": "Electric tankless water heater",
+   "watts_each": 18000,
+   "always_on": false,
+   "words": [
+    "tankless water heater",
+    "tankless"
+   ]
+  },
+  {
+   "label": "Central air conditioner",
+   "watts_each": 3500,
+   "always_on": false,
+   "words": [
+    "central air",
+    "air conditioner",
+    "ac unit",
+    "a/c",
+    "condenser",
+    "air conditioning"
+   ]
+  },
+  {
+   "label": "Heat pump",
+   "watts_each": 4000,
+   "always_on": false,
+   "words": [
+    "heat pump",
+    "mini split",
+    "mini-split",
+    "ductless"
+   ]
+  },
+  {
+   "label": "Window air conditioner",
+   "watts_each": 900,
+   "always_on": false,
+   "words": [
+    "window unit",
+    "window ac",
+    "window air conditioner",
+    "portable air conditioner",
+    "portable ac"
+   ]
+  },
+  {
+   "label": "Furnace blower",
+   "watts_each": 500,
+   "always_on": false,
+   "words": [
+    "furnace",
+    "blower",
+    "air handler",
+    "gas furnace"
+   ]
+  },
+  {
+   "label": "Dehumidifier",
+   "watts_each": 500,
+   "always_on": false,
+   "words": [
+    "dehumidifier"
+   ]
+  },
+  {
+   "label": "Humidifier",
+   "watts_each": 50,
+   "always_on": false,
+   "words": [
+    "humidifier"
+   ]
+  },
+  {
+   "label": "Air purifier",
+   "watts_each": 50,
+   "always_on": false,
+   "words": [
+    "air purifier",
+    "air filter",
+    "hepa"
+   ]
+  },
+  {
+   "label": "Sump pump",
+   "watts_each": 1000,
+   "always_on": false,
+   "words": [
+    "sump pump"
+   ]
+  },
+  {
+   "label": "Well pump",
+   "watts_each": 1000,
+   "always_on": false,
+   "words": [
+    "well pump",
+    "well"
+   ]
+  },
+  {
+   "label": "Septic pump",
+   "watts_each": 500,
+   "always_on": false,
+   "words": [
+    "septic pump",
+    "septic",
+    "sewage pump",
+    "ejector pump"
+   ]
+  },
+  {
+   "label": "Pool pump",
+   "watts_each": 1500,
+   "always_on": false,
+   "words": [
+    "pool pump",
+    "pool"
+   ]
+  },
+  {
+   "label": "Pool heater",
+   "watts_each": 5500,
+   "always_on": false,
+   "words": [
+    "pool heater"
+   ]
+  },
+  {
+   "label": "Hot tub",
+   "watts_each": 6000,
+   "always_on": true,
+   "words": [
+    "hot tub",
+    "spa",
+    "jacuzzi"
+   ]
+  },
+  {
+   "label": "EV charger",
+   "watts_each": 7200,
+   "always_on": false,
+   "words": [
+    "ev charger",
+    "electric car",
+    "electric vehicle",
+    "car charger",
+    "tesla",
+    "level 2"
+   ]
+  },
+  {
+   "label": "Golf cart charger",
+   "watts_each": 1000,
+   "always_on": false,
+   "words": [
+    "golf cart"
+   ]
+  },
+  {
+   "label": "Electric lawn mower charger",
+   "watts_each": 300,
+   "always_on": false,
+   "words": [
+    "lawn mower",
+    "mower",
+    "leaf blower",
+    "weed eater",
+    "trimmer",
+    "battery charger"
+   ]
+  },
+  {
+   "label": "Garage door opener",
+   "watts_each": 400,
+   "always_on": false,
+   "words": [
+    "garage door",
+    "door opener"
+   ]
+  },
+  {
+   "label": "Air compressor",
+   "watts_each": 1500,
+   "always_on": false,
+   "words": [
+    "air compressor",
+    "compressor"
+   ]
+  },
+  {
+   "label": "Welder",
+   "watts_each": 5000,
+   "always_on": false,
+   "words": [
+    "welder"
+   ]
+  },
+  {
+   "label": "Shop tools",
+   "watts_each": 1500,
+   "always_on": false,
+   "words": [
+    "table saw",
+    "saw",
+    "shop tools",
+    "power tools",
+    "drill press",
+    "lathe",
+    "shop vac"
+   ]
+  },
+  {
+   "label": "Grow lights",
+   "watts_each": 600,
+   "always_on": false,
+   "words": [
+    "grow light",
+    "grow lights",
+    "grow tent",
+    "greenhouse light"
+   ]
+  },
+  {
+   "label": "Aquarium",
+   "watts_each": 150,
+   "always_on": true,
+   "words": [
+    "aquarium",
+    "fish tank",
+    "terrarium",
+    "reptile heat lamp",
+    "heat lamp"
+   ]
+  },
+  {
+   "label": "Pipe heat tape",
+   "watts_each": 300,
+   "always_on": true,
+   "words": [
+    "heat tape",
+    "pipe heater",
+    "heat cable",
+    "roof heat cable"
+   ]
+  },
+  {
+   "label": "Heated floor",
+   "watts_each": 1000,
+   "always_on": false,
+   "words": [
+    "heated floor",
+    "floor heat",
+    "radiant floor"
+   ]
+  },
+  {
+   "label": "Electric blanket",
+   "watts_each": 100,
+   "always_on": false,
+   "words": [
+    "electric blanket",
+    "heated blanket",
+    "heating pad"
+   ]
+  },
+  {
+   "label": "Medical equipment",
+   "watts_each": 300,
+   "always_on": true,
+   "words": [
+    "cpap",
+    "oxygen concentrator",
+    "medical equipment",
+    "hospital bed"
+   ]
+  },
+  {
+   "label": "Treadmill",
+   "watts_each": 700,
+   "always_on": false,
+   "words": [
+    "treadmill",
+    "exercise bike",
+    "peloton",
+    "elliptical"
+   ]
+  },
+  {
+   "label": "Vacuum cleaner",
+   "watts_each": 1000,
+   "always_on": false,
+   "words": [
+    "vacuum",
+    "robot vacuum",
+    "roomba"
+   ]
+  },
+  {
+   "label": "Sewing machine",
+   "watts_each": 100,
+   "always_on": false,
+   "words": [
+    "sewing machine"
+   ]
+  },
+  {
+   "label": "Kiln",
+   "watts_each": 8000,
+   "always_on": false,
+   "words": [
+    "kiln"
+   ]
+  },
+  {
+   "label": "Cryptocurrency miner",
+   "watts_each": 1500,
+   "always_on": true,
+   "words": [
+    "crypto miner",
+    "mining rig",
+    "bitcoin miner",
+    "asic"
+   ]
+  },
+  {
+   "label": "Solar inverter",
+   "watts_each": 20,
+   "always_on": true,
+   "words": [
+    "inverter",
+    "solar"
+   ]
+  },
+  {
+   "label": "Battery backup",
+   "watts_each": 50,
+   "always_on": true,
+   "words": [
+    "battery backup",
+    "powerwall",
+    "ups",
+    "home battery"
+   ]
+  },
+  {
+   "label": "Generator transfer switch",
+   "watts_each": 10,
+   "always_on": true,
+   "words": [
+    "transfer switch",
+    "generator"
+   ]
+  },
+  {
+   "label": "Doorbell",
+   "watts_each": 5,
+   "always_on": true,
+   "words": [
+    "doorbell"
+   ]
+  },
+  {
+   "label": "Thermostat",
+   "watts_each": 3,
+   "always_on": true,
+   "words": [
+    "thermostat"
+   ]
+  }
+ ]
+}

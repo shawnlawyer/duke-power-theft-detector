@@ -13,3 +13,4 @@ marketing_assets/
 .DS_Store
 **/.DS_Store
 _to_delete/
+voice/node_modules/

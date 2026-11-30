@@ -763,6 +763,11 @@
     </div>
   </div>
 
+  {% set voice_user = staff_user if staff_user else customer_user %}
+  {% if can_manage_account and voice_user and voice_inventory_available_for(voice_user.email) %}
+    {% include "_voice_inventory.html" %}
+  {% endif %}
+
   {% if can_manage_account %}
     <form class="inventory-form" action="{{ url_for('create_load_item') }}" method="post" data-load-autocomplete>
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
