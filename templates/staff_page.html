@@ -34,7 +34,7 @@
         </div>
         <button type="submit">Create referral partner</button>
       </form>
-      <div class="table-wrap compact-table"><table><thead><tr><th>Partner</th><th>Link</th><th>Rate</th><th>Status</th></tr></thead><tbody>{% for affiliate in affiliates %}<tr><td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td><td><code>{{ request.url_root.rstrip('/') }}/r/{{ affiliate.slug }}</code></td><td>{{ affiliate.commission_percent }}%</td><td>{{ affiliate.status }}</td></tr>{% else %}<tr><td colspan="4">No referral partners yet.</td></tr>{% endfor %}</tbody></table></div>
+      <div class="table-wrap compact-table"><table><thead><tr><th>Partner</th><th>Link</th><th>Rate</th><th>Status</th></tr></thead><tbody>{% for affiliate in affiliates %}<tr><td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td><td><code>{{ request.url_root.rstrip('/') }}/r/{{ affiliate.slug }}</code><div class="table-note"><a class="inline-link" href="{{ url_for('affiliate_share_kit', slug=affiliate.slug) }}">Share kit</a></div></td><td>{{ affiliate.commission_percent }}%</td><td>{{ affiliate.status }}</td></tr>{% else %}<tr><td colspan="4">No referral partners yet.</td></tr>{% endfor %}</tbody></table></div>
     </section>
     {% endif %}
   </main>
