@@ -16,7 +16,11 @@ database and keeps no audio.
 3. Microphone audio (16 kHz, 16-bit mono) streams to Sonic; spoken replies (24 kHz) and
    live transcripts stream back. Sonic can call three tools: `propose_item` (puts a card on
    the customer's screen), `typical_watts`, and `current_inventory`.
-4. Sessions end on Finish, after `VOICE_IDLE_SECONDS` of silence, or after
+4. The guide only talks about the home's plugged-in appliances. It can list only appliances on
+   the shared list in `static/appliances.json` (the same list behind the Inventory form); anything
+   else is refused and never shown. Typed messages that are not about appliances or rooms get a
+   fixed reply and never reach the model. Saving also rejects anything not on the list.
+5. Sessions end on Finish, after `VOICE_IDLE_SECONDS` of silence, or after
    `VOICE_MAX_SESSION_SECONDS`.
 
 ## Settings
@@ -54,7 +58,7 @@ Nova 2.5 Sonic enabled in the Bedrock console.
 
 ```
 cd voice && npm ci && npm test
-docker build -t home-energy-watch-voice:current voice
+docker build -f voice/Dockerfile -t home-energy-watch-voice:current .
 docker run -d --name home-energy-watch-voice --restart unless-stopped \
   -p 127.0.0.1:8790:8790 -e VOICE_HOST=0.0.0.0 \
   -e POWER_VOICE_SHARED_SECRET=… -e VOICE_ALLOWED_ORIGINS=https://app.homeenergywatch.com \

@@ -76,6 +76,7 @@ def test_session_token_is_signed_for_one_account(tmp_path, monkeypatch):
     assert response.status_code == 200
     payload = response.get_json()
     assert payload["url"] == "wss://voice.homeenergywatch.com/voice"
+    assert "Refrigerator" in payload["appliances"] and len(payload["appliances"]) == len(app.COMMON_LOAD_CATALOG)
     assert payload["inventory"] == [{"label": "Refrigerator", "quantity": 1, "watts_each": 150.0, "always_on": True}]
     body, signature = payload["token"].split(".")
     assert hmac.compare_digest(signature, hmac.new(SECRET.encode(), body.encode(), hashlib.sha256).hexdigest())
@@ -90,13 +91,14 @@ def test_session_token_is_signed_for_one_account(tmp_path, monkeypatch):
 def test_confirmed_items_are_validated_then_saved(tmp_path, monkeypatch):
     client = signed_in_client(tmp_path, monkeypatch)
     token = csrf(client)
-    good = {"label": "Chest freezer", "quantity": 1, "watts_each": 100, "always_on": True, "notes": "Garage"}
+    good = {"label": "Freezer", "quantity": 1, "watts_each": 100, "always_on": True, "notes": "Garage"}
     for bad, message in (
         ({**good, "watts_each": "lots"}, "Enter a number for the wattage"),
         ({**good, "watts_each": float("nan")}, "Enter a number for the wattage"),
         ({**good, "quantity": 2.5}, "whole number for the quantity"),
         ({**good, "always_on": "yes"}, "Choose yes or no"),
         ({**good, "label": ""}, "load name"),
+        ({**good, "label": "Pizza oven of dreams"}, "not on the household appliance list"),
     ):
         response = client.post("/api/load-items/confirm", data=json.dumps({"account_number": "acct-v", "items": [good, bad]}),
                                content_type="application/json", headers={"X-CSRF-Token": token})
@@ -108,4 +110,13 @@ def test_confirmed_items_are_validated_then_saved(tmp_path, monkeypatch):
                            headers={"X-CSRF-Token": token})
     assert response.status_code == 200 and response.get_json()["saved"] == 1
     saved = app.list_load_items("acct-v")
-    assert [(i["label"], i["quantity"], i["watts_each"], bool(i["include_when_off"])) for i in saved] == [("Chest freezer", 1, 100.0, True)]
+    assert [(i["label"], i["quantity"], i["watts_each"], bool(i["include_when_off"])) for i in saved] == [("Freezer", 1, 100.0, True)]
+
+
+def test_appliance_list_is_shared_and_matches_common_wording():
+    assert app.match_appliance("an old second fridge")["label"] == "Refrigerator"
+    assert app.match_appliance("hot water heater")["label"] == "Electric water heater"
+    assert app.match_appliance("tankless water heater")["label"] == "Electric tankless water heater"
+    assert app.match_appliance("what's the weather") is None
+    labels = [item["label"] for item in app.COMMON_LOAD_CATALOG]
+    assert len(labels) == len(set(labels)) and "Refrigerator" in labels

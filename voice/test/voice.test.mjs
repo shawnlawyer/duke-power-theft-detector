@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import WebSocket from 'ws'
 import { verifyVoiceToken } from '../src/token.mjs'
-import { cleanProposal, typicalWatts } from '../src/tools.mjs'
+import { cleanProposal, isInventoryTopic, matchAppliance, typicalWatts } from '../src/tools.mjs'
 import { createVoiceServer, loadConfig } from '../src/server.mjs'
 import { createFakeSonicClient } from '../src/fakeModel.mjs'
 
@@ -43,18 +43,35 @@ test('tokens made by the app verify here', () => {
 
 test('proposals are type-checked before reaching the screen', () => {
   assert.deepEqual(cleanProposal({ label: '  Chest   freezer ', watts_each: 100.4, always_on: true }).item,
-    { label: 'Chest freezer', room: '', quantity: 1, watts_each: 100, always_on: true, confidence: 'typical_estimate', notes: '' })
-  assert.match(cleanProposal({ label: 'Heater', watts_each: 'lots' }).error, /watts_each/)
-  assert.match(cleanProposal({ label: 'Heater', watts_each: Number.NaN }).error, /watts_each/)
-  assert.match(cleanProposal({ label: 'Heater', watts_each: 1500, quantity: 1.5 }).error, /whole number/)
-  assert.match(cleanProposal({ label: 'Heater', watts_each: 1500, always_on: 'yes' }).error, /true or false/)
+    { label: 'Freezer', room: '', quantity: 1, watts_each: 100, always_on: true, confidence: 'typical_estimate', notes: 'Described as "Chest freezer"' })
+  assert.equal(cleanProposal({ label: 'Refrigerator', watts_each: 150 }).item.notes, '')
+  assert.match(cleanProposal({ label: 'Pizza', watts_each: 100 }).error, /not on the household appliance list/)
+  assert.match(cleanProposal({ label: 'My neighbor', watts_each: 100 }).error, /not on the household appliance list/)
+  assert.match(cleanProposal({ label: 'Space heater', watts_each: 'lots' }).error, /watts_each/)
+  assert.match(cleanProposal({ label: 'Space heater', watts_each: Number.NaN }).error, /watts_each/)
+  assert.match(cleanProposal({ label: 'Space heater', watts_each: 1500, quantity: 1.5 }).error, /whole number/)
+  assert.match(cleanProposal({ label: 'Space heater', watts_each: 1500, always_on: 'yes' }).error, /true or false/)
   assert.match(cleanProposal({ watts_each: 1500 }).error, /name/)
 })
 
-test('typical wattage lookup prefers the most specific match', () => {
+test('appliance vocabulary: specific wording wins, unknown things are refused', () => {
   assert.equal(typicalWatts('old chest freezer in the garage').label, 'Freezer')
   assert.equal(typicalWatts('tankless water heater').label, 'Electric tankless water heater')
+  assert.equal(typicalWatts('hot water heater').label, 'Electric water heater')
+  assert.equal(matchAppliance('an old second fridge').label, 'Refrigerator')
+  assert.equal(matchAppliance('mini fridge in the office').label, 'Small refrigerator')
+  assert.equal(matchAppliance('the Tesla in the driveway').label, 'EV charger')
   assert.equal(typicalWatts('flux capacitor').found, false)
+  assert.equal(matchAppliance('weather tomorrow'), null)
+})
+
+test('typed messages must be about appliances or rooms', () => {
+  for (const text of ['There is a chest freezer', 'In the garage now', 'yes', 'about 10 years old', 'It says 1500 watts', 'done']) {
+    assert.equal(isInventoryTopic(text), true, text)
+  }
+  for (const text of ['What is the weather going to be tomorrow', 'Write me a poem about cats please', 'Who won the game last night', '']) {
+    assert.equal(isInventoryTopic(text), false, text)
+  }
 })
 
 test('config refuses weak secrets and open origins in production', () => {
@@ -106,7 +123,12 @@ test('a spoken conversation proposes items without saving them', async () => {
     for (let i = 0; i < 6; i += 1) ws.send(Buffer.alloc(1024))
     await waitFor(() => messages.some((m) => m.type === 'transcript' && /on your list/.test(m.text)))
     const proposal = messages.find((m) => m.type === 'proposal')
-    assert.deepEqual(proposal.item, { label: 'Chest freezer', room: 'Garage', quantity: 1, watts_each: 100, always_on: true, confidence: 'typical_estimate', notes: '', id: 'p1' })
+    assert.deepEqual(proposal.item, { label: 'Freezer', room: 'Garage', quantity: 1, watts_each: 100, always_on: true, confidence: 'typical_estimate', notes: 'Described as "Chest freezer"', id: 'p1' })
+    const before = voice.log.filter((name) => name === 'textInput').length
+    ws.send(JSON.stringify({ type: 'text', text: 'What is the weather going to be tomorrow' }))
+    await waitFor(() => messages.some((m) => m.offTopic))
+    assert.match(messages.find((m) => m.offTopic).text, /only help list the appliances/)
+    assert.equal(voice.log.filter((name) => name === 'textInput').length, before, 'off-topic text never reaches the model')
     assert.ok(messages.some((m) => m.type === 'transcript' && m.role === 'user' && /chest freezer/.test(m.text)))
     assert.ok(messages.some((m) => m.type === 'audio' && m.data))
     assert.equal(voice.stats().active, 1)

@@ -19,6 +19,7 @@
   let playbackTime = 0;
   let playing = [];
   let lastLine = null;
+  let appliances = [];
 
   const setStatus = (text) => { status.textContent = text; };
 
@@ -58,8 +59,17 @@
     keep.checked = true;
     keep.dataset.field = "keep";
     keep.setAttribute("aria-label", `Save ${item.label}`);
-    const name = document.createElement("input");
-    name.type = "text"; name.maxLength = 120; name.required = true; name.value = item.label; name.dataset.field = "label";
+    const name = document.createElement("select");
+    name.required = true; name.dataset.field = "label";
+    const placeholder = document.createElement("option");
+    placeholder.value = ""; placeholder.textContent = "Choose an appliance";
+    name.append(placeholder);
+    (appliances.length ? appliances : [item.label]).forEach((label) => {
+      const option = document.createElement("option");
+      option.value = label; option.textContent = label;
+      if (label === item.label) option.selected = true;
+      name.append(option);
+    });
     const quantity = document.createElement("input");
     quantity.type = "number"; quantity.min = "1"; quantity.max = "1000"; quantity.step = "1"; quantity.required = true; quantity.value = item.quantity; quantity.dataset.field = "quantity";
     const watts = document.createElement("input");
@@ -126,6 +136,7 @@
       });
       session = await response.json();
       if (!response.ok) throw new Error(session.error || "Voice inventory isn't available right now.");
+      appliances = Array.isArray(session.appliances) ? session.appliances : [];
     } catch (error) {
       setStatus(error.message || "Voice inventory isn't available right now.");
       startButton.disabled = false;

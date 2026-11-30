@@ -5,7 +5,7 @@ import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime'
 import { NodeHttp2Handler } from '@smithy/node-http-handler'
 import { verifyVoiceToken } from './token.mjs'
 import { SonicConversation } from './sonic.mjs'
-import { SYSTEM_PROMPT, TOOL_SPECS, cleanProposal, typicalWatts } from './tools.mjs'
+import { OFF_TOPIC_REPLY, SYSTEM_PROMPT, TOOL_SPECS, cleanProposal, isInventoryTopic, typicalWatts } from './tools.mjs'
 import { createFakeSonicClient } from './fakeModel.mjs'
 
 export function loadConfig(env = process.env) {
@@ -162,7 +162,12 @@ export function createVoiceServer(config, { client } = {}) {
         }
       } else if (message.type === 'text' && conversation) {
         const text = String(message.text || '').trim().slice(0, 500)
-        if (text) conversation.sendUserText(text)
+        if (!text) return
+        if (!isInventoryTopic(text)) {
+          send({ type: 'transcript', role: 'assistant', text: OFF_TOPIC_REPLY, offTopic: true })
+          return
+        }
+        conversation.sendUserText(text)
       } else if (message.type === 'stop') {
         finish()
       }

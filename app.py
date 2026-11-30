@@ -10514,52 +10514,37 @@ LIGHTING_LOAD_TERMS = (
 # These are starting points for the inventory form, not measurements. The
 # homeowner can replace any suggested wattage with the device label or a
 # measured value.
-COMMON_LOAD_CATALOG = (
-    {"label": "Refrigerator", "watts_each": 150, "include_when_off": True},
-    {"label": "Small refrigerator", "watts_each": 100, "include_when_off": True},
-    {"label": "Freezer", "watts_each": 200, "include_when_off": True},
-    {"label": "Router", "watts_each": 15, "include_when_off": True},
-    {"label": "Modem", "watts_each": 15, "include_when_off": True},
-    {"label": "Security camera", "watts_each": 10, "include_when_off": True},
-    {"label": "LED light bulb", "watts_each": 10, "include_when_off": False},
-    {"label": "Ceiling light fixture", "watts_each": 60, "include_when_off": False},
-    {"label": "Kitchen light", "watts_each": 60, "include_when_off": False},
-    {"label": "Bathroom light", "watts_each": 40, "include_when_off": False},
-    {"label": "Bedroom light", "watts_each": 40, "include_when_off": False},
-    {"label": "Garage light", "watts_each": 60, "include_when_off": False},
-    {"label": "Outdoor light", "watts_each": 60, "include_when_off": False},
-    {"label": "Stove light", "watts_each": 40, "include_when_off": False},
-    {"label": "Range hood fan", "watts_each": 150, "include_when_off": False},
-    {"label": "Ceiling fan", "watts_each": 75, "include_when_off": False},
-    {"label": "Bathroom exhaust fan", "watts_each": 50, "include_when_off": False},
-    {"label": "Box fan", "watts_each": 75, "include_when_off": False},
-    {"label": "Electric stove or range", "watts_each": 3000, "include_when_off": False},
-    {"label": "Electric oven", "watts_each": 2500, "include_when_off": False},
-    {"label": "Microwave", "watts_each": 1200, "include_when_off": False},
-    {"label": "Dishwasher", "watts_each": 1200, "include_when_off": False},
-    {"label": "Toaster", "watts_each": 1200, "include_when_off": False},
-    {"label": "Coffee maker", "watts_each": 1000, "include_when_off": False},
-    {"label": "Electric kettle", "watts_each": 1500, "include_when_off": False},
-    {"label": "Washing machine", "watts_each": 500, "include_when_off": False},
-    {"label": "Electric dryer", "watts_each": 5000, "include_when_off": False},
-    {"label": "Washer-dryer combo", "watts_each": 1200, "include_when_off": False},
-    {"label": "Television", "watts_each": 100, "include_when_off": False},
-    {"label": "Desktop computer", "watts_each": 150, "include_when_off": False},
-    {"label": "Laptop computer", "watts_each": 65, "include_when_off": False},
-    {"label": "Computer monitor", "watts_each": 40, "include_when_off": False},
-    {"label": "Phone charger", "watts_each": 10, "include_when_off": False},
-    {"label": "Game console", "watts_each": 200, "include_when_off": False},
-    {"label": "Space heater", "watts_each": 1500, "include_when_off": False},
-    {"label": "Electric water heater", "watts_each": 4500, "include_when_off": False},
-    {"label": "Sump pump", "watts_each": 1000, "include_when_off": False},
-    {"label": "Well pump", "watts_each": 1000, "include_when_off": False},
-    {"label": "Dehumidifier", "watts_each": 500, "include_when_off": False},
-    {"label": "Central air conditioner", "watts_each": 3500, "include_when_off": False},
-    {"label": "Heat pump", "watts_each": 4000, "include_when_off": False},
-    {"label": "EV charger", "watts_each": 7200, "include_when_off": False},
-    {"label": "Hot tub", "watts_each": 6000, "include_when_off": False},
-    {"label": "Greenhouse grow light", "watts_each": 360, "include_when_off": False},
-)
+def load_appliance_catalog() -> tuple[dict[str, object], ...]:
+    """The household appliance list shared by the inventory form and the voice guide."""
+    with (STATIC_DIR / "appliances.json").open(encoding="utf-8") as handle:
+        items = json.load(handle)["items"]
+    return tuple(
+        {
+            "label": str(item["label"]),
+            "watts_each": int(item["watts_each"]),
+            "include_when_off": bool(item["always_on"]),
+            "words": tuple(str(word).lower() for word in item.get("words", ())),
+        }
+        for item in items
+    )
+
+
+COMMON_LOAD_CATALOG = load_appliance_catalog()
+APPLIANCE_LABELS = {item["label"].lower(): item["label"] for item in COMMON_LOAD_CATALOG}
+
+
+def match_appliance(text: object) -> dict[str, object] | None:
+    """Find the catalog appliance a phrase names, preferring the most specific wording."""
+    phrase = " " + re.sub(r"[^a-z0-9/+.-]+", " ", str(text or "").lower()).strip() + " "
+    if phrase.strip() in APPLIANCE_LABELS:
+        label = APPLIANCE_LABELS[phrase.strip()]
+        return next(item for item in COMMON_LOAD_CATALOG if item["label"] == label)
+    best = None
+    for item in COMMON_LOAD_CATALOG:
+        for word in (item["label"].lower(), *item["words"]):
+            if f" {word} " in phrase and (best is None or len(word) > best[0]):
+                best = (len(word), item)
+    return best[1] if best else None
 
 
 def list_load_items(account_number: str | None = None) -> list[dict[str, object]]:
@@ -16910,6 +16895,7 @@ def create_web_app() -> Flask:
             "url": voice_inventory_settings()["url"],
             "token": issue_voice_token(str(account["account_number"]), subject),
             "expires_in": VOICE_TOKEN_SECONDS,
+            "appliances": [item["label"] for item in COMMON_LOAD_CATALOG],
             "inventory": [
                 {"label": item["label"], "quantity": item["quantity"], "watts_each": item["watts_each"],
                  "always_on": bool(item["include_when_off"])}
@@ -16939,8 +16925,11 @@ def create_web_app() -> Flask:
                 always_on = item.get("always_on", False)
                 if not isinstance(always_on, bool):
                     raise ValueError(f"Choose yes or no for whether item {index} runs all the time.")
+                label = clean_form_text(None if item.get("label") is None else str(item.get("label")), "load name", max_length=120, required=True)
+                if label.lower() not in APPLIANCE_LABELS:
+                    raise ValueError(f"Item {index} is not on the household appliance list. Choose an appliance from the list.")
                 cleaned.append({
-                    "label": clean_form_text(None if item.get("label") is None else str(item.get("label")), "load name", max_length=120, required=True),
+                    "label": APPLIANCE_LABELS[label.lower()],
                     "quantity": clean_number(item.get("quantity"), "quantity", minimum=1, maximum=1000, integer=True, default=1),
                     "watts_each": clean_number(item.get("watts_each"), "wattage", minimum=1, maximum=1_000_000),
                     "include_when_off": always_on,
