@@ -12,6 +12,6 @@
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "3.1116.0",
     "@smithy/node-http-handler": "4.11.3",
-    "ws": "8.18.3"
+    "ws": "8.23.0"
   }
 }
