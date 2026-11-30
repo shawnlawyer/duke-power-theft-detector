@@ -5991,6 +5991,11 @@ def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
     assert b"Day inspector" not in alerts and b"Ask what happened" not in alerts
     days = client.get("/customer/days", query_string={"account_number": "acct-1"}).data
     assert b"Interval-level jumps" not in days
+    owner = app.get_customer_user_by_email("owner@example.com")
+    app.add_customer_account_note("acct-1", owner, "2024-01-01", "Space heater in the garage overnight")
+    days_document = lxml_html.fromstring(client.get("/customer/days", query_string={"account_number": "acct-1"}).data)
+    assert "Space heater in the garage overnight" in days_document.xpath('string(//*[@id="day-notes"])')
+    assert days_document.xpath('//*[@id="day-notes"]//form[contains(@class, "notes-form")]//input[@name="return_to" and starts-with(@value, "/customer/days")]')
     compare = lxml_html.fromstring(client.get("/customer/compare", query_string={"account_number": "acct-1"}).data)
     picker = compare.xpath('//*[@data-range-picker]')[0]
     assert picker.get("data-min") and picker.get("data-max") and picker.get("data-min") <= picker.get("data-max")

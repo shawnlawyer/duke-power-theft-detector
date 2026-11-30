@@ -1,0 +1,36 @@
+<section class="voice-inventory" id="voice-inventory"
+  data-session-url="{{ url_for('api_voice_session') }}"
+  data-confirm-url="{{ url_for('api_confirm_load_items') }}"
+  data-account-number="{{ current_account.account_number }}"
+  data-worklet-url="{{ url_for('static', filename='voice-capture-worklet.js') }}"
+  data-csrf="{{ csrf_token() }}">
+  <div class="voice-inventory-head">
+    <div>
+      <p class="section-kicker">Walk through your home</p>
+      <h3>Tell us what's in each room</h3>
+      <p class="plain-note">Start talking and walk room to room. We'll ask a few short questions and list each item below. Nothing is saved until you check it and press Save.</p>
+    </div>
+    <div class="voice-controls">
+      <button type="button" class="button-primary" data-voice-start>{{ icon("mic") }} Start talking</button>
+      <button type="button" class="button-secondary" data-voice-stop hidden>{{ icon("stop") }} Finish</button>
+    </div>
+  </div>
+  <p class="voice-status" data-voice-status role="status" aria-live="polite">Your browser will ask to use the microphone. Audio is not stored.</p>
+  <div class="voice-panes">
+    <div class="voice-transcript" data-voice-transcript aria-live="polite" aria-label="Conversation"></div>
+    <form class="voice-proposals" data-voice-proposals hidden>
+      <p class="voice-proposals-title">Items to save</p>
+      <div data-voice-items></div>
+      <div class="voice-proposal-actions">
+        <button type="submit" data-voice-save>Save checked items</button>
+        <span class="plain-note" data-voice-save-status role="status"></span>
+      </div>
+    </form>
+  </div>
+  <form class="voice-type-form" data-voice-type hidden>
+    <label class="visually-hidden" for="voice-type-input">Type instead</label>
+    <input id="voice-type-input" type="text" maxlength="500" placeholder="Or type here, like: the garage has a chest freezer" autocomplete="off">
+    <button type="submit" class="button-secondary">Send</button>
+  </form>
+</section>
+<script src="{{ url_for('static', filename='voice-inventory.js') }}" defer></script>

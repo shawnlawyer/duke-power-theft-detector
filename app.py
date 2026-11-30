@@ -2879,6 +2879,55 @@ def get_email_region() -> str:
     return (os.getenv("POWER_EMAIL_REGION") or "us-east-1").strip()
 
 
+VOICE_TOKEN_SECONDS = 120
+
+
+def voice_inventory_settings() -> dict[str, object]:
+    """Voice inventory runs in a separate service. Off unless every setting is present."""
+    url = (os.getenv("POWER_VOICE_URL") or "").strip()
+    secret = (os.getenv("POWER_VOICE_SHARED_SECRET") or "").strip()
+    requested = (os.getenv("POWER_VOICE_ENABLED") or "false").strip().lower() in {"1", "true", "yes"}
+    allowed = {
+        email.strip().lower()
+        for email in (os.getenv("POWER_VOICE_ALLOWED_EMAILS") or "").split(",")
+        if email.strip()
+    }
+    valid_url = bool(re.fullmatch(r"wss://[A-Za-z0-9.-]+(?::\d+)?(/[A-Za-z0-9._~/-]*)?", url)) or (
+        not is_production_environment() and bool(re.fullmatch(r"ws://(localhost|127\.0\.0\.1)(:\d+)?(/[A-Za-z0-9._~/-]*)?", url))
+    )
+    return {
+        "enabled": bool(requested and valid_url and len(secret) >= 32),
+        "url": url,
+        "origin": re.sub(r"^(wss?://[^/]+).*$", r"\1", url) if valid_url else "",
+        "secret": secret,
+        "allowed_emails": allowed,
+    }
+
+
+def voice_inventory_available_for(email: object) -> bool:
+    settings = voice_inventory_settings()
+    if not settings["enabled"]:
+        return False
+    allowed = settings["allowed_emails"]
+    return not allowed or str(email or "").strip().lower() in allowed
+
+
+def issue_voice_token(account_number: str, subject: str, *, now: float | None = None) -> str:
+    """Short-lived, single-account token the voice service checks with the shared secret."""
+    settings = voice_inventory_settings()
+    issued = int(now if now is not None else time.time())
+    claims = {
+        "acct": account_number,
+        "sub": subject,
+        "iat": issued,
+        "exp": issued + VOICE_TOKEN_SECONDS,
+        "nonce": secrets.token_urlsafe(12),
+    }
+    body = base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode()).decode().rstrip("=")
+    signature = hmac.new(str(settings["secret"]).encode(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{signature}"
+
+
 def bedrock_enabled() -> bool:
     return (os.getenv("POWER_BEDROCK_ENABLED") or "false").strip().lower() in {"1", "true", "yes"}
 
@@ -13413,14 +13462,19 @@ def create_web_app() -> Flask:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        voice_page = request.endpoint in {"customer_inventory_page", "inventory_page"} and voice_inventory_settings()["enabled"]
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(self), geolocation=()" if voice_page else "camera=(), microphone=(), geolocation=()",
+        )
+        connect_src = "connect-src 'self'" + (f" {voice_inventory_settings()['origin']}" if voice_page else "")
         form_action = "form-action 'self' https://app.homeenergywatch.com"
         if request.endpoint == "customer_utility_page":
             form_action += " https://login.duke-energy.com https://greenbuttonconnect.nationalgrid.com https://xe.planetecosystems.com"
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' data: https:; style-src 'self'; "
-            "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
+            f"script-src 'self'; {connect_src}; frame-ancestors 'none'; base-uri 'self'; "
             + form_action,
         )
         if session.get("staff_user_id") or session.get("customer_user_id"):
@@ -14009,6 +14063,7 @@ def create_web_app() -> Flask:
             "energy_company_option_groups": energy_company_option_groups,
             "supported_timezones": SUPPORTED_TIMEZONES,
             "history_date_range": history_date_range,
+            "voice_inventory_available_for": voice_inventory_available_for,
             "duke_oauth_helper_download_url": DUKE_OAUTH_HELPER_DOWNLOAD_URL,
             "national_grid_available": national_grid.available(),
             "national_grid_provider_matches": national_grid.provider_matches,
@@ -16828,6 +16883,83 @@ def create_web_app() -> Flask:
         except Exception:
             proposal = []
         return jsonify({"statement": statement, "proposal": proposal, "requires_confirmation": True})
+
+    @app.post("/api/voice/session")
+    def api_voice_session():
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Send a JSON object."}), 400
+        account_number = payload.get("account_number")
+        actor = require_account_actor(account_number, write=True, api=True)
+        if not isinstance(actor, dict):
+            return actor
+        email = str(actor["user"].get("email") or "")
+        if not voice_inventory_available_for(email):
+            return jsonify({"error": "Voice inventory is not turned on for this sign-in."}), 404
+        account = find_account(account_number)
+        if account is None:
+            return jsonify({"error": "Choose an account first."}), 404
+        subject = f"{actor['kind']}:{actor['user'].get('id')}"
+        record_audit_event(
+            "inventory.voice_session_started",
+            actor_type="staff" if actor["kind"] in {"staff", "commission"} else "customer",
+            actor_id=int(actor["user"]["id"]),
+            account_number=str(account["account_number"]),
+        )
+        return jsonify({
+            "url": voice_inventory_settings()["url"],
+            "token": issue_voice_token(str(account["account_number"]), subject),
+            "expires_in": VOICE_TOKEN_SECONDS,
+            "inventory": [
+                {"label": item["label"], "quantity": item["quantity"], "watts_each": item["watts_each"],
+                 "always_on": bool(item["include_when_off"])}
+                for item in list_load_items(str(account["account_number"]))
+            ][:200],
+        })
+
+    @app.post("/api/load-items/confirm")
+    def api_confirm_load_items():
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Send a JSON object."}), 400
+        account_number = payload.get("account_number")
+        actor = require_account_actor(account_number, write=True, api=True)
+        if not isinstance(actor, dict):
+            return actor
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return jsonify({"error": "Choose at least one item to save."}), 400
+        if len(items) > 100:
+            return jsonify({"error": "Save up to 100 items at a time."}), 400
+        cleaned = []
+        try:
+            for index, item in enumerate(items, start=1):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Item {index} is not readable.")
+                always_on = item.get("always_on", False)
+                if not isinstance(always_on, bool):
+                    raise ValueError(f"Choose yes or no for whether item {index} runs all the time.")
+                cleaned.append({
+                    "label": clean_form_text(None if item.get("label") is None else str(item.get("label")), "load name", max_length=120, required=True),
+                    "quantity": clean_number(item.get("quantity"), "quantity", minimum=1, maximum=1000, integer=True, default=1),
+                    "watts_each": clean_number(item.get("watts_each"), "wattage", minimum=1, maximum=1_000_000),
+                    "include_when_off": always_on,
+                    "notes": clean_form_text(None if item.get("notes") is None else str(item.get("notes")), "notes", max_length=1000),
+                })
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        saved = [
+            add_load_item(account_number, item["label"], item["quantity"], item["watts_each"], item["include_when_off"], item["notes"])
+            for item in cleaned
+        ]
+        record_audit_event(
+            "inventory.voice_items_saved",
+            actor_type="staff" if actor["kind"] in {"staff", "commission"} else "customer",
+            actor_id=int(actor["user"]["id"]),
+            account_number=str(account_number),
+            metadata={"count": len(saved), "source": str(payload.get("source") or "")[:20]},
+        )
+        return jsonify({"saved": len(saved), "items": list_load_items(account_number)})
 
     @app.post("/api/equipment-proposal/confirm")
     def api_confirm_equipment_proposal():

@@ -16,3 +16,6 @@ deploy/ec2/.env.production
 _to_delete/
 .tmp-deploy/
 .claude/
+
+# Separate service with its own image
+voice/
