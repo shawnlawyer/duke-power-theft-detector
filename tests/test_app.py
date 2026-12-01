@@ -318,7 +318,7 @@ def test_detect_utility_feed_adapter_identifies_duke_style_interval_xml():
     detected = app.detect_utility_feed_adapter(FIXTURE)
 
     assert detected["adapter_id"] == "duke_style_interval_xml"
-    assert detected["display_name"] == "Duke-style interval XML"
+    assert detected["display_name"] == "Interval XML"
     assert detected["format_label"] == "IntervalBlock / IntervalReading XML"
 
 
@@ -400,9 +400,10 @@ def test_xcel_account_panel_explains_download_and_does_not_render_oauth_button(t
     )
     client = app.web_app.test_client()
     customer_sign_in(client, "xcel-owner@example.com")
-    response = client.get("/customer/utility", query_string={"account_number": "xcel-1"})
+    response = client.get("/customer/get-history", query_string={"account_number": "xcel-1"})
     assert response.status_code == 200
     body = response.get_data(as_text=True)
+    assert "Start Xcel sign-in" not in client.get("/customer/utility", query_string={"account_number": "xcel-1"}).get_data(as_text=True)
     assert "Download your Xcel history" in body
     assert "Xcel's customer download is available now" in unescape(body)
     assert "Start Xcel sign-in" not in body
@@ -508,7 +509,7 @@ def test_download_guide_names_and_aliases_are_unambiguous():
 
 
 @pytest.mark.parametrize("guide", app.UTILITY_DOWNLOAD_GUIDES, ids=lambda guide: guide.slug)
-@pytest.mark.parametrize("route", ["/customer/utility", "/customer/history"])
+@pytest.mark.parametrize("route", ["/customer/get-history"])
 def test_customer_download_guide_is_account_specific_on_utility_and_history(tmp_path, monkeypatch, guide, route):
     configure_tmp_paths(tmp_path, monkeypatch)
     monkeypatch.setitem(app.web_app.config, "TESTING", True)
@@ -531,10 +532,7 @@ def test_customer_download_guide_is_account_specific_on_utility_and_history(tmp_
     assert "not an automatic connection" in document.text_content()
     if guide.slug != "duke":
         assert not document.xpath('//form[contains(@action, "/utility-connection/duke/")]')
-    if route == "/customer/utility":
-        assert selected[0].xpath('.//a[contains(@href, "account_number=guide-account") and contains(@href, "#history-import")]')
-    else:
-        assert document.xpath('//form[@action="/analyze"]/input[@name="account_number" and @value="guide-account"]')
+    assert selected[0].xpath('.//a[contains(@href, "/customer/history?account_number=guide-account")]')
     assert app.list_utility_connections("guide-account") == []
 
 
@@ -547,7 +545,7 @@ def test_download_guidance_changes_when_customer_switches_accounts(tmp_path, mon
     client = app.web_app.test_client()
     customer_sign_in(client, "shared@example.com")
     for number, slug in [("home", "nyseg"), ("business", "pseg-long-island"), ("home", "nyseg")]:
-        response = client.get("/customer/utility", query_string={"account_number": number})
+        response = client.get("/customer/get-history", query_string={"account_number": number})
         document = lxml_html.fromstring(response.data)
         assert document.xpath('//*[@data-selected-utility]/@data-selected-utility') == [slug]
 
@@ -559,14 +557,17 @@ def test_unknown_utility_has_guidance_directory_without_incorrect_primary(tmp_pa
     app.save_account_profile("unknown", energy_company="PSE&G")
     client = app.web_app.test_client()
     customer_sign_in(client, "unknown@example.com")
-    response = client.get("/customer/utility", query_string={"account_number": "unknown"})
+    response = client.get("/customer/get-history", query_string={"account_number": "unknown"})
     document = lxml_html.fromstring(response.data)
     assert not document.xpath('//*[@data-selected-utility]')
-    assert len(document.xpath('//details[@class="utility-download-option"]')) == len(app.UTILITY_DOWNLOAD_GUIDES)
+    assert len(document.xpath('//nav[contains(@class, "guide-index")]//a')) == len(app.UTILITY_DOWNLOAD_GUIDES)
+    assert not document.xpath('//select[@name="guide"]')
+    picked = client.get("/customer/get-history", query_string={"account_number": "unknown", "guide": "pge"})
+    assert lxml_html.fromstring(picked.data).xpath('//*[@data-selected-utility]/@data-selected-utility') == ["pge"]
     assert document.xpath('//a[contains(@href, "/customer/account?account_number=unknown")]')
 
 
-@pytest.mark.parametrize("route", ["/utility", "/history"])
+@pytest.mark.parametrize("route", ["/get-history"])
 def test_staff_download_guidance_uses_staff_account_routes(tmp_path, monkeypatch, route):
     configure_tmp_paths(tmp_path, monkeypatch)
     monkeypatch.setitem(app.web_app.config, "TESTING", True)
@@ -657,40 +658,47 @@ def test_similar_utility_names_follow_selected_account_without_cross_linking(tmp
     client = app.web_app.test_client()
     customer_sign_in(client, "multi-utility@example.com")
     for number, provider, slug in [*accounts, accounts[0]]:
-        response = client.get("/customer/utility", query_string={"account_number": number})
+        response = client.get("/customer/get-history", query_string={"account_number": number})
         assert response.status_code == 200
         document = lxml_html.fromstring(response.data)
         selected = document.xpath('//*[@data-selected-utility]')
         assert len(selected) == 1
         assert selected[0].get("data-selected-utility") == slug
         assert selected[0].xpath('.//a[@target="_blank"]/@href') == [app.get_utility_download_guide(provider).url]
-        assert selected[0].xpath(f'.//a[contains(@href, "account_number={number}") and contains(@href, "#history-import")]')
+        assert selected[0].xpath(f'.//a[contains(@href, "account_number={number}") and contains(@href, "/customer/history?")]')
         assert app.list_utility_connections(number) == []
 
 
 def test_download_guide_provider_names_are_available_in_company_list():
-    assert {guide.provider for guide in app.UTILITY_DOWNLOAD_GUIDES if guide.slug != "duke"} <= set(app.list_energy_companies())
+    assert {guide.provider for guide in app.UTILITY_DOWNLOAD_GUIDES} <= set(app.list_energy_companies())
+    first_group = app.list_energy_company_groups()[0]
+    assert first_group["label"] == "Electric companies"
+    assert first_group["companies"] == sorted(first_group["companies"], key=str.lower)
 
 
-def test_download_guide_provider_suggestions_render_without_restricting_manual_input(tmp_path, monkeypatch):
+def test_provider_fields_are_dropdowns_on_signup_and_account(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     monkeypatch.setitem(app.web_app.config, "TESTING", True)
     client = app.web_app.test_client()
     signup = client.get("/signup")
     document = lxml_html.fromstring(signup.data)
-    choices = document.xpath('//datalist[@id="utility-provider-options"]/option/@value')
+    choices = document.xpath('//select[@name="energy_company"]//option/@value')
     assert "Central Maine Power" in choices
     assert "United Illuminating" in choices
     assert {"San Diego Gas & Electric", "Southern California Edison", "Pacific Gas & Electric", "Central Hudson", "Delmarva Power"} <= set(choices)
     assert {"Con Edison", "Orange & Rockland", "National Grid", "Eversource Massachusetts", "SWEPCO"} <= set(choices)
     assert {"Atlantic City Electric", "Pepco", "PECO", "ComEd"} <= set(choices)
     assert {"Hawaiian Electric", "Louisville Gas & Electric", "Kentucky Utilities", "Old Dominion Power"} <= set(choices)
-    assert document.xpath('//input[@name="energy_company" and @type="text" and @list="utility-provider-options"]')
+    assert not document.xpath('//input[@name="energy_company"]')
+    assert document.xpath('//select[@name="energy_company"]/option[@value="" and @selected]')
     authorize_account("suggestions", "suggestions@example.com")
+    app.save_account_profile("suggestions", energy_company="Public Service Company of Colorado")
     customer_sign_in(client, "suggestions@example.com")
     account = client.get("/customer/account", query_string={"account_number": "suggestions"})
     document = lxml_html.fromstring(account.data)
-    assert document.xpath('//datalist[@id="utility-provider-options"]/option[@value="PSEG Long Island"]')
+    assert document.xpath('//select[@name="energy_company"]//option[@value="PSEG Long Island"]')
+    # A company matched from the ZIP code stays selected even though it is not on the list.
+    assert document.xpath('//select[@name="energy_company"]//option[@value="Public Service Company of Colorado" and @selected]')
 
 
 @pytest.mark.parametrize("provider", [guide.provider for guide in app.UTILITY_DOWNLOAD_GUIDES])
@@ -816,10 +824,10 @@ def test_import_interval_file_returns_adapter_metadata_when_file_is_unchanged(tm
     skipped = app.import_interval_file_to_db(sample, account_number="acct-1")
 
     assert imported["adapter_id"] == "duke_style_interval_xml"
-    assert imported["adapter_name"] == "Duke-style interval XML"
+    assert imported["adapter_name"] == "Interval XML"
     assert skipped["imported"] is False
     assert skipped["adapter_id"] == "duke_style_interval_xml"
-    assert skipped["adapter_name"] == "Duke-style interval XML"
+    assert skipped["adapter_name"] == "Interval XML"
     assert skipped["added_count"] == 0
     assert skipped["already_present_count"] == skipped["interval_count"]
     assert skipped["conflicts_skipped_count"] == 0
@@ -1094,6 +1102,7 @@ def test_customer_data_export_is_tenant_bounded_and_excludes_secrets(tmp_path, m
     app.save_household_profile("acct-b", {"address": "999 Other Lane", "zip_code": "27601"})
     app.add_account_access_email("acct-b", "other@example.com", full_name="Other Owner", access_level="Manager")
     app.add_load_item("acct-b", label="Private load", quantity=1, watts_each=999, include_when_off=False)
+    app.import_interval_frame_to_db(pd.DataFrame([{ "start_epoch": 1704067200, "duration_s": 900, "wh": 777.0 }]), "other-customer-private.xml", "acct-b")
     client = app.web_app.test_client()
     customer_sign_in(client)
 
@@ -1106,6 +1115,7 @@ def test_customer_data_export_is_tenant_bounded_and_excludes_secrets(tmp_path, m
     profile_name = next(name for name in names if name.endswith("/profile.json"))
     profile = json.loads(extracted[profile_name])
     interval_name = next(name for name in names if name.endswith("/interval-readings.csv"))
+    sources_name = next(name for name in names if name.endswith("/interval-sources.csv"))
     report_name = next(name for name in names if name.endswith("/reports/authorized-report.csv"))
     with app.get_db_connection() as conn:
         event = conn.execute(
@@ -1118,7 +1128,7 @@ def test_customer_data_export_is_tenant_bounded_and_excludes_secrets(tmp_path, m
     assert "home-energy-watch-data-" in response.headers["Content-Disposition"]
     assert manifest["customer"]["email"] == "owner@example.com"
     assert manifest["account_count"] == 1
-    assert manifest["format_version"] == 3
+    assert manifest["format_version"] == 4
     assert manifest["policy_acceptances"][0]["terms_version"] == app.CURRENT_TERMS_VERSION
     assert profile["account"]["account_number"] == "acct-a"
     assert profile["household"]["address"] == "123 Main Street"
@@ -1126,11 +1136,14 @@ def test_customer_data_export_is_tenant_bounded_and_excludes_secrets(tmp_path, m
     assert profile["utility_connections"][0]["provider_name"] == "Duke Energy Carolinas, LLC"
     assert profile["data_authorizations"][0]["status"] == "active"
     assert profile["data_requests"] == []
+    assert b"observed_import" in extracted[sources_name]
+    assert b"sample_interval.xml" in extracted[sources_name]
     assert b"2024-01-01" in extracted[interval_name]
     assert b"2026-01-01,12.3" in extracted[report_name]
     assert b"acct-b" not in combined
     assert b"999 Other Lane" not in combined
     assert b"Private load" not in combined
+    assert b"other-customer-private.xml" not in combined
     assert b"customer-approved-secret-1234" not in combined
     assert b"owner-utility-login@example.com" not in combined
     assert b"password_hash" not in combined
@@ -1848,10 +1861,11 @@ def test_customer_can_connect_duke_with_helper_without_exposing_tokens(tmp_path,
     assert b"Duke opens in a new tab" in response.data
     assert b"switch back to this tab" in response.data
     assert b"One-time Duke code" in response.data
-    assert b"Download your Duke history" in response.data
-    assert b"Open Duke Usage Details" in response.data
-    assert b"my-account/usage?tab=day" in response.data
-    assert b'data-selected-utility="duke"' in response.data
+    guide_page = client.get("/customer/get-history", query_string={"account_number": "acct-1"})
+    assert b"Download your Duke history" in guide_page.data
+    assert b"Open Duke Usage Details" in guide_page.data
+    assert b"my-account/usage?tab=day" in guide_page.data
+    assert b'data-selected-utility="duke"' in guide_page.data
     assert b"Upload it from History" in response.data
     assert start_response.status_code == 302
     assert start_response.headers["Location"] == "https://login.duke-energy.com/authorize-test"
@@ -2184,7 +2198,7 @@ def test_customer_signup_creates_login_and_account_access(tmp_path, monkeypatch)
     assert dashboard.status_code == 200
     assert b"Your energy history" in dashboard.data
     assert b"Billing" in dashboard.data
-    assert b"History" in dashboard.data
+    assert b"Upload" in dashboard.data
     assert b"Commission access" not in dashboard.data
 
     account_page = client.get("/customer/account")
@@ -2240,7 +2254,7 @@ def test_customer_signup_keeps_entered_values_on_validation_error(tmp_path, monk
             "email": "owner@example.com",
             "password": "ignored",
             "account_number": "",
-            "energy_company": "Blue Ridge Electric",
+            "energy_company": "BLUE RIDGE EMC",
             "meter_value": "Meter-99",
             "address": "123 Main St Charlotte NC",
             "zip_code": "28205",
@@ -2256,7 +2270,7 @@ def test_customer_signup_keeps_entered_values_on_validation_error(tmp_path, monk
     assert b'value="Home Owner"' in response.data
     assert b'value="owner@example.com"' in response.data
     assert b'name="account_number"' in response.data
-    assert b'value="Blue Ridge Electric"' in response.data
+    assert b'<option value="BLUE RIDGE EMC" selected>' in response.data
     assert b'value="Meter-99"' in response.data
     assert b'value="123 Main St Charlotte NC"' in response.data
     assert b'value="28205"' in response.data
@@ -2345,19 +2359,70 @@ def test_account_forms_keep_zip_lookup_and_allow_manual_provider_names(tmp_path,
     assert b"Matched electric company" in signup.data
     assert b"Service ZIP code" in home.data
     assert b"Service ZIP code" in signup.data
-    assert b"provider list" in home.data
-    assert b"provider list" in signup.data
+    assert b"supported utility list" in home.data
+    assert b"supported utility list" in signup.data
     assert b'name="energy_company"' in home.data
     assert b'name="energy_company"' in signup.data
     assert b'name="meter_value"' in home.data
     assert b'name="meter_value"' in signup.data
     for response in (home, signup):
         document = lxml_html.fromstring(response.data)
-        assert document.xpath('//input[@name="energy_company"]')
-        assert not document.xpath('//select[@name="energy_company"]')
-        assert document.xpath('//datalist[@id="utility-provider-options"]/option[@value="NYSEG"]')
+        assert not document.xpath('//input[@name="energy_company"]')
+        assert document.xpath('//select[@name="energy_company"]//option[@value="NYSEG"]')
     assert b"Home name" not in home.data
     assert b"Home name" not in signup.data
+
+
+def test_customer_forms_and_server_reject_invalid_field_values(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    client = app.web_app.test_client()
+
+    signup = lxml_html.fromstring(client.get("/signup").data)
+    assert signup.xpath('//input[@name="email" and @type="email" and @maxlength="254"]')
+    assert signup.xpath('//input[@name="full_name" and @maxlength="120"]')
+    assert signup.xpath('//input[@name="zip_code" and @pattern="[0-9]{5}(-[0-9]{4})?"]')
+    assert signup.xpath('//input[@name="address" and @maxlength="300"]')
+
+    with pytest.raises(ValueError, match="valid email"):
+        app.clean_email("not an email")
+    with pytest.raises(ValueError, match="Enter the name"):
+        app.create_customer_signup(
+            email="missing-name@example.com",
+            full_name="",
+            password="customer-password-123",
+            account_number="missing-name-account",
+            energy_company="Duke Energy",
+            plan_id="home",
+            household_form={"address": "123 Main Street", "zip_code": "28205"},
+            accept_policies=True,
+            confirm_account_authority=True,
+        )
+    with pytest.raises(ValueError, match="electric account number"):
+        app.clean_account_number("account\x00number")
+    with pytest.raises(ValueError, match="service address"):
+        app.clean_household_profile_values({"address": "x" * 301}, require_address=True)
+    with pytest.raises(ValueError, match="occupancy"):
+        app.clean_household_profile_values({"occupant_count": "2.5"})
+    with pytest.raises(ValueError, match="occupancy between"):
+        app.clean_household_profile_values({"occupant_count": "101"})
+    with pytest.raises(ValueError, match="square footage between"):
+        app.clean_household_profile_values({"square_footage": "1000001"})
+    with pytest.raises(ValueError, match="not in the future"):
+        app.save_account_profile("future-reference", baseline_date="2999-01-01")
+
+
+def test_supported_utilities_page_lists_every_verified_download_guide(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    response = app.web_app.test_client().get("/utilities")
+
+    assert response.status_code == 200
+    document = lxml_html.fromstring(response.data)
+    assert b"Green Button Alliance" in response.data
+    assert len(document.xpath('//article[contains(@class, "hew-card")]')) == len(app.UTILITY_DOWNLOAD_GUIDES)
+    for guide in app.UTILITY_DOWNLOAD_GUIDES:
+        assert guide.provider in document.text_content()
 
 
 def test_account_profile_stores_and_searches_energy_company(tmp_path, monkeypatch):
@@ -2375,7 +2440,7 @@ def test_account_profile_stores_and_searches_energy_company(tmp_path, monkeypatc
     assert page["accounts"][0]["account_number"] == "acct-1"
 
 
-def test_account_save_allows_manual_provider_meter_and_rename(tmp_path, monkeypatch):
+def test_account_save_accepts_listed_provider_meter_and_rename(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
     app.save_account_profile("acct-old", display_name="Main house", energy_company="Duke Energy Progress, LLC")
@@ -2390,7 +2455,7 @@ def test_account_save_allows_manual_provider_meter_and_rename(tmp_path, monkeypa
             "original_account_number": "acct-old",
             "account_number": "acct-new",
             "display_name": "Main house",
-            "energy_company": "Metro Electric Cooperative",
+            "energy_company": "Xcel Energy",
             "meter_value": "Meter-42",
             "address": "2 New Street",
             "zip_code": "98052",
@@ -2403,7 +2468,7 @@ def test_account_save_allows_manual_provider_meter_and_rename(tmp_path, monkeypa
     assert "acct-new" in response.headers["Location"]
     assert app.find_account("acct-old") is None
     updated = app.find_account("acct-new")
-    assert updated["energy_company"] == "Metro Electric Cooperative"
+    assert updated["energy_company"] == "Xcel Energy"
     assert updated["meter_value"] == "Meter-42"
     assert app.load_household_profile("acct-new")["address"] == "2 New Street"
     assert app.customer_has_account_access("owner@example.com", "acct-new") is True
@@ -5022,13 +5087,13 @@ def test_review_dashboard_renders_note_markers_and_modal_shell(tmp_path, monkeyp
 
     client = app.web_app.test_client()
     sign_in(client)
-    response = client.get("/", query_string={"account_number": "acct-1"})
+    response = client.get("/days", query_string={"account_number": "acct-1"})
 
     assert response.status_code == 200
     assert b'id="detail-note-button"' in response.data
     assert b'data-note-date="2024-01-01"' in response.data
     assert b'id="note-modal"' in response.data
-    assert b"Heaviest hours" in response.data
+    assert b"Heaviest hours" in client.get("/", query_string={"account_number": "acct-1"}).data
 
 
 def test_history_page_offers_saved_history_date_comparison(tmp_path, monkeypatch):
@@ -5043,11 +5108,14 @@ def test_history_page_offers_saved_history_date_comparison(tmp_path, monkeypatch
     assert response.status_code == 200
     assert b"Upload the export." in response.data
     assert b'name="xml_file"' in response.data
+    assert b"Compare two periods from your saved history." not in response.data
+    response = client.get("/compare")
+    assert response.status_code == 200
     assert b"Compare two periods from your saved history." in response.data
+    assert b"data-range-picker" in response.data
     assert b'action="/compare"' in response.data
     assert b'name="left_start"' in response.data
     assert b'name="right_start"' in response.data
-    assert b'name="energy_company"' not in response.data
     assert b"Build comparison packet" in response.data
     assert b"Customer data permission must be active" in response.data
 
@@ -5085,7 +5153,7 @@ def test_customer_owner_can_upload_and_compare_without_active_data_permission(tm
     )
 
     assert history_page.status_code == 200
-    assert b"You can upload your own Duke or Green Button export right away." in history_page.data
+    assert b"You can upload your own utility export right away." in history_page.data
     assert b"Customer data permission must be active before new history can be added." not in history_page.data
     assert b"Customer data permission must be active before exports can be compared." not in history_page.data
     assert upload.status_code == 200
@@ -5174,7 +5242,7 @@ def test_history_notes_are_account_scoped_newest_first_and_owner_deletable(tmp_p
     assert notes[0]["can_delete"] is True
     assert app.list_account_notes("acct-2") == []
 
-    history_page = client.get("/customer/history", query_string={"account_number": "acct-1"})
+    history_page = client.get("/customer/notes", query_string={"account_number": "acct-1"})
     assert history_page.status_code == 200
     assert b"Notes" in history_page.data
     assert b"Save note" in history_page.data
@@ -5212,7 +5280,7 @@ def test_history_notes_are_account_scoped_newest_first_and_owner_deletable(tmp_p
     ]
 
     sign_in(client)
-    staff_history = client.get("/history", query_string={"account_number": "acct-1"})
+    staff_history = client.get("/notes", query_string={"account_number": "acct-1"})
     assert staff_history.status_code == 200
     assert b"First note" in staff_history.data
     assert notes[0]["created_at"].replace("T", " ").encode() in staff_history.data
@@ -5332,7 +5400,7 @@ def test_web_routes_render_and_analyze(tmp_path, monkeypatch):
     assert b"Keep the data source clear." in client.get("/utility").data
     assert b"Household load record" in client.get("/inventory").data
     assert b"Files that work today" in client.get("/history").data
-    assert b"Duke Energy history" in client.get("/history").data
+    assert b"Utility interval history" in client.get("/history").data
     assert b"Interval spreadsheet" in client.get("/history").data
 
     with FIXTURE.open("rb") as handle:
@@ -5353,10 +5421,12 @@ def test_web_routes_render_and_analyze(tmp_path, monkeypatch):
         )
 
     assert response.status_code == 200
-    assert b"Day inspector" in response.data
-    assert b"Pick a day in the table to load its curve" in response.data
-    assert b"All-on check" in response.data
-    assert b"Spike intervals" in response.data
+    assert b"Last import" in response.data
+    days = client.get("/days", query_string={"account_number": "acct-1"}).data
+    assert b"Day inspector" in days
+    assert b"Pick a day in the table to load its curve" in days
+    assert b"All-on check" in days
+    assert b"Spike intervals" in client.get("/alerts", query_string={"account_number": "acct-1"}).data
     assert b"Download CSV" in response.data
     assert b"Download JSON" in response.data
     assert b"Readings added" in response.data
@@ -5428,6 +5498,8 @@ def test_spike_table_renders_from_and_to_readings(tmp_path, monkeypatch):
         )
 
     assert response.status_code == 200
+    response = client.get("/alerts", query_string={"account_number": "acct-1"})
+    assert response.status_code == 200
     assert b"From kW" in response.data
     assert b"To kW" in response.data
     assert b"Above normal" in response.data
@@ -5457,8 +5529,9 @@ def test_index_shows_latest_analysis_for_default_account(tmp_path, monkeypatch):
 
     assert home.status_code == 200
     assert b"Commission Review" in home.data
-    assert b"What the current rules picked out" in home.data
-    assert b"Day inspector" in home.data
+    assert b"Median kilowatts by hour" in home.data
+    assert b"What the current rules picked out" in client.get("/alerts").data
+    assert b"Day inspector" in client.get("/days").data
 
 
 def test_commissioner_can_invite_staff(tmp_path, monkeypatch):
@@ -5784,3 +5857,223 @@ def test_equipment_proposal_requires_confirmation_and_saves_confirmed_dates(tmp_
     )
     assert history.status_code == 200
     assert history.get_json()["interactions"][0]["question"] == "What is my modeled annual use?"
+
+
+def test_provider_must_come_from_the_list(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    app.save_account_profile("acct-pick", display_name="Main house", energy_company="Duke Energy Progress, LLC")
+    app.save_household_profile("acct-pick", {"address": "1 Main Street", "zip_code": "27601"})
+    authorize_account("acct-pick", email="owner@example.com")
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+    response = client.post("/account", data={
+        "original_account_number": "acct-pick", "account_number": "acct-pick",
+        "energy_company": "Made Up Power Co", "address": "1 Main Street", "zip_code": "27601",
+    }, follow_redirects=True)
+    assert b"Choose your electric company from the list" in response.data
+    assert app.find_account("acct-pick")["energy_company"] == "Duke Energy Progress, LLC"
+    # Keeping the saved company is always allowed, even when it came from a ZIP match.
+    assert app.clean_selected_energy_company("duke energy progress, llc", allowed_current="Duke Energy Progress, LLC") == "Duke Energy Progress, LLC"
+    assert app.clean_selected_energy_company("") is None
+
+
+@pytest.mark.parametrize("field,value,message", [
+    ("min_night_kw", "nan", "Enter a number for the minimum night kW"),
+    ("min_night_kw", "inf", "Enter a number for the minimum night kW"),
+    ("min_night_kw", "-1", "must be at least 0"),
+    ("night_multiplier", "abc", "Enter a number for the night multiplier"),
+    ("night_multiplier", "0.5", "must be at least 1"),
+    ("night_start", "25:00", "Enter the night start as a time"),
+    ("night_end", "noon", "Enter the night end as a time"),
+    ("tz", "Mars/Olympus_Mons", "Choose a time zone from the list"),
+])
+def test_alert_rule_settings_reject_wrong_types(field, value, message):
+    with pytest.raises(ValueError, match=message):
+        app.parse_settings({field: value})
+
+
+def test_alert_rule_settings_accept_valid_values():
+    settings = app.parse_settings({"tz": "America/Denver", "night_start": "1:30", "night_end": "04:00",
+                                   "min_night_kw": "0.5", "night_multiplier": "2"})
+    assert settings == {"tz": "America/Denver", "night_start": "01:30", "night_end": "04:00",
+                        "min_night_kw": 0.5, "night_multiplier": 2.0}
+    assert app.parse_settings({})["tz"] == app.DEFAULT_TZ
+
+
+def test_number_fields_reject_non_numbers_on_the_server(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    authorize_account("acct-num", email="owner@example.com")
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+    for quantity, watts, message in (("two", "100", b"Enter a number for the quantity"),
+                                     ("1.5", "100", b"Enter a whole number for the quantity"),
+                                     ("1", "nan", b"Enter a number for the wattage"),
+                                     ("1", "1e9", b"wattage must be no more than")):
+        client.post("/load-items", data={"account_number": "acct-num", "label": "Heater",
+                                         "quantity": quantity, "watts_each": watts})
+        with client.session_transaction() as flask_session:
+            flashed = " ".join(text for _, text in flask_session.pop("_flashes", []))
+        assert message.decode() in flashed, (quantity, watts, flashed)
+    assert app.list_load_items("acct-num") == []
+    bad_rules = client.post("/compare", data={"account_number": "acct-num", "min_night_kw": "lots",
+                                              "left_start": "2024-01-01", "left_end": "2024-01-02",
+                                              "right_start": "2024-01-03", "right_end": "2024-01-04"})
+    assert bad_rules.status_code == 302
+    with client.session_transaction() as flask_session:
+        flashed = " ".join(text for _, text in flask_session.pop("_flashes", []))
+    assert "Enter a number for the minimum night kW" in flashed
+    detail = client.get("/api/day-detail", query_string={"account_number": "acct-num", "tz": "Nowhere/Here"})
+    assert detail.status_code == 400
+
+
+def test_equipment_and_affiliate_values_are_type_checked(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="share of time running"):
+        app.add_equipment_history("acct-eq", category="heating", label="Heat strip", active_from="2024-01-01", duty_cycle="2")
+    with pytest.raises(ValueError, match="season start"):
+        app.add_equipment_history("acct-eq", category="heating", label="Heat strip", active_from="2024-01-01", season_start="13-40")
+    with pytest.raises(ValueError, match="fuel type"):
+        app.add_equipment_history("acct-eq", category="heating", label="Heat strip", active_from="2024-01-01", fuel_type="plutonium")
+    with pytest.raises(ValueError, match="active date"):
+        app.add_equipment_history("acct-eq", category="heating", label="Heat strip", active_from="last week")
+    with pytest.raises(ValueError, match="referral percentage"):
+        app.create_affiliate_account("Partner", "p@example.com", "partner", "ten")
+    with pytest.raises(ValueError, match="payout method"):
+        app.create_affiliate_account("Partner", "p@example.com", "partner", "10", "cash app", "x")
+
+
+def test_history_page_is_not_tied_to_one_utility(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    authorize_account("acct-x", email="owner@example.com")
+    app.save_account_profile("acct-x", energy_company="Xcel Energy")
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+    page = client.get("/customer/history", query_string={"account_number": "acct-x"})
+    document = lxml_html.fromstring(page.data)
+    upload_text = " ".join(document.xpath('//section[@id="history-import"]//p[contains(@class, "plain-note")]//text()'))
+    assert "Duke" not in upload_text
+    assert document.xpath('//a[contains(@href, "/customer/get-history?account_number=acct-x")]')
+    guide = lxml_html.fromstring(client.get("/customer/get-history", query_string={"account_number": "acct-x"}).data)
+    assert guide.xpath('//*[@data-selected-utility]/@data-selected-utility') == ["xcel"]
+    assert document.xpath('//select[@name="tz"]/option[@value="America/Denver"]')
+    assert not document.xpath('//input[@name="tz"]')
+
+
+def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    history = tmp_path / "input" / "history.xml"
+    history.write_bytes(FIXTURE.read_bytes())
+    app.import_interval_file_to_db(history, account_number="acct-1", display_name="Test Home")
+    authorize_account("acct-1", email="owner@example.com")
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+    pages = {
+        "/customer": b"Median kilowatts by hour",
+        "/customer/alerts": b"Interval-level jumps",
+        "/customer/days": b"Day inspector",
+        "/customer/ask": b"Ask what happened",
+        "/customer/compare": b"data-range-picker",
+        "/customer/history": b'name="xml_file"',
+        "/customer/get-history": b"guide-index",
+        "/customer/notes": b"Save note",
+    }
+    for path, marker in pages.items():
+        response = client.get(path, query_string={"account_number": "acct-1"})
+        assert response.status_code == 200, path
+        assert marker in response.data, path
+        document = lxml_html.fromstring(response.data)
+        assert document.xpath(f'//nav[@aria-label="Main menu"]//a[@aria-current="page" and starts-with(@href, "{path}?")]'), path
+    alerts = client.get("/customer/alerts", query_string={"account_number": "acct-1"}).data
+    assert b"Day inspector" not in alerts and b"Ask what happened" not in alerts
+    days = client.get("/customer/days", query_string={"account_number": "acct-1"}).data
+    assert b"Interval-level jumps" not in days
+    owner = app.get_customer_user_by_email("owner@example.com")
+    app.add_customer_account_note("acct-1", owner, "2024-01-01", "Space heater in the garage overnight")
+    days_document = lxml_html.fromstring(client.get("/customer/days", query_string={"account_number": "acct-1"}).data)
+    assert "Space heater in the garage overnight" in days_document.xpath('string(//*[@id="day-notes"])')
+    assert days_document.xpath('//*[@id="day-notes"]//form[contains(@class, "notes-form")]//input[@name="return_to" and starts-with(@value, "/customer/days")]')
+    compare = lxml_html.fromstring(client.get("/customer/compare", query_string={"account_number": "acct-1"}).data)
+    picker = compare.xpath('//*[@data-range-picker]')[0]
+    assert picker.get("data-min") and picker.get("data-max") and picker.get("data-min") <= picker.get("data-max")
+
+    sign_in(client)
+    for path in ("/", "/alerts", "/days", "/ask", "/compare", "/history", "/get-history", "/notes"):
+        assert client.get(path, query_string={"account_number": "acct-1"}).status_code == 200, path
+
+
+def test_press_page_social_tags_and_favicon(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    client = app.web_app.test_client()
+
+    press = client.get("/press", base_url="https://homeenergywatch.com")
+    assert press.status_code == 200
+    assert b"style=" not in press.data
+    for image in app.PRESS_IMAGES:
+        assert f"/static/press/{image['slug']}.jpg".encode() in press.data
+        assert (app.STATIC_DIR / "press" / f"{image['slug']}.jpg").is_file()
+        assert (app.STATIC_DIR / "press" / f"{image['slug']}-720.jpg").is_file()
+    assert b'<meta property="og:title" content="Press \xc2\xb7 Home Energy Watch">' in press.data
+
+    home = client.get("/", base_url="https://homeenergywatch.com")
+    for tag in (b'property="og:image" content="https://homeenergywatch.com/static/social/home-energy-watch-share.jpg"',
+                b'name="twitter:card" content="summary_large_image"',
+                b'property="og:url" content="https://homeenergywatch.com/"',
+                b'rel="icon" href="/static/favicon.svg"',
+                b'rel="apple-touch-icon"',
+                b'href="https://homeenergywatch.com/press"'):
+        assert tag in home.data, tag
+
+    icon = client.get("/favicon.ico", base_url="https://homeenergywatch.com")
+    assert icon.status_code == 200 and icon.mimetype == "image/vnd.microsoft.icon"
+    sitemap = client.get("/sitemap.xml", base_url="https://homeenergywatch.com")
+    assert b"https://homeenergywatch.com/press" in sitemap.data
+    login = client.get("/login", base_url="https://app.homeenergywatch.com")
+    assert b"/static/favicon.svg" in login.data
+
+
+def test_sign_in_opens_the_account_with_data_and_then_the_last_one_chosen(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    # The placeholder account sorts first by name and has no readings; the real account has them.
+    authorize_account(app.DEFAULT_ACCOUNT_NUMBER, email="owner@example.com")
+    history = tmp_path / "input" / "history.xml"
+    history.write_bytes(FIXTURE.read_bytes())
+    app.import_interval_file_to_db(history, account_number="910-555-0101", display_name="Winterberry Lane")
+    authorize_account("910-555-0101", email="owner@example.com")
+    app.save_account_profile("third-home", display_name="A cabin")
+    authorize_account("third-home", email="owner@example.com")
+    before = {number: app.find_account(number)["id"] for number in (app.DEFAULT_ACCOUNT_NUMBER, "910-555-0101", "third-home")}
+
+    assert app.choose_customer_account_number("owner@example.com") == "910-555-0101"
+
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+    dashboard = client.get("/customer")
+    assert b"Winterberry Lane" in dashboard.data
+
+    # Choosing another account is remembered for the next sign-in.
+    assert client.get("/customer/account", query_string={"account_number": "third-home"}).status_code == 200
+    assert app.remembered_customer_account_number("owner@example.com") == "third-home"
+    fresh = app.web_app.test_client()
+    customer_sign_in(fresh)
+    page = fresh.get("/customer/account").get_data(as_text=True)
+    assert 'name="account_number" value="third-home"' in page, re.findall(r'name="account_number" value="[^"]*"', page)[:3]
+    assert app.choose_customer_account_number("owner@example.com") == "third-home"
+
+    # An account the customer can't open is never remembered or opened.
+    app.save_account_profile("someone-else", display_name="Not yours")
+    assert app.choose_customer_account_number("owner@example.com", "someone-else") == "third-home"
+    assert app.remembered_customer_account_number("owner@example.com") == "third-home"
+
+    # If the remembered account is disabled, sign-in falls back to the account with data.
+    app.set_account_disabled("third-home", True)
+    assert app.choose_customer_account_number("owner@example.com") == "910-555-0101"
+
+    # Nothing was deleted or merged.
+    after = {number: (app.find_account(number) or {}).get("id") for number in before}
+    assert after == before

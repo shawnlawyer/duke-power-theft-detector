@@ -3,6 +3,9 @@
 {% block content %}
   <main class="app-layout">
     {% include "_staff_panel.html" %}
+    {% if staff_user.role in staff_admin_roles and not commission_read_only %}
+    <section class="section-block"><h2>Con Edison security requirements</h2><p>Track evidence and prepare a report for setup 840.</p><a href="{{ url_for('coned_security_checklist') }}">Open security checklist</a></section>
+    {% endif %}
     {% if commission_organizations %}
     <section class="section-block">
       <div class="section-header"><div><p class="section-kicker">Commission view</p><h2>See what a commission sees</h2><p class="plain-note">Preview the review desk exactly as a commission reviewer sees it: only accounts in that commission's jurisdiction, read-only, with no staff or admin tools. Starting and ending a preview is recorded in the audit history.</p></div></div>
@@ -27,9 +30,9 @@
       <form class="account-form" action="{{ url_for('create_affiliate') }}" method="post">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
         <div class="field-grid">
-          <label><span>Name</span><input name="name" required></label>
-          <label><span>Email</span><input name="email" type="email" required></label>
-          <label><span>Referral code</span><input name="slug" pattern="[A-Za-z0-9-]+" required></label>
+          <label><span>Name</span><input name="name" required maxlength="120"></label>
+          <label><span>Email</span><input name="email" type="email" required maxlength="254"></label>
+          <label><span>Referral code</span><input name="slug" pattern="[A-Za-z0-9-]+" required maxlength="60"></label>
           <label><span>Percentage</span><input name="commission_percent" type="number" min="0" max="100" step="0.01" value="10" required></label>
         </div>
         <button type="submit">Create referral partner</button>

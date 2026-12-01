@@ -9,9 +9,9 @@
       <h2>Upload the export.</h2>
       <p class="plain-note">
         Bring in the file you already have. The source stays attached while the timeline is added to this account's saved record.
-        If your utility is not listed here, set the utility name in Account first and upload the export you already downloaded.
+        Any utility's Green Button XML or interval CSV works.
         {% if customer_can_upload_own_history and not data_permission_active %}
-          You can upload your own Duke or Green Button export right away.
+          You can upload your own utility export right away.
         {% endif %}
       </p>
     </div>
@@ -30,7 +30,7 @@
     {% endfor %}
   </div>
 
-  {% include "_utility_download_guides.html" %}
+  <p class="plain-note">Don't have the file yet? <a class="inline-link" href="{{ url_for('customer_get_history_page' if is_customer_history else 'get_history_page', account_number=(analysis.account.account_number if analysis else account.account_number)) }}">See how to download it from your utility</a>.</p>
 
   {% if can_manage_history %}
     <form class="upload-form" action="{{ url_for('analyze') }}" method="post" enctype="multipart/form-data">
@@ -49,24 +49,28 @@
       <summary>Alert rules</summary>
       <div class="field-grid">
         <label>
-          <span>Timezone</span>
-          <input type="text" name="tz" value="{{ defaults.tz }}">
+          <span>Time zone</span>
+          <select name="tz">
+            {% for zone, zone_label in supported_timezones %}
+              <option value="{{ zone }}" {% if zone == defaults.tz %}selected{% endif %}>{{ zone_label }}</option>
+            {% endfor %}
+          </select>
         </label>
         <label>
           <span>Night start</span>
-          <input type="time" name="night_start" value="{{ defaults.night_start }}">
+          <input type="time" name="night_start" value="{{ defaults.night_start }}" required>
         </label>
         <label>
           <span>Night end</span>
-          <input type="time" name="night_end" value="{{ defaults.night_end }}">
+          <input type="time" name="night_end" value="{{ defaults.night_end }}" required>
         </label>
         <label>
           <span>Minimum night kW</span>
-          <input type="number" name="min_night_kw" min="0" step="0.1" value="{{ defaults.min_night_kw }}">
+          <input type="number" name="min_night_kw" min="0" max="1000" step="0.1" inputmode="decimal" value="{{ defaults.min_night_kw }}" required>
         </label>
         <label>
           <span>Night multiplier</span>
-          <input type="number" name="night_multiplier" min="1" step="0.1" value="{{ defaults.night_multiplier }}">
+          <input type="number" name="night_multiplier" min="1" max="100" step="0.1" inputmode="decimal" value="{{ defaults.night_multiplier }}" required>
         </label>
       </div>
     </details>

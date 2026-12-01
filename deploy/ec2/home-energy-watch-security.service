@@ -1,0 +1,11 @@
+[Unit]
+Description=Home Energy Watch security alerts
+After=docker.service suricata.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/home-energy-watch-security/monitor.py
+TimeoutStartSec=90
+Nice=15
+CPUQuota=10%
+MemoryMax=256M

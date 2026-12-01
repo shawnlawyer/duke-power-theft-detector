@@ -21,6 +21,7 @@ import hmac
 import io
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -235,7 +236,7 @@ def user_facing_error_message(exc: BaseException, event: str = "request.handled_
 
 ENERGY_COMPANY_GROUPS = (
     {
-        "label": "Regulated electric companies",
+        "label": "North Carolina: regulated electric companies",
         "companies": (
             "Duke Energy Carolinas, LLC",
             "Duke Energy Progress, LLC",
@@ -245,7 +246,7 @@ ENERGY_COMPANY_GROUPS = (
         ),
     },
     {
-        "label": "Electric cooperatives",
+        "label": "North Carolina: electric cooperatives",
         "companies": (
             "Haywood EMC",
             "PITT & GREENE EMC",
@@ -282,7 +283,7 @@ ENERGY_COMPANY_GROUPS = (
         ),
     },
     {
-        "label": "Public power providers",
+        "label": "North Carolina: public power",
         "companies": (
             "City of Albemarle",
             "Town of Apex",
@@ -360,7 +361,7 @@ ENERGY_COMPANY_GROUPS = (
         ),
     },
     {
-        "label": "Other",
+        "label": "North Carolina: other",
         "companies": (
             "Other North Carolina electric provider",
         ),
@@ -518,6 +519,36 @@ COMMISSION_REGISTRY_SEED = (
     },
 )
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+DEFAULT_SHARE_IMAGE = (
+    "social/home-energy-watch-share.jpg",
+    1200,
+    630,
+    "Home Energy Watch: see the pattern behind your electric bill.",
+)
+# Advertising images offered on /press. Each has a full-size download and a 720px preview.
+PRESS_IMAGES = (
+    {"slug": "ad-electric-bill-birthday", "title": "The birthday surprise",
+     "line": "Surprise! And it's not even your birthday.",
+     "alt": "A woman at her kitchen table reading an electric bill with a surprised look."},
+    {"slug": "ad-attic-space-program", "title": "The attic space program",
+     "line": "You took your son to the Air and Space Museum. Now your electric bill is funding the space program.",
+     "alt": "A house cross-section with a brightly lit attic workshop above a father checking his phone."},
+    {"slug": "ad-neighbor-air-conditioner", "title": "The generous neighbor",
+     "line": "Feeling generous? Your neighbors may be staying cooler than you are.",
+     "alt": "A woman looking toward a neighbor relaxing on his porch beside an air conditioner."},
+    {"slug": "ad-neighbor-ev-charging", "title": "The neighbor's electric car",
+     "line": "Your neighbor thought an electric car would be cheap to charge.",
+     "alt": "A man at his window watching a neighbor plug an electric car into the outside of his house."},
+    {"slug": "ad-village-homeenergywatch", "title": "The village",
+     "line": "You didn't realize you were powering the village that popped up behind your house.",
+     "alt": "A woman on her back deck looking at a lit-up village of small cabins behind her house."},
+    {"slug": "ad-magnifying-glass-pattern", "title": "The magnifying glass",
+     "line": "Your house isn't mysterious. It's just very good at hiding the evidence.",
+     "alt": "A friendly magnifying glass examining a house at dusk, with energy lines flowing from it."},
+    {"slug": "attic-energy-use", "title": "The attic",
+     "line": "What changed while the house was asleep?",
+     "alt": "A house cross-section with a busy attic workshop and a puzzled homeowner downstairs."},
+)
 SUPPORT_EMAIL = os.getenv("POWER_SUPPORT_EMAIL", "support@homeenergywatch.com")
 DEFAULT_MARKETING_HOSTS = ("homeenergywatch.com", "www.homeenergywatch.com")
 DEFAULT_APP_HOSTS = ("app.homeenergywatch.com",)
@@ -753,21 +784,11 @@ def normalize_account_number(value: str | None) -> str:
 
 
 def clean_account_number(value: str | None) -> str:
-    normalized = clean_optional_text(value)
-    if not normalized:
-        raise ValueError("Enter the electric account number.")
-    if len(normalized) > 100:
-        raise ValueError("The electric account number is too long.")
-    return normalized
+    return clean_form_text(value, "electric account number", max_length=100, required=True)
 
 
 def clean_meter_value(value: str | None) -> str | None:
-    normalized = clean_optional_text(value)
-    if normalized is None:
-        return None
-    if len(normalized) > 100:
-        raise ValueError("The meter value is too long.")
-    return normalized
+    return clean_form_text(value, "meter value", max_length=100)
 
 
 def normalize_optional_date(value: str | None) -> str | None:
@@ -778,6 +799,13 @@ def normalize_optional_date(value: str | None) -> str | None:
         return ddate.fromisoformat(normalized).isoformat()
     except ValueError as exc:
         raise ValueError("Choose a valid baseline date.") from exc
+
+
+def clean_baseline_date(value: str | None) -> str | None:
+    normalized = normalize_optional_date(value)
+    if normalized and ddate.fromisoformat(normalized) > ddate.today():
+        raise ValueError("Choose a reference day that is not in the future.")
+    return normalized
 
 
 def timestamp_now() -> str:
@@ -860,6 +888,40 @@ def ensure_schema_ready(conn: DatabaseConnection) -> None:
         conn.rollback()
         raise
     SCHEMA_READY_TARGETS.add(target_label)
+
+
+def ensure_interval_sources(conn: DatabaseConnection) -> None:
+    # Backfill once, in the schema transaction. File-level import counts cannot
+    # establish which historical duplicate readings a second source supplied.
+    if table_columns(conn, "interval_reading_sources"):
+        return
+    conn.execute("""
+        CREATE TABLE interval_reading_sources (
+            account_id BIGINT NOT NULL,
+            start_epoch BIGINT NOT NULL,
+            duration_s INTEGER NOT NULL,
+            source_path TEXT NOT NULL,
+            asserted_wh DOUBLE PRECISION NOT NULL,
+            matches_retained_value INTEGER NOT NULL CHECK (matches_retained_value IN (0, 1)),
+            record_kind TEXT NOT NULL CHECK (record_kind IN ('observed_import', 'retained_before_tracking')),
+            adapter_id TEXT NOT NULL,
+            guarded_connection_id BIGINT,
+            first_observed_at TEXT NOT NULL,
+            last_observed_at TEXT NOT NULL,
+            PRIMARY KEY (account_id, start_epoch, duration_s, source_path, asserted_wh, record_kind),
+            FOREIGN KEY (account_id, start_epoch, duration_s)
+                REFERENCES interval_readings(account_id, start_epoch, duration_s) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("""
+        INSERT INTO interval_reading_sources
+            (account_id, start_epoch, duration_s, source_path, asserted_wh,
+             matches_retained_value, record_kind, adapter_id, guarded_connection_id,
+             first_observed_at, last_observed_at)
+        SELECT account_id, start_epoch, duration_s, source_path, wh,
+               1, 'retained_before_tracking', '', NULL, imported_at, imported_at
+        FROM interval_readings
+    """)
 
 
 def get_db_connection(*, ensure_schema: bool = True) -> DatabaseConnection:
@@ -1003,13 +1065,17 @@ def get_affiliate_by_slug(slug: str | None) -> dict[str, object] | None:
     return dict(row) if row else None
 
 
+AFFILIATE_PAYOUT_METHODS = ("", "paypal", "venmo", "other")
+
+
 def create_affiliate_account(name: str, email: str, slug: str, commission_percent: str, payout_method: str = "", payout_destination: str = "") -> dict[str, object]:
-    normalized_slug = re.sub(r"[^a-z0-9-]", "", slug.strip().lower())
-    if not normalized_slug:
-        raise ValueError("Choose a referral code using letters, numbers, or hyphens.")
-    percent = float(commission_percent)
-    if percent < 0 or percent > 100:
-        raise ValueError("The referral percentage must be between 0 and 100.")
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,60}", (slug or "").strip()):
+        raise ValueError("Choose a referral code of up to 60 letters, numbers, or hyphens.")
+    normalized_slug = slug.strip().lower()
+    percent = clean_number(commission_percent, "referral percentage", minimum=0, maximum=100)
+    name = clean_form_text(name, "partner name", max_length=120, required=True)
+    payout_method = clean_choice((payout_method or "").strip().lower(), "payout method", AFFILIATE_PAYOUT_METHODS, default="")
+    payout_destination = clean_form_text(payout_destination, "payout details", max_length=200) or ""
     timestamp = timestamp_now()
     with get_db_connection() as conn:
         conn.execute("INSERT INTO affiliate_accounts (slug, name, email, commission_percent, status, payout_method, payout_destination, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)", (normalized_slug, name.strip(), clean_email(email), percent, payout_method.strip().lower(), payout_destination.strip(), timestamp, timestamp))
@@ -1472,6 +1538,8 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
         conn.execute("UPDATE customer_users SET email_verified_at = created_at WHERE email_verified_at IS NULL")
     if "auth_version" not in customer_columns:
         conn.execute("ALTER TABLE customer_users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1")
+    if "last_account_id" not in customer_columns:
+        conn.execute("ALTER TABLE customer_users ADD COLUMN last_account_id BIGINT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS customer_policy_acceptances (
@@ -1755,6 +1823,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
         migrate_database_postgres(conn)
         ensure_equipment_history_table(conn)
         migrate_staff_roles(conn)
+        ensure_interval_sources(conn)
         return
 
     default_account_id = ensure_accounts_table(conn)
@@ -2195,6 +2264,8 @@ def migrate_database(conn: DatabaseConnection) -> None:
         conn.execute("UPDATE customer_users SET email_verified_at = created_at WHERE email_verified_at IS NULL")
     if "auth_version" not in customer_columns:
         conn.execute("ALTER TABLE customer_users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1")
+    if "last_account_id" not in customer_columns:
+        conn.execute("ALTER TABLE customer_users ADD COLUMN last_account_id BIGINT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS customer_policy_acceptances (
@@ -2474,11 +2545,16 @@ def migrate_database(conn: DatabaseConnection) -> None:
     ensure_equipment_history_table(conn)
     seed_commission_registry(conn)
     migrate_staff_roles(conn)
+    ensure_interval_sources(conn)
 
 
 def clean_email(value: str | None) -> str:
     normalized = (value or "").strip().lower()
-    if "@" not in normalized or normalized.startswith("@") or normalized.endswith("@"):
+    if (
+        len(normalized) > 254
+        or not re.fullmatch(r"[^@\s]+@[^@\s]+", normalized)
+        or any(ord(character) < 32 or ord(character) == 127 for character in normalized)
+    ):
         raise ValueError("Enter a valid email address.")
     return normalized
 
@@ -2487,6 +2563,8 @@ def clean_password(value: str | None) -> str:
     password = value or ""
     if len(password) < 10:
         raise ValueError("Use at least 10 characters for the password.")
+    if len(password) > 256:
+        raise ValueError("Use a password with 256 characters or fewer.")
     return password
 
 
@@ -2719,7 +2797,7 @@ def ensure_commission_staff_user(email: str, full_name: str | None = None) -> di
     if commission is None:
         return None
     normalized_email = clean_email(email)
-    normalized_name = (full_name or "").strip() or normalized_email
+    normalized_name = clean_form_text(full_name, "name", max_length=120) or normalized_email
     timestamp = timestamp_now()
     with get_db_connection() as conn:
         row = conn.execute("SELECT id FROM staff_users WHERE email = ?", (normalized_email,)).fetchone()
@@ -2813,6 +2891,55 @@ def get_email_reply_to() -> str:
 
 def get_email_region() -> str:
     return (os.getenv("POWER_EMAIL_REGION") or "us-east-1").strip()
+
+
+VOICE_TOKEN_SECONDS = 120
+
+
+def voice_inventory_settings() -> dict[str, object]:
+    """Voice inventory runs in a separate service. Off unless every setting is present."""
+    url = (os.getenv("POWER_VOICE_URL") or "").strip()
+    secret = (os.getenv("POWER_VOICE_SHARED_SECRET") or "").strip()
+    requested = (os.getenv("POWER_VOICE_ENABLED") or "false").strip().lower() in {"1", "true", "yes"}
+    allowed = {
+        email.strip().lower()
+        for email in (os.getenv("POWER_VOICE_ALLOWED_EMAILS") or "").split(",")
+        if email.strip()
+    }
+    valid_url = bool(re.fullmatch(r"wss://[A-Za-z0-9.-]+(?::\d+)?(/[A-Za-z0-9._~/-]*)?", url)) or (
+        not is_production_environment() and bool(re.fullmatch(r"ws://(localhost|127\.0\.0\.1)(:\d+)?(/[A-Za-z0-9._~/-]*)?", url))
+    )
+    return {
+        "enabled": bool(requested and valid_url and len(secret) >= 32),
+        "url": url,
+        "origin": re.sub(r"^(wss?://[^/]+).*$", r"\1", url) if valid_url else "",
+        "secret": secret,
+        "allowed_emails": allowed,
+    }
+
+
+def voice_inventory_available_for(email: object) -> bool:
+    settings = voice_inventory_settings()
+    if not settings["enabled"]:
+        return False
+    allowed = settings["allowed_emails"]
+    return not allowed or str(email or "").strip().lower() in allowed
+
+
+def issue_voice_token(account_number: str, subject: str, *, now: float | None = None) -> str:
+    """Short-lived, single-account token the voice service checks with the shared secret."""
+    settings = voice_inventory_settings()
+    issued = int(now if now is not None else time.time())
+    claims = {
+        "acct": account_number,
+        "sub": subject,
+        "iat": issued,
+        "exp": issued + VOICE_TOKEN_SECONDS,
+        "nonce": secrets.token_urlsafe(12),
+    }
+    body = base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode()).decode().rstrip("=")
+    signature = hmac.new(str(settings["secret"]).encode(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{signature}"
 
 
 def bedrock_enabled() -> bool:
@@ -3595,7 +3722,7 @@ def start_passkey_enrollment(
     session[passkey_session_key(normalized_kind, "enrollment")] = {
         "user_id": int(user["id"]),
         "state": serialize_passkey_state(state),
-        "nickname": (nickname or "").strip(),
+        "nickname": clean_form_text(nickname, "device name", max_length=60) or "",
         "origin": (origin or build_public_base_url()).rstrip("/"),
     }
     return normalize_passkey_json_value(dict(options.public_key))
@@ -3822,7 +3949,7 @@ def migrate_staff_roles(conn) -> None:
 
 def create_first_staff_user(email: str, full_name: str, password: str, role: str = "Owner") -> dict[str, object]:
     normalized_email = clean_email(email)
-    normalized_name = (full_name or "").strip() or "Commission user"
+    normalized_name = clean_form_text(full_name, "name", max_length=120) or "Commission user"
     normalized_role = clean_role(role)
     normalized_password = clean_password(password)
     with get_db_connection() as conn:
@@ -3891,7 +4018,7 @@ def mark_staff_login_succeeded(staff_user_id: int) -> None:
 
 def invite_staff_user(email: str, full_name: str, role: str, invited_by_id: int) -> dict[str, object]:
     normalized_email = clean_email(email)
-    normalized_name = (full_name or "").strip() or normalized_email
+    normalized_name = clean_form_text(full_name, "name", max_length=120, required=True)
     normalized_role = clean_role(role)
     token = secrets.token_urlsafe(32)
     token_hash = staff_invite_token_hash(token)
@@ -4292,7 +4419,7 @@ def get_customer_user_by_id(customer_user_id: int | None) -> dict[str, object] |
 def create_customer_user(email: str, full_name: str, password: str | None = None) -> dict[str, object]:
     # Empty hashes disable password authentication and support legacy NOT NULL schemas.
     normalized_email = clean_email(email)
-    normalized_name = (full_name or "").strip() or normalized_email
+    normalized_name = clean_form_text(full_name, "name", max_length=120) or normalized_email
     timestamp = timestamp_now()
     email_verified_at = None if email_verification_required() else timestamp
     with get_db_connection() as conn:
@@ -5330,7 +5457,7 @@ def build_customer_data_archive(customer_user: dict[str, object]) -> tuple[bytes
             (customer_id,),
         ).fetchall()
         manifest = {
-            "format_version": 3,
+            "format_version": 4,
             "generated_at": timestamp_now(),
             "customer": {} if user_row is None else dict(user_row),
             "billing": {} if billing_row is None else dict(billing_row),
@@ -5461,6 +5588,26 @@ def build_customer_data_archive(customer_user: dict[str, object]) -> tuple[bytes
                 )
             archive.writestr(f"{prefix}/interval-readings.csv", interval_output.getvalue())
 
+            source_rows = conn.execute("""
+                SELECT start_epoch, duration_s, source_path, asserted_wh,
+                       matches_retained_value, record_kind, adapter_id,
+                       first_observed_at, last_observed_at
+                FROM interval_reading_sources WHERE account_id = ?
+                ORDER BY start_epoch, duration_s, source_path, asserted_wh, record_kind
+            """, (account_id,)).fetchall()
+            source_output = io.StringIO(newline="")
+            source_writer = csv.writer(source_output)
+            source_writer.writerow(("start_epoch", "duration_seconds", "source_file", "asserted_wh",
+                                    "matches_retained_value", "record_kind", "adapter_id",
+                                    "first_observed_at", "last_observed_at"))
+            for row in source_rows:
+                source_writer.writerow(tuple(audit_csv_value(value) for value in (
+                    row["start_epoch"], row["duration_s"], Path(str(row["source_path"])).name,
+                    row["asserted_wh"], row["matches_retained_value"], row["record_kind"],
+                    row["adapter_id"], row["first_observed_at"], row["last_observed_at"],
+                )))
+            archive.writestr(f"{prefix}/interval-sources.csv", source_output.getvalue())
+
             weather_rows = conn.execute(
                 """
                 SELECT weather_date, timezone, location_name, data_json, fetched_at
@@ -5526,13 +5673,38 @@ def list_offered_billing_plans() -> list[dict[str, object]]:
 
 
 def list_energy_company_groups() -> list[dict[str, object]]:
-    return [
-        {"label": group["label"], "companies": list(group["companies"])}
-        for group in ENERGY_COMPANY_GROUPS
-    ] + [{
-        "label": "More electric companies",
-        "companies": [guide.provider for guide in UTILITY_DOWNLOAD_GUIDES if guide.slug != "duke"],
-    }]
+    """Every electric company a customer can pick, nationwide companies first, then state lists."""
+    national = sorted({guide.provider for guide in UTILITY_DOWNLOAD_GUIDES}, key=str.lower)
+    seen = {company.lower() for company in national}
+    groups: list[dict[str, object]] = [{"label": "Electric companies", "companies": national}]
+    for group in ENERGY_COMPANY_GROUPS:
+        companies = [company for company in group["companies"] if company.lower() not in seen]
+        seen.update(company.lower() for company in companies)
+        if companies:
+            groups.append({"label": group["label"], "companies": companies})
+    return groups
+
+
+def energy_company_option_groups(current: str | None = None) -> list[dict[str, object]]:
+    """Dropdown groups; a saved company that is not on the list stays selectable."""
+    groups = list_energy_company_groups()
+    current_name = (current or "").strip()
+    if current_name and current_name.lower() not in {company.lower() for company in list_energy_companies()}:
+        groups = [{"label": "Saved for this account", "companies": [current_name]}] + groups
+    return groups
+
+
+def clean_selected_energy_company(value: object, *, allowed_current: str | None = None) -> str | None:
+    """A company chosen from the dropdown. Blank means: find it from the ZIP code."""
+    text = clean_form_text(None if value is None else str(value), "electric company", max_length=100)
+    if not text:
+        return None
+    if allowed_current and text.lower() == str(allowed_current).strip().lower():
+        return str(allowed_current).strip()
+    companies_by_lower = {company.lower(): company for company in list_energy_companies()}
+    if text.lower() not in companies_by_lower:
+        raise ValueError("Choose your electric company from the list, or leave it blank to find it from your ZIP code.")
+    return companies_by_lower[text.lower()]
 
 
 def list_energy_companies() -> list[str]:
@@ -5547,7 +5719,7 @@ def list_utility_access_guides() -> list[dict[str, str]]:
 
 
 def clean_energy_company(value: str | None) -> str:
-    normalized = (value or "").strip()
+    normalized = clean_form_text(value, "utility or provider name", max_length=100)
     if not normalized:
         return ""
     companies_by_lower = {company.lower(): company for company in list_energy_companies()}
@@ -6601,7 +6773,7 @@ def get_or_create_account(
         current = dict(existing)
         updates: list[str] = []
         values: list[object] = []
-        normalized_name = (display_name or "").strip()
+        normalized_name = clean_form_text(display_name, "home name", max_length=120) or ""
         if normalized_name and normalized_name != current["display_name"]:
             updates.append("display_name = ?")
             values.append(normalized_name)
@@ -6633,7 +6805,7 @@ def get_or_create_account(
         return serialize_account_row(existing) or {}
 
     timestamp = timestamp_now()
-    account_label = (display_name or "").strip() or normalized_energy_company or normalized_number
+    account_label = clean_form_text(display_name, "home name", max_length=120) or normalized_energy_company or normalized_number
     conn.execute(
         """
         INSERT INTO accounts (account_number, display_name, energy_company, baseline_date, meter_value, created_at, updated_at)
@@ -6913,13 +7085,76 @@ def get_customer_account_access(email: str, account_number: str | None) -> dict[
     return {"id": int(row["id"]), "access_level": str(row["access_level"])}
 
 
+def remember_customer_account(email: str, account_number: str) -> None:
+    """Keep the account a customer last opened, so their next sign-in starts there."""
+    normalized_email = clean_email(email)
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.id AS account_id, customer_users.last_account_id
+            FROM customer_users
+            JOIN account_access_emails ON account_access_emails.email = customer_users.email
+            JOIN accounts ON accounts.id = account_access_emails.account_id
+            WHERE customer_users.email = ? AND accounts.account_number = ? AND accounts.disabled_at IS NULL
+            """,
+            (normalized_email, normalize_account_number(account_number)),
+        ).fetchone()
+        if row is None or row["last_account_id"] == row["account_id"]:
+            return
+        conn.execute(
+            "UPDATE customer_users SET last_account_id = ? WHERE email = ?",
+            (row["account_id"], normalized_email),
+        )
+        conn.commit()
+
+
+def remembered_customer_account_number(email: str) -> str | None:
+    """The last account this customer opened, if they can still open it."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.account_number
+            FROM customer_users
+            JOIN accounts ON accounts.id = customer_users.last_account_id
+            JOIN account_access_emails
+              ON account_access_emails.account_id = accounts.id AND account_access_emails.email = customer_users.email
+            WHERE customer_users.email = ? AND accounts.disabled_at IS NULL
+            """,
+            (clean_email(email),),
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
+
+
+def best_customer_account_number(email: str) -> str | None:
+    """Without a remembered choice, open the account that actually has readings.
+
+    The built-in placeholder account ("primary") is chosen only when nothing else is available.
+    """
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.account_number,
+                   (SELECT COUNT(*) FROM interval_readings WHERE interval_readings.account_id = accounts.id) AS reading_count
+            FROM account_access_emails
+            JOIN accounts ON accounts.id = account_access_emails.account_id
+            WHERE account_access_emails.email = ? AND accounts.disabled_at IS NULL
+            ORDER BY
+                CASE WHEN (SELECT COUNT(*) FROM interval_readings WHERE interval_readings.account_id = accounts.id) > 0 THEN 0 ELSE 1 END,
+                CASE WHEN accounts.account_number = ? THEN 1 ELSE 0 END,
+                accounts.display_name, accounts.account_number
+            LIMIT 1
+            """,
+            (clean_email(email), DEFAULT_ACCOUNT_NUMBER),
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
+
+
 def choose_customer_account_number(email: str, requested_account_number: str | None = None) -> str | None:
     if requested_account_number and customer_has_account_access(email, requested_account_number):
-        return normalize_account_number(requested_account_number)
-    account_page = list_customer_account_page(email, page=1, per_page=10)
-    if not account_page["accounts"]:
-        return None
-    return str(account_page["accounts"][0]["account_number"])
+        normalized = normalize_account_number(requested_account_number)
+        remember_customer_account(email, normalized)
+        return normalized
+    return remembered_customer_account_number(email) or best_customer_account_number(email)
 
 
 def load_account(account_number: str | None = None) -> dict[str, object]:
@@ -6938,6 +7173,7 @@ def save_account_profile(
     meter_value: str | None | object = ACCOUNT_FIELD_UNSET,
     current_account_number: str | None = None,
 ) -> dict[str, object]:
+    normalized_baseline_date = clean_baseline_date(baseline_date) if baseline_date is not None else None
     with get_db_connection() as conn:
         if current_account_number is not None and normalize_account_number(current_account_number) != normalize_account_number(account_number):
             rename_account_number(conn, current_account_number, account_number)
@@ -6946,7 +7182,7 @@ def save_account_profile(
             account_number,
             display_name=display_name,
             energy_company=energy_company,
-            baseline_date=baseline_date,
+            baseline_date=normalized_baseline_date,
             meter_value=meter_value,
         )
         conn.commit()
@@ -7011,7 +7247,7 @@ def add_account_access_email(
     access_level: str = "Viewer",
 ) -> dict[str, object]:
     normalized_email = clean_email(email)
-    normalized_name = clean_optional_text(full_name)
+    normalized_name = clean_form_text(full_name, "name", max_length=120)
     normalized_access = clean_optional_text(access_level) or "Viewer"
     if normalized_access not in CUSTOMER_ACCESS_LEVELS:
         raise ValueError("Choose a valid account access level.")
@@ -7815,8 +8051,10 @@ def account_managed_files(conn: DatabaseConnection, account_id: int) -> list[Pat
         SELECT path AS managed_path FROM imported_files WHERE account_id = ?
         UNION
         SELECT source_path AS managed_path FROM interval_readings WHERE account_id = ?
+        UNION
+        SELECT source_path AS managed_path FROM interval_reading_sources WHERE account_id = ?
         """,
-        (int(account_id), int(account_id)),
+        (int(account_id), int(account_id), int(account_id)),
     ).fetchall()
     for row in input_rows:
         raw_path = str(row["managed_path"] or "")
@@ -7828,9 +8066,11 @@ def account_managed_files(conn: DatabaseConnection, account_id: int) -> list[Pat
                 (SELECT COUNT(*) FROM imported_files WHERE account_id != ? AND path = ?)
                 +
                 (SELECT COUNT(*) FROM interval_readings WHERE account_id != ? AND source_path = ?)
+                +
+                (SELECT COUNT(*) FROM interval_reading_sources WHERE account_id != ? AND source_path = ?)
             ) AS count
             """,
-            (int(account_id), raw_path, int(account_id), raw_path),
+            (int(account_id), raw_path, int(account_id), raw_path, int(account_id), raw_path),
         ).fetchone()
         if int(other_reference["count"] if other_reference is not None else 0) == 0:
             path = managed_account_file(INPUT_DIR, raw_path)
@@ -7890,6 +8130,7 @@ def execute_account_data_deletion(request_id: int, staff_user_id: int) -> dict[s
             tables = (
                 "xcel_meter_bindings",
                 "imported_files",
+                "interval_reading_sources",
                 "interval_readings",
                 "account_load_items",
                 "household_profiles",
@@ -8803,9 +9044,10 @@ def list_saved_utility_connections_for_sync(account_number: str | None = None) -
     return connections
 
 
+MANUAL_CONNECTION_ACCESS_METHODS = ("utility_authorization", "customer_api_key", "customer_login")
+
+
 def save_utility_connection(account_number: str | None, form_like) -> dict[str, object]:
-    provider_name = clean_optional_text(form_like.get("provider_name")) or "Duke Energy"
-    connection_label = clean_optional_text(form_like.get("connection_label")) or provider_name
     access_method = clean_optional_text(form_like.get("access_method")) or "customer_api_key"
     if access_method == DUKE_OAUTH_ACCESS_METHOD:
         raise ValueError("Use the Duke sign-in steps to create an automatic Duke connection.")
@@ -8815,10 +9057,16 @@ def save_utility_connection(account_number: str | None, form_like) -> dict[str, 
         raise ValueError("Use Xcel sign-in to create this connection.")
     if access_method == coned_oru.METHOD:
         raise ValueError("Use the utility sign-in steps to create a Green Button connection.")
-    access_identifier = clean_optional_text(form_like.get("access_identifier"))
+    if access_method not in MANUAL_CONNECTION_ACCESS_METHODS:
+        raise ValueError("Choose an access type from the list.")
+    provider_name = clean_form_text(form_like.get("provider_name"), "electric company", max_length=100, required=True)
+    connection_label = clean_form_text(form_like.get("connection_label"), "connection name", max_length=100) or provider_name
+    access_identifier = clean_form_text(form_like.get("access_identifier"), "export link", max_length=1000)
     if access_identifier and "://" in access_identifier:
         access_identifier = validate_utility_export_url(access_identifier)
     access_secret = form_like.get("access_secret")
+    if access_secret is not None and len(str(access_secret)) > 4000:
+        raise ValueError("The access key is too long.")
     secret_hash = build_secret_hash(access_secret)
     secret_token = seal_secret_value(access_secret)
     secret_last4 = build_secret_last4(access_secret)
@@ -8913,40 +9161,66 @@ def load_utility_connection_for_sync(account_number: str | None, connection_id: 
         "access_method": mapping["access_method"],
         "access_identifier": mapping.get("access_identifier") or "",
         "access_secret": access_secret,
+        "_sealed_secret": mapping["secret_token"],
         "secret_last4": mapping.get("secret_last4"),
         "status": mapping.get("status") or "Not connected",
         "last_sync_at": mapping.get("last_sync_at"),
     }
 
 
-def update_duke_oauth_connection_secret(
+class UtilityConnectionChanged(ValueError):
+    """The fetched data no longer belongs to a currently permitted connection."""
+
+
+def lock_authorized_utility_connection(
+    conn: DatabaseConnection,
     account_number: str | None,
-    connection_id: int,
-    secret_payload: str,
-) -> None:
-    parse_duke_oauth_secret(secret_payload)
-    timestamp = timestamp_now()
+    guard: tuple[int, str] | dict[str, object],
+):
+    if conn.kind != "postgres":
+        conn.execute("BEGIN IMMEDIATE")
+    suffix = " FOR UPDATE" if conn.kind == "postgres" else ""
+    # Parent first, matching connection creation. Do not recreate a deleted account.
+    account = conn.execute("SELECT id FROM accounts WHERE account_number = ? AND disabled_at IS NULL" + suffix,
+                           (normalize_account_number(account_number),)).fetchone()
+    if account is None:
+        raise UtilityConnectionChanged("The utility account is no longer available for import.")
+    connection_id, expected_secret = ((guard["id"], guard["access_secret"]) if isinstance(guard, dict) else guard)
+    row = conn.execute("""SELECT account_id, secret_token, access_method, access_identifier
+        FROM utility_connections WHERE id = ? AND account_id = ?""" + suffix,
+        (connection_id, account["id"])).fetchone()
+    if row is None or not expected_secret or unseal_secret_value(row["secret_token"]) != expected_secret:
+        raise UtilityConnectionChanged("The utility connection changed before import. Please sync again.")
+    if isinstance(guard, dict) and (
+        row["secret_token"] != guard["_sealed_secret"]
+        or row["access_method"] != guard["access_method"]
+        or (row["access_identifier"] or "") != (guard.get("access_identifier") or "")
+    ):
+        raise UtilityConnectionChanged("The utility connection changed before import. Please sync again.")
+    permitted = conn.execute("SELECT 1 FROM account_data_authorizations WHERE account_id = ? AND status = 'active'",
+                             (account["id"],)).fetchone()
+    if permitted is None:
+        raise UtilityConnectionChanged("Customer authorization was withdrawn before import.")
+    return row
+
+
+def update_duke_oauth_connection_secret(connection: dict[str, object], secret_payload: str) -> None:
+    parsed = parse_duke_oauth_secret(secret_payload)
+    original = parse_duke_oauth_secret(str(connection["access_secret"]))
+    if normalize_duke_account_number(parsed["duke_account_number"]) != normalize_duke_account_number(original["duke_account_number"]):
+        raise ValueError("The refreshed Duke authorization belongs to a different account.")
+    sealed = seal_secret_value(secret_payload)
     with get_db_connection() as conn:
-        account = get_or_create_account(conn, account_number)
-        cursor = conn.execute(
-            """
-            UPDATE utility_connections
+        row = lock_authorized_utility_connection(conn, str(connection["account_number"]), connection)
+        if row["access_method"] != DUKE_OAUTH_ACCESS_METHOD:
+            raise UtilityConnectionChanged("That Duke connection is no longer available.")
+        conn.execute("""UPDATE utility_connections
             SET secret_hash = ?, secret_token = ?, secret_last4 = NULL, updated_at = ?
-            WHERE account_id = ? AND id = ? AND access_method = ?
-            """,
-            (
-                build_secret_hash(secret_payload),
-                seal_secret_value(secret_payload),
-                timestamp,
-                account["id"],
-                int(connection_id),
-                DUKE_OAUTH_ACCESS_METHOD,
-            ),
-        )
-        if cursor.rowcount != 1:
-            conn.rollback()
-            raise ValueError("That Duke connection could not be updated.")
+            WHERE account_id = ? AND id = ?""",
+            (build_secret_hash(secret_payload), sealed, timestamp_now(), row["account_id"], connection["id"]))
         conn.commit()
+    connection["access_secret"] = secret_payload
+    connection["_sealed_secret"] = sealed
 
 
 def build_duke_usage_frame(readings: dict[datetime, float]) -> pd.DataFrame:
@@ -9029,11 +9303,7 @@ def fetch_duke_usage(connection: dict[str, object]) -> dict[str, object]:
 
 def sync_duke_oauth_connection(connection: dict[str, object]) -> dict[str, object]:
     fetched = fetch_duke_usage(connection)
-    update_duke_oauth_connection_secret(
-        str(connection["account_number"]),
-        int(connection["id"]),
-        str(fetched["secret_payload"]),
-    )
+    update_duke_oauth_connection_secret(connection, str(fetched["secret_payload"]))
     frame = fetched["frame"]
     if not isinstance(frame, pd.DataFrame) or frame.empty:
         return {
@@ -9057,6 +9327,7 @@ def sync_duke_oauth_connection(connection: dict[str, object]) -> dict[str, objec
         modified_time=end_date.timestamp(),
         adapter_id="duke_oauth",
         adapter_name="Duke automatic connection",
+        connection_guard=connection,
     )
 
 
@@ -9189,37 +9460,28 @@ def clean_sync_error(error: Exception | str, max_length: int = 240) -> str:
     return f"{message[: max_length - 1].rstrip()}..."
 
 
-def record_utility_connection_sync_success(account_number: str | None, connection_id: int) -> str:
+def record_utility_connection_sync_success(connection: dict[str, object]) -> str:
     sync_time = timestamp_now()
     with get_db_connection() as conn:
-        account = get_or_create_account(conn, account_number)
-        conn.execute(
-            """
-            UPDATE utility_connections
+        row = lock_authorized_utility_connection(conn, str(connection["account_number"]), connection)
+        conn.execute("""UPDATE utility_connections
             SET status = ?, last_sync_at = ?, last_sync_status = ?, last_sync_error = ?,
-                last_sync_attempt_at = ?, updated_at = ?
-            WHERE account_id = ? AND id = ?
-            """,
-            ("Synced", sync_time, "success", None, sync_time, sync_time, account["id"], int(connection_id)),
-        )
-        conn.commit()
+                last_sync_attempt_at = ?, updated_at = ? WHERE account_id = ? AND id = ?""",
+            ("Synced", sync_time, "success", None, sync_time, sync_time, row["account_id"], connection["id"]))
     return sync_time
 
 
-def record_utility_connection_sync_failure(account_number: str | None, connection_id: int, error: Exception | str) -> str:
+def record_utility_connection_sync_failure(connection: dict[str, object], error: Exception | str) -> str:
     sync_time = timestamp_now()
-    with get_db_connection() as conn:
-        account = get_or_create_account(conn, account_number)
-        conn.execute(
-            """
-            UPDATE utility_connections
-            SET status = ?, last_sync_status = ?, last_sync_error = ?,
-                last_sync_attempt_at = ?, updated_at = ?
-            WHERE account_id = ? AND id = ?
-            """,
-            ("Sync failed", "failed", clean_sync_error(error), sync_time, sync_time, account["id"], int(connection_id)),
-        )
-        conn.commit()
+    try:
+        with get_db_connection() as conn:
+            row = lock_authorized_utility_connection(conn, str(connection["account_number"]), connection)
+            conn.execute("""UPDATE utility_connections
+                SET status = ?, last_sync_status = ?, last_sync_error = ?,
+                    last_sync_attempt_at = ?, updated_at = ? WHERE account_id = ? AND id = ?""",
+                ("Sync failed", "failed", clean_sync_error(error), sync_time, sync_time, row["account_id"], connection["id"]))
+    except UtilityConnectionChanged:
+        pass  # Keep withdrawn, deleted and replacement connections untouched.
     return sync_time
 
 
@@ -9228,30 +9490,48 @@ def sync_utility_connection(account_number: str | None, connection_id: int) -> d
     if not account_has_active_data_authorization(account_number):
         raise ValueError("Customer authorization is required before utility data can be synced.")
     connection = load_utility_connection_for_sync(account_number, connection_id)
-    if connection["access_method"] == DUKE_OAUTH_ACCESS_METHOD:
-        imported = sync_duke_oauth_connection(connection)
-    elif connection["access_method"] == national_grid.METHOD:
-        imported = national_grid.sync(sys.modules[__name__], connection)
-    elif connection["access_method"] == xcel.METHOD:
-        imported = xcel.sync(sys.modules[__name__], connection)
-    elif connection["access_method"] == coned_oru.METHOD:
-        imported = coned_oru.sync(sys.modules[__name__], connection)
-    else:
-        exported = fetch_utility_connection_export(connection)
-        filename = secure_filename(str(exported.get("filename") or "utility-history.xml")) or "utility-history.xml"
-        if Path(filename).suffix.lower() not in ALLOWED_SUFFIXES:
-            filename = f"{Path(filename).stem or 'utility-history'}.xml"
-        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        destination = INPUT_DIR / f"utility-sync-{connection_id}-{timestamp}-{uuid4().hex[:16]}-{filename}"
-        content = exported.get("content") or b""
-        if isinstance(content, str):
-            content = content.encode("utf-8")
-        destination.write_bytes(content)
-        imported = import_interval_file_to_db(
-            destination,
-            account_number=connection["account_number"],
-        )
-    sync_time = record_utility_connection_sync_success(connection["account_number"], connection_id)
+    try:
+        with get_db_connection() as conn:
+            lock_authorized_utility_connection(conn, account_number, connection)
+        if connection["access_method"] == DUKE_OAUTH_ACCESS_METHOD:
+            imported = sync_duke_oauth_connection(connection)
+        elif connection["access_method"] == national_grid.METHOD:
+            imported = national_grid.sync(sys.modules[__name__], connection)
+        elif connection["access_method"] == xcel.METHOD:
+            imported = xcel.sync(sys.modules[__name__], connection)
+        elif connection["access_method"] == coned_oru.METHOD:
+            imported = coned_oru.sync(sys.modules[__name__], connection)
+        else:
+            exported = fetch_utility_connection_export(connection)
+            filename = secure_filename(str(exported.get("filename") or "utility-history.xml")) or "utility-history.xml"
+            if Path(filename).suffix.lower() not in ALLOWED_SUFFIXES:
+                filename = f"{Path(filename).stem or 'utility-history'}.xml"
+            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            destination = INPUT_DIR / f"utility-sync-{connection_id}-{timestamp}-{uuid4().hex[:16]}-{filename}"
+            content = exported.get("content") or b""
+            if isinstance(content, str):
+                content = content.encode("utf-8")
+            # Exclusive creation means cleanup can remove only this attempt's file.
+            download = destination.open("xb")
+            try:
+                with download:
+                    download.write(content)
+            except Exception:
+                destination.unlink(missing_ok=True)
+                raise
+            try:
+                imported = import_interval_file_to_db(destination, account_number=connection["account_number"],
+                                                      connection_guard=connection)
+            except Exception:
+                destination.unlink(missing_ok=True)
+                raise
+        sync_time = record_utility_connection_sync_success(connection)
+    except Exception as exc:
+        try:
+            record_utility_connection_sync_failure(connection, exc)
+        except Exception as record_exc:
+            log_handled_exception("utility.connection_sync_failure_record_failed", record_exc)
+        raise
     return {**imported, "status": "Synced", "last_sync_at": sync_time}
 
 
@@ -9275,7 +9555,7 @@ def run_scheduled_utility_sync(account_number: str | None = None) -> dict[str, o
         try:
             synced = sync_utility_connection(connection_account, connection_id)
         except Exception as exc:
-            attempt_at = record_utility_connection_sync_failure(connection_account, connection_id, exc)
+            attempt_at = timestamp_now()
             results.append(
                 {
                     **result,
@@ -9320,6 +9600,112 @@ def clean_optional_text(value: str | None) -> str | None:
     return normalized or None
 
 
+def clean_form_text(
+    value: str | None,
+    field_label: str,
+    *,
+    max_length: int,
+    required: bool = False,
+) -> str | None:
+    """Validate a browser text field again before it reaches persistent state."""
+    normalized = clean_optional_text(value)
+    if normalized is None:
+        if required:
+            raise ValueError(f"Enter the {field_label}.")
+        return None
+    if len(normalized) > max_length:
+        raise ValueError(f"Keep the {field_label} under {max_length} characters.")
+    if any(ord(character) < 32 or ord(character) == 127 for character in normalized):
+        raise ValueError(f"Enter a valid {field_label}.")
+    return normalized
+
+
+SUPPORTED_TIMEZONES = (
+    ("America/New_York", "Eastern"),
+    ("America/Chicago", "Central"),
+    ("America/Denver", "Mountain"),
+    ("America/Phoenix", "Mountain, Arizona (no daylight saving)"),
+    ("America/Los_Angeles", "Pacific"),
+    ("America/Anchorage", "Alaska"),
+    ("Pacific/Honolulu", "Hawaii"),
+    ("America/Puerto_Rico", "Atlantic (Puerto Rico)"),
+)
+
+
+def clean_number(
+    value: object,
+    field_label: str,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+    integer: bool = False,
+    default: float | int | None = None,
+) -> float | int:
+    """Read a browser or API number: it must be a finite number in range, never NaN or infinity."""
+    if isinstance(value, bool):
+        raise ValueError(f"Enter a number for the {field_label}.")
+    text = "" if value is None else str(value).strip()
+    if not text:
+        if default is not None:
+            return default
+        raise ValueError(f"Enter the {field_label}.")
+    try:
+        number = float(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Enter a number for the {field_label}.") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"Enter a number for the {field_label}.")
+    if integer:
+        if not number.is_integer():
+            raise ValueError(f"Enter a whole number for the {field_label}.")
+        number = int(number)
+    if minimum is not None and number < minimum:
+        raise ValueError(f"The {field_label} must be at least {minimum:g}.")
+    if maximum is not None and number > maximum:
+        raise ValueError(f"The {field_label} must be no more than {maximum:g}.")
+    return number
+
+
+def clean_time_of_day(value: object, field_label: str, *, default: str | None = None) -> str:
+    text = "" if value is None else str(value).strip()
+    if not text and default is not None:
+        return default
+    match = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?", text)
+    if not match:
+        raise ValueError(f"Enter the {field_label} as a time, like 02:00.")
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
+
+
+def clean_timezone(value: object) -> str:
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return DEFAULT_TZ
+    allowed = {zone for zone, _ in SUPPORTED_TIMEZONES} | {DEFAULT_TZ}
+    if text not in allowed:
+        raise ValueError("Choose a time zone from the list.")
+    return text
+
+
+def clean_choice(value: object, field_label: str, choices, *, default: str | None = None) -> str:
+    text = "" if value is None else str(value).strip()
+    if not text and default is not None:
+        return default
+    allowed = {str(choice) for choice in choices}
+    if text not in allowed:
+        raise ValueError(f"Choose a {field_label} from the list.")
+    return text
+
+
+def clean_optional_iso_date(value: object, field_label: str) -> str | None:
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return None
+    try:
+        return ddate.fromisoformat(text).isoformat()
+    except ValueError as exc:
+        raise ValueError(f"Choose a valid {field_label}.") from exc
+
+
 def clean_note_date(value: str | None) -> str:
     normalized = clean_optional_text(value)
     if not normalized:
@@ -9352,7 +9738,7 @@ def clean_optional_int(value: str | int | None, field_label: str) -> int | None:
     try:
         return int(normalized)
     except ValueError as exc:
-        raise ValueError(f"Choose a valid {field_label}.") from exc
+        raise ValueError(f"Enter a whole number for the {field_label}.") from exc
 
 
 def clean_household_profile_values(
@@ -9361,7 +9747,7 @@ def clean_household_profile_values(
     require_address: bool = False,
     require_zip: bool = False,
 ) -> dict[str, object]:
-    address = clean_optional_text(form_like.get("address"))
+    address = clean_form_text(form_like.get("address"), "service address", max_length=300)
     if require_address and not address:
         raise ValueError("Enter the electric service address.")
     zip_was_provided = "zip_code" in form_like
@@ -9371,12 +9757,12 @@ def clean_household_profile_values(
     occupant_count = clean_optional_int(form_like.get("occupant_count"), "occupancy")
     year_built = clean_optional_int(form_like.get("year_built"), "year built")
     square_footage = clean_optional_int(form_like.get("square_footage"), "square footage")
-    if occupant_count is not None and occupant_count < 0:
-        raise ValueError("Occupancy cannot be negative.")
+    if occupant_count is not None and not 0 <= occupant_count <= 100:
+        raise ValueError("Choose an occupancy between 0 and 100.")
     if year_built is not None and not 1700 <= year_built <= datetime.now().year + 1:
         raise ValueError("Choose a valid year built.")
-    if square_footage is not None and square_footage < 0:
-        raise ValueError("Square footage cannot be negative.")
+    if square_footage is not None and not 0 <= square_footage <= 1_000_000:
+        raise ValueError("Choose square footage between 0 and 1,000,000.")
     return {
         "address": address,
         "zip_was_provided": zip_was_provided,
@@ -9384,10 +9770,10 @@ def clean_household_profile_values(
         "occupant_count": occupant_count,
         "year_built": year_built,
         "square_footage": square_footage,
-        "heating_system": clean_optional_text(form_like.get("heating_system")),
-        "cooling_system": clean_optional_text(form_like.get("cooling_system")),
-        "water_heater": clean_optional_text(form_like.get("water_heater")),
-        "notes": clean_optional_text(form_like.get("notes")),
+        "heating_system": clean_form_text(form_like.get("heating_system"), "heating system", max_length=120),
+        "cooling_system": clean_form_text(form_like.get("cooling_system"), "cooling system", max_length=120),
+        "water_heater": clean_form_text(form_like.get("water_heater"), "water heater", max_length=120),
+        "notes": clean_form_text(form_like.get("notes"), "house notes", max_length=2000),
     }
 
 
@@ -9583,7 +9969,7 @@ def create_customer_signup(
     accepted_at: str | None = None,
 ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
     normalized_email = clean_email(email)
-    normalized_name = (full_name or "").strip() or normalized_email
+    normalized_name = clean_form_text(full_name, "name", max_length=120, required=True)
     if not accept_policies:
         raise ValueError("Agree to the Terms and Privacy Notice to create an account.")
     if not confirm_account_authority:
@@ -9822,9 +10208,12 @@ def resolve_energy_company_for_form(
     existing_profile: dict[str, object] | None = None,
     require_zip: bool = False,
 ) -> str:
-    manual_energy_company = clean_optional_text(form_like.get("energy_company"))
+    manual_energy_company = clean_selected_energy_company(
+        form_like.get("energy_company"),
+        allowed_current=(existing_account or {}).get("energy_company"),
+    )
     if manual_energy_company:
-        return clean_energy_company(manual_energy_company)
+        return manual_energy_company
     zip_code = clean_zip_code(form_like.get("zip_code"), required=require_zip)
     if not zip_code:
         if existing_profile and existing_profile.get("zip_code"):
@@ -10346,52 +10735,37 @@ LIGHTING_LOAD_TERMS = (
 # These are starting points for the inventory form, not measurements. The
 # homeowner can replace any suggested wattage with the device label or a
 # measured value.
-COMMON_LOAD_CATALOG = (
-    {"label": "Refrigerator", "watts_each": 150, "include_when_off": True},
-    {"label": "Small refrigerator", "watts_each": 100, "include_when_off": True},
-    {"label": "Freezer", "watts_each": 200, "include_when_off": True},
-    {"label": "Router", "watts_each": 15, "include_when_off": True},
-    {"label": "Modem", "watts_each": 15, "include_when_off": True},
-    {"label": "Security camera", "watts_each": 10, "include_when_off": True},
-    {"label": "LED light bulb", "watts_each": 10, "include_when_off": False},
-    {"label": "Ceiling light fixture", "watts_each": 60, "include_when_off": False},
-    {"label": "Kitchen light", "watts_each": 60, "include_when_off": False},
-    {"label": "Bathroom light", "watts_each": 40, "include_when_off": False},
-    {"label": "Bedroom light", "watts_each": 40, "include_when_off": False},
-    {"label": "Garage light", "watts_each": 60, "include_when_off": False},
-    {"label": "Outdoor light", "watts_each": 60, "include_when_off": False},
-    {"label": "Stove light", "watts_each": 40, "include_when_off": False},
-    {"label": "Range hood fan", "watts_each": 150, "include_when_off": False},
-    {"label": "Ceiling fan", "watts_each": 75, "include_when_off": False},
-    {"label": "Bathroom exhaust fan", "watts_each": 50, "include_when_off": False},
-    {"label": "Box fan", "watts_each": 75, "include_when_off": False},
-    {"label": "Electric stove or range", "watts_each": 3000, "include_when_off": False},
-    {"label": "Electric oven", "watts_each": 2500, "include_when_off": False},
-    {"label": "Microwave", "watts_each": 1200, "include_when_off": False},
-    {"label": "Dishwasher", "watts_each": 1200, "include_when_off": False},
-    {"label": "Toaster", "watts_each": 1200, "include_when_off": False},
-    {"label": "Coffee maker", "watts_each": 1000, "include_when_off": False},
-    {"label": "Electric kettle", "watts_each": 1500, "include_when_off": False},
-    {"label": "Washing machine", "watts_each": 500, "include_when_off": False},
-    {"label": "Electric dryer", "watts_each": 5000, "include_when_off": False},
-    {"label": "Washer-dryer combo", "watts_each": 1200, "include_when_off": False},
-    {"label": "Television", "watts_each": 100, "include_when_off": False},
-    {"label": "Desktop computer", "watts_each": 150, "include_when_off": False},
-    {"label": "Laptop computer", "watts_each": 65, "include_when_off": False},
-    {"label": "Computer monitor", "watts_each": 40, "include_when_off": False},
-    {"label": "Phone charger", "watts_each": 10, "include_when_off": False},
-    {"label": "Game console", "watts_each": 200, "include_when_off": False},
-    {"label": "Space heater", "watts_each": 1500, "include_when_off": False},
-    {"label": "Electric water heater", "watts_each": 4500, "include_when_off": False},
-    {"label": "Sump pump", "watts_each": 1000, "include_when_off": False},
-    {"label": "Well pump", "watts_each": 1000, "include_when_off": False},
-    {"label": "Dehumidifier", "watts_each": 500, "include_when_off": False},
-    {"label": "Central air conditioner", "watts_each": 3500, "include_when_off": False},
-    {"label": "Heat pump", "watts_each": 4000, "include_when_off": False},
-    {"label": "EV charger", "watts_each": 7200, "include_when_off": False},
-    {"label": "Hot tub", "watts_each": 6000, "include_when_off": False},
-    {"label": "Greenhouse grow light", "watts_each": 360, "include_when_off": False},
-)
+def load_appliance_catalog() -> tuple[dict[str, object], ...]:
+    """The household appliance list shared by the inventory form and the voice guide."""
+    with (STATIC_DIR / "appliances.json").open(encoding="utf-8") as handle:
+        items = json.load(handle)["items"]
+    return tuple(
+        {
+            "label": str(item["label"]),
+            "watts_each": int(item["watts_each"]),
+            "include_when_off": bool(item["always_on"]),
+            "words": tuple(str(word).lower() for word in item.get("words", ())),
+        }
+        for item in items
+    )
+
+
+COMMON_LOAD_CATALOG = load_appliance_catalog()
+APPLIANCE_LABELS = {item["label"].lower(): item["label"] for item in COMMON_LOAD_CATALOG}
+
+
+def match_appliance(text: object) -> dict[str, object] | None:
+    """Find the catalog appliance a phrase names, preferring the most specific wording."""
+    phrase = " " + re.sub(r"[^a-z0-9/+.-]+", " ", str(text or "").lower()).strip() + " "
+    if phrase.strip() in APPLIANCE_LABELS:
+        label = APPLIANCE_LABELS[phrase.strip()]
+        return next(item for item in COMMON_LOAD_CATALOG if item["label"] == label)
+    best = None
+    for item in COMMON_LOAD_CATALOG:
+        for word in (item["label"].lower(), *item["words"]):
+            if f" {word} " in phrase and (best is None or len(word) > best[0]):
+                best = (len(word), item)
+    return best[1] if best else None
 
 
 def list_load_items(account_number: str | None = None) -> list[dict[str, object]]:
@@ -10543,6 +10917,24 @@ def estimate_equipment_loads(
     }
 
 
+EQUIPMENT_FUEL_TYPES = ("electric", "gas", "propane", "oil", "wood", "solar", "other")
+
+
+def clean_season_day(value: object, field_label: str) -> str | None:
+    """A recurring season boundary, written MM-DD."""
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return None
+    match = re.fullmatch(r"(\d{2})-(\d{2})", text)
+    if not match:
+        raise ValueError(f"Enter the {field_label} as month and day, like 04-01.")
+    try:
+        ddate(2024, int(match.group(1)), int(match.group(2)))
+    except ValueError as exc:
+        raise ValueError(f"Enter a real calendar day for the {field_label}.") from exc
+    return text
+
+
 def add_equipment_history(
     account_number: str | None,
     *,
@@ -10553,27 +10945,38 @@ def add_equipment_history(
     manufacturer: str | None = None,
     model: str | None = None,
     fuel_type: str = "electric",
-    watts_each: float = 0.0,
-    quantity: int = 1,
-    duty_cycle: float = 1.0,
-    annual_hours: float = 8760.0,
+    watts_each: object = 0.0,
+    quantity: object = 1,
+    duty_cycle: object = 1.0,
+    annual_hours: object = 8760.0,
     season_start: str | None = None,
     season_end: str | None = None,
     notes: str | None = None,
     source: str = "user",
     confidence: str = "user_reported",
 ) -> dict[str, object]:
-    normalized_from = normalize_optional_date(active_from)
+    normalized_from = clean_optional_iso_date(active_from, "active date")
     if not normalized_from:
         raise ValueError("Choose when this equipment became active.")
-    normalized_until = normalize_optional_date(active_until)
+    normalized_until = clean_optional_iso_date(active_until, "replacement date")
     if normalized_until and normalized_until < normalized_from:
         raise ValueError("The replacement date cannot be before the active date.")
-    clean_label = (label or "").strip()
+    clean_label = clean_form_text(str(label or ""), "equipment name", max_length=120)
     if not clean_label:
         raise ValueError("Give this equipment a name.")
-    if watts_each < 0 or quantity <= 0:
-        raise ValueError("Enter a valid quantity and wattage.")
+    category = clean_form_text(str(category or ""), "equipment category", max_length=60) or "other"
+    fuel_type = clean_choice(str(fuel_type or "").lower(), "fuel type", EQUIPMENT_FUEL_TYPES, default="electric")
+    watts_each = clean_number(watts_each, "wattage", minimum=0, maximum=1_000_000, default=0.0)
+    quantity = clean_number(quantity, "quantity", minimum=1, maximum=1000, integer=True, default=1)
+    duty_cycle = clean_number(duty_cycle, "share of time running", minimum=0, maximum=1, default=1.0)
+    annual_hours = clean_number(annual_hours, "hours per year", minimum=0, maximum=8784, default=8760.0)
+    season_start = clean_season_day(season_start, "season start")
+    season_end = clean_season_day(season_end, "season end")
+    manufacturer = clean_form_text(None if manufacturer is None else str(manufacturer), "manufacturer", max_length=120)
+    model = clean_form_text(None if model is None else str(model), "model", max_length=120)
+    notes = clean_form_text(None if notes is None else str(notes), "equipment notes", max_length=2000)
+    source = clean_form_text(str(source or ""), "source", max_length=40) or "user"
+    confidence = clean_form_text(str(confidence or ""), "confidence", max_length=40) or "user_reported"
     with get_db_connection() as conn:
         account = get_or_create_account(conn, account_number)
         timestamp = timestamp_now()
@@ -10604,18 +11007,19 @@ def add_equipment_history(
 def add_load_item(
     account_number: str | None,
     label: str,
-    quantity: int,
-    watts_each: float,
+    quantity: object,
+    watts_each: object,
     include_when_off: bool,
     notes: str | None = None,
 ) -> dict[str, object]:
-    clean_label = (label or "").strip()
+    clean_label = clean_form_text(label, "load name", max_length=120)
     if not clean_label:
         raise ValueError("Give this load a name.")
-    if quantity <= 0:
-        raise ValueError("Quantity must be at least 1.")
+    quantity = clean_number(quantity, "quantity", minimum=1, maximum=1000, integer=True)
+    watts_each = clean_number(watts_each, "wattage", minimum=0, maximum=1_000_000)
     if watts_each <= 0:
         raise ValueError("Wattage must be above 0.")
+    notes = clean_form_text(notes, "load notes", max_length=1000)
 
     with get_db_connection() as conn:
         account = get_or_create_account(conn, account_number)
@@ -10739,13 +11143,13 @@ class GreenButtonESPIAdapter(UtilityFeedAdapter):
 class DukeStyleIntervalXmlAdapter(UtilityFeedAdapter):
     info = UtilityFeedAdapterInfo(
         adapter_id="duke_style_interval_xml",
-        display_name="Duke-style interval XML",
-        provider_label="Duke-style and other basic interval XML exports",
+        display_name="Interval XML",
+        provider_label="Basic interval XML exports, including Duke Energy",
         standard_label="Utility-specific interval XML",
         format_label="IntervalBlock / IntervalReading XML",
         file_types=(".xml",),
-        customer_label="Duke Energy history",
-        customer_note="Duke account history files with interval readings.",
+        customer_label="Utility interval history",
+        customer_note="Interval XML files from your utility account, such as Duke Energy's usage download.",
     )
 
     def detect_score(self, path: Path, source: Any) -> int:
@@ -11187,7 +11591,7 @@ def import_interval_frame_to_db(
     modified_time: float | None = None,
     adapter_id: str = "interval_frame",
     adapter_name: str = "Interval readings",
-    connection_guard: tuple[int, str] | None = None,
+    connection_guard: tuple[int, str] | dict[str, object] | None = None,
 ) -> dict[str, object]:
     if frame.empty:
         raise ValueError("No interval rows were found to import.")
@@ -11200,25 +11604,7 @@ def import_interval_frame_to_db(
 
     with get_db_connection() as conn:
         if connection_guard is not None:
-            # Lock the connection through import so withdrawal or replacement cannot
-            # race a completed fetch into an account after access has been removed.
-            connection_id, expected_secret = connection_guard
-            lock_suffix = " FOR UPDATE" if conn.kind == "postgres" else ""
-            if conn.kind != "postgres":
-                conn.execute("BEGIN IMMEDIATE")
-            connection_row = conn.execute(
-                "SELECT account_id, secret_token FROM utility_connections WHERE id = ?" + lock_suffix,
-                (connection_id,),
-            ).fetchone()
-            if connection_row is None or unseal_secret_value(connection_row["secret_token"]) != expected_secret:
-                raise ValueError("The utility connection changed before import. Please sync again.")
-            permitted = conn.execute("""SELECT accounts.id FROM accounts
-                WHERE accounts.id = ? AND accounts.account_number = ? AND EXISTS (
-                    SELECT 1 FROM account_data_authorizations WHERE account_id = accounts.id AND status = 'active')""",
-                (connection_row["account_id"], normalize_account_number(account_number)),
-            ).fetchone()
-            if permitted is None:
-                raise ValueError("Customer authorization was withdrawn before import.")
+            lock_authorized_utility_connection(conn, account_number, connection_guard)
         account = get_or_create_account(
             conn,
             account_number,
@@ -11231,6 +11617,8 @@ def import_interval_frame_to_db(
             start_epoch = int(row.start_epoch)
             duration_s = int(row.duration_s)
             wh = float(row.wh)
+            if not math.isfinite(wh):
+                raise ValueError("Interval usage must be a finite number.")
             existing = conn.execute(
                 """
                 SELECT wh
@@ -11248,11 +11636,24 @@ def import_interval_frame_to_db(
                     (row_account_id, start_epoch, duration_s, wh, source_path, imported_at),
                 )
                 added_count += 1
-                continue
-            if round(float(existing["wh"]), 9) == round(wh, 9):
-                already_present_count += 1
-                continue
-            conflicts_skipped_count += 1
+                matches_retained = True
+            else:
+                matches_retained = round(float(existing["wh"]), 9) == round(wh, 9)
+                if matches_retained:
+                    already_present_count += 1
+                else:
+                    conflicts_skipped_count += 1
+            conn.execute("""
+                INSERT INTO interval_reading_sources
+                    (account_id, start_epoch, duration_s, source_path, asserted_wh,
+                     matches_retained_value, record_kind, adapter_id, guarded_connection_id,
+                     first_observed_at, last_observed_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'observed_import', ?, ?, ?, ?)
+                ON CONFLICT(account_id, start_epoch, duration_s, source_path, asserted_wh, record_kind)
+                DO UPDATE SET last_observed_at = excluded.last_observed_at
+            """, (row_account_id, start_epoch, duration_s, source_path, wh, int(matches_retained),
+                  adapter_id, (connection_guard["id"] if isinstance(connection_guard, dict) else connection_guard[0]) if connection_guard is not None else None,
+                  imported_at, imported_at))
         conn.execute(
             """
             INSERT INTO imported_files (account_id, path, modified_time, interval_count, imported_at, service_point_id)
@@ -11285,41 +11686,43 @@ def import_interval_file_to_db(
     display_name: str | None = None,
     energy_company: str | None = None,
     baseline_date: str | None = None,
+    connection_guard: tuple[int, str] | dict[str, object] | None = None,
 ) -> dict[str, object]:
     path = Path(path).resolve()
     stat = path.stat()
     modified_time = stat.st_mtime
 
-    with get_db_connection() as conn:
-        account = get_or_create_account(
-            conn,
-            account_number,
-            display_name=display_name,
-            energy_company=energy_company,
-            baseline_date=baseline_date,
-        )
-        existing = conn.execute(
-            """
-            SELECT modified_time, interval_count
-            FROM imported_files
-            WHERE account_id = ? AND path = ?
-            """,
-            (account["id"], path.as_posix()),
-        ).fetchone()
-        if existing and float(existing["modified_time"]) == modified_time:
-            adapter = detect_utility_feed_adapter(path)
-            conn.commit()
-            return {
-                "path": path.as_posix(),
-                "imported": False,
-                "interval_count": int(existing["interval_count"]),
-                "added_count": 0,
-                "already_present_count": int(existing["interval_count"]),
-                "conflicts_skipped_count": 0,
-                "account_number": account["account_number"],
-                "adapter_id": adapter["adapter_id"],
-                "adapter_name": adapter["display_name"],
-            }
+    if connection_guard is None:
+        with get_db_connection() as conn:
+            account = get_or_create_account(
+                conn,
+                account_number,
+                display_name=display_name,
+                energy_company=energy_company,
+                baseline_date=baseline_date,
+            )
+            existing = conn.execute(
+                """
+                SELECT modified_time, interval_count
+                FROM imported_files
+                WHERE account_id = ? AND path = ?
+                """,
+                (account["id"], path.as_posix()),
+            ).fetchone()
+            if existing and float(existing["modified_time"]) == modified_time:
+                adapter = detect_utility_feed_adapter(path)
+                conn.commit()
+                return {
+                    "path": path.as_posix(),
+                    "imported": False,
+                    "interval_count": int(existing["interval_count"]),
+                    "added_count": 0,
+                    "already_present_count": int(existing["interval_count"]),
+                    "conflicts_skipped_count": 0,
+                    "account_number": account["account_number"],
+                    "adapter_id": adapter["adapter_id"],
+                    "adapter_name": adapter["display_name"],
+                }
 
     parsed = parse_interval_xml(path)
     frame = parsed.frame
@@ -11333,6 +11736,7 @@ def import_interval_file_to_db(
         modified_time=modified_time,
         adapter_id=parsed.adapter.adapter_id,
         adapter_name=parsed.adapter.display_name,
+        connection_guard=connection_guard,
     )
 
 
@@ -12983,13 +13387,35 @@ def build_report_context(
     }
 
 
+def history_date_range(account_number: str | None) -> dict[str, str | None]:
+    """First and last local dates with saved readings, for date pickers."""
+    account = find_account(account_number) if account_number else None
+    if account is None:
+        return {"start": None, "end": None}
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT MIN(start_epoch) AS first_epoch, MAX(start_epoch) AS last_epoch FROM interval_readings WHERE account_id = ?",
+            (account["id"],),
+        ).fetchone()
+    if row is None or row["first_epoch"] is None:
+        return {"start": None, "end": None}
+    local_tz = tz.gettz(DEFAULT_TZ)
+    def to_date(epoch: object) -> str:
+        return datetime.fromtimestamp(int(epoch), tz=timezone.utc).astimezone(local_tz).date().isoformat()
+    return {"start": to_date(row["first_epoch"]), "end": to_date(row["last_epoch"])}
+
+
 def parse_settings(form_like) -> dict[str, object]:
     return {
-        "tz": form_like.get("tz", DEFAULT_TZ),
-        "night_start": form_like.get("night_start", DEFAULT_NIGHT_START),
-        "night_end": form_like.get("night_end", DEFAULT_NIGHT_END),
-        "min_night_kw": float(form_like.get("min_night_kw", DEFAULT_MIN_NIGHT_KW)),
-        "night_multiplier": float(form_like.get("night_multiplier", DEFAULT_NIGHT_MULTIPLIER)),
+        "tz": clean_timezone(form_like.get("tz")),
+        "night_start": clean_time_of_day(form_like.get("night_start"), "night start", default=DEFAULT_NIGHT_START),
+        "night_end": clean_time_of_day(form_like.get("night_end"), "night end", default=DEFAULT_NIGHT_END),
+        "min_night_kw": clean_number(
+            form_like.get("min_night_kw"), "minimum night kW", minimum=0, maximum=1000, default=DEFAULT_MIN_NIGHT_KW
+        ),
+        "night_multiplier": clean_number(
+            form_like.get("night_multiplier"), "night multiplier", minimum=1, maximum=100, default=DEFAULT_NIGHT_MULTIPLIER
+        ),
     }
 
 
@@ -13157,11 +13583,14 @@ def create_web_app() -> Flask:
         "pricing_page",
         "how_it_works_page",
         "for_homeowners_page",
+        "utilities_page",
         "for_commissions_page",
         "features_page",
         "for_professionals_page",
         "about_page",
+        "press_page",
         "contact_page",
+        "favicon_ico",
         "terms_page",
         "privacy_page",
         "utility_data_authorization_page",
@@ -13239,14 +13668,19 @@ def create_web_app() -> Flask:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        voice_page = request.endpoint in {"customer_inventory_page", "inventory_page"} and voice_inventory_settings()["enabled"]
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(self), geolocation=()" if voice_page else "camera=(), microphone=(), geolocation=()",
+        )
+        connect_src = "connect-src 'self'" + (f" {voice_inventory_settings()['origin']}" if voice_page else "")
         form_action = "form-action 'self' https://app.homeenergywatch.com"
         if request.endpoint == "customer_utility_page":
             form_action += " https://login.duke-energy.com https://greenbuttonconnect.nationalgrid.com https://xe.planetecosystems.com"
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' data: https:; style-src 'self'; "
-            "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
+            f"script-src 'self'; {connect_src}; frame-ancestors 'none'; base-uri 'self'; "
             + form_action,
         )
         if session.get("staff_user_id") or session.get("customer_user_id"):
@@ -13561,10 +13995,17 @@ def create_web_app() -> Flask:
         page_title: str,
         page_description: str,
         active_page: str,
+        share_image: tuple[str, int, int, str] | None = None,
     ) -> dict[str, object]:
         marketing_base_url = build_marketing_base_url(request.url_root)
         app_base_url = build_public_base_url(request.url_root)
+        share_file, share_width, share_height, share_alt = share_image or DEFAULT_SHARE_IMAGE
         return {
+            "share_image_url": build_absolute_url(marketing_base_url, url_for("static", filename=share_file)),
+            "share_image_width": share_width,
+            "share_image_height": share_height,
+            "share_image_alt": share_alt,
+            "press_url": build_absolute_url(marketing_base_url, "/press"),
             "page_title": page_title,
             "page_description": page_description,
             "active_page": active_page,
@@ -13574,6 +14015,7 @@ def create_web_app() -> Flask:
             "pricing_url": build_absolute_url(marketing_base_url, "/pricing"),
             "how_it_works_url": build_absolute_url(marketing_base_url, "/how-it-works"),
             "for_homeowners_url": build_absolute_url(marketing_base_url, "/for-homeowners"),
+            "utilities_url": build_absolute_url(marketing_base_url, "/utilities"),
             "for_commissions_url": build_absolute_url(marketing_base_url, "/for-commissions"),
             "features_url": build_absolute_url(marketing_base_url, "/features"),
             "for_professionals_url": build_absolute_url(marketing_base_url, "/for-professionals"),
@@ -13612,10 +14054,10 @@ def create_web_app() -> Flask:
         email = (request.form.get("email") or "").strip()
         payout_method = (request.form.get("payout_method") or "").strip().lower()
         payout_destination = (request.form.get("payout_destination") or "").strip()
-        if not name or not email or payout_method not in {"paypal", "venmo", "other"} or not payout_destination:
+        if not name or not email or payout_method not in AFFILIATE_PAYOUT_METHODS[1:] or not payout_destination:
             flash("Please complete your name, email, payout method, and payout details.")
             return redirect(url_for("affiliate_page"))
-        slug_base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "partner"
+        slug_base = re.sub(r"[^a-z0-9]+", "-", name.lower())[:40].strip("-") or "partner"
         slug = f"{slug_base}-{secrets.token_hex(3)}"
         try:
             affiliate = create_affiliate_account(name, email, slug, "10", payout_method, payout_destination)
@@ -13824,6 +14266,10 @@ def create_web_app() -> Flask:
             "utility_download_guides": UTILITY_DOWNLOAD_GUIDES,
             "get_utility_download_guide": get_utility_download_guide,
             "energy_company_choices": list_energy_companies(),
+            "energy_company_option_groups": energy_company_option_groups,
+            "supported_timezones": SUPPORTED_TIMEZONES,
+            "history_date_range": history_date_range,
+            "voice_inventory_available_for": voice_inventory_available_for,
             "duke_oauth_helper_download_url": DUKE_OAUTH_HELPER_DOWNLOAD_URL,
             "national_grid_available": national_grid.available(),
             "national_grid_provider_matches": national_grid.provider_matches,
@@ -13852,7 +14298,11 @@ def create_web_app() -> Flask:
         redirect_code = 307 if request.method not in {"GET", "HEAD", "OPTIONS"} else 302
         return redirect(target, code=redirect_code)
 
-    def render_customer_dashboard(customer_user: dict[str, object]):
+    def render_customer_dashboard(
+        customer_user: dict[str, object],
+        view: str = "overview",
+        page_title: str = "Your energy history",
+    ):
         ensure_data_dirs()
         defaults = build_settings_defaults()
         account_number = request.args.get("account_number")
@@ -13920,7 +14370,8 @@ def create_web_app() -> Flask:
                 account_number=str(account["account_number"]),
             ),
             active_account_number=account["account_number"],
-            page_title="Your energy history",
+            page_title=page_title,
+            analysis_view=view,
         )
 
     @app.get("/first-run")
@@ -14494,6 +14945,18 @@ def create_web_app() -> Flask:
             ),
         )
 
+    @app.get("/utilities")
+    def utilities_page():
+        return render_template(
+            "marketing_utilities.html",
+            guide_count=len(UTILITY_DOWNLOAD_GUIDES),
+            **build_marketing_page_context(
+                page_title="Supported Utilities",
+                page_description="Download guidance for the electric utilities Home Energy Watch currently supports, plus compatible usage files from other providers.",
+                active_page="utilities",
+            ),
+        )
+
     @app.get("/features")
     def features_page():
         return render_template(
@@ -14526,6 +14989,22 @@ def create_web_app() -> Flask:
                 active_page="about",
             ),
         )
+
+    @app.get("/press")
+    def press_page():
+        return render_template(
+            "marketing_press.html",
+            press_images=PRESS_IMAGES,
+            **build_marketing_page_context(
+                page_title="Press",
+                page_description="Images, logos and background on Home Energy Watch for press and partners.",
+                active_page="press",
+            ),
+        )
+
+    @app.get("/favicon.ico")
+    def favicon_ico():
+        return send_from_directory(STATIC_DIR, "favicon.ico", mimetype="image/vnd.microsoft.icon", max_age=86400)
 
     @app.get("/contact")
     def contact_page():
@@ -14721,6 +15200,54 @@ def create_web_app() -> Flask:
         if not isinstance(customer_user, dict):
             return customer_user
         return render_customer_dashboard(customer_user)
+
+    @app.get("/customer/alerts")
+    def customer_alerts_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_dashboard(customer_user, "alerts", "Alerts")
+
+    @app.get("/customer/days")
+    def customer_days_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_dashboard(customer_user, "days", "Daily report")
+
+    @app.get("/customer/ask")
+    def customer_ask_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_dashboard(customer_user, "ask", "Ask about your home")
+
+    def render_customer_section(customer_user: dict[str, object], template: str, page_title: str):
+        context = build_customer_account_context(customer_user, page_title)
+        if context is None:
+            return render_template("customer_empty.html", page_title=page_title, customer_mode=True, has_disabled_account=customer_has_disabled_account(str(customer_user["email"])))
+        return render_template(template, **context)
+
+    @app.get("/customer/compare")
+    def customer_compare_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_section(customer_user, "compare_page.html", "Compare periods")
+
+    @app.get("/customer/notes")
+    def customer_notes_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_section(customer_user, "notes_page.html", "Notes")
+
+    @app.get("/customer/get-history")
+    def customer_get_history_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_section(customer_user, "get_history_page.html", "Get your history")
 
     @app.get("/customer/account")
     def customer_account_page():
@@ -14921,10 +15448,7 @@ def create_web_app() -> Flask:
         customer_user = require_customer_user()
         if not isinstance(customer_user, dict):
             return customer_user
-        context = build_customer_account_context(customer_user, "History")
-        if context is None:
-            return render_template("customer_empty.html", page_title="Your energy history", customer_mode=True, has_disabled_account=customer_has_disabled_account(str(customer_user["email"])))
-        return render_template("history_page.html", **context)
+        return render_customer_section(customer_user, "history_page.html", "Upload")
 
     @app.get("/customer/billing")
     def customer_billing_page():
@@ -15610,7 +16134,7 @@ def create_web_app() -> Flask:
         if not isinstance(staff_user, dict):
             return staff_user
         try:
-            commission_id = int(request.form.get("commission_id") or 0)
+            commission_id = clean_number(request.form.get("commission_id"), "commission", minimum=1, integer=True)
         except ValueError:
             commission_id = 0
         commission = get_commission_organization(commission_id)
@@ -15850,6 +16374,51 @@ def create_web_app() -> Flask:
         staff_user = require_staff_user()
         if not isinstance(staff_user, dict):
             return staff_user
+        return render_staff_review(staff_user, "overview", "Commission Review")
+
+    @app.get("/alerts")
+    def alerts_page():
+        staff_user = require_staff_user()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_staff_review(staff_user, "alerts", "Alerts")
+
+    @app.get("/days")
+    def days_page():
+        staff_user = require_staff_user()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_staff_review(staff_user, "days", "Daily report")
+
+    @app.get("/ask")
+    def ask_page():
+        staff_user = require_staff_user()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_staff_review(staff_user, "ask", "Ask about the home")
+
+    @app.get("/compare")
+    def compare_page():
+        staff_user = require_staff_user()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_template("compare_page.html", **build_staff_account_context("Compare periods"))
+
+    @app.get("/notes")
+    def notes_page():
+        staff_user = require_staff_user()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_template("notes_page.html", **build_staff_account_context("Notes"))
+
+    @app.get("/get-history")
+    def get_history_page():
+        staff_user = require_staff_user()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_template("get_history_page.html", **build_staff_account_context("Get the history"))
+
+    def render_staff_review(staff_user: dict[str, object], view: str, page_title: str):
         ensure_data_dirs()
         defaults = build_settings_defaults()
         account_number = request.args.get("account_number")
@@ -15889,8 +16458,9 @@ def create_web_app() -> Flask:
             staff_team=visible_staff_team(staff_user),
             latest_invite_url=None if is_commission_staff(staff_user) else consume_latest_invite_url(),
             active_account_number=scaffold["account"]["account_number"],
-            page_title="Commission Review",
+            page_title=page_title,
             commission_read_only=commission_read_only,
+            analysis_view=view,
         )
 
     @app.post("/accounts/manage")
@@ -15976,7 +16546,7 @@ def create_web_app() -> Flask:
         staff_user = require_staff_user()
         if not isinstance(staff_user, dict):
             return staff_user
-        return render_template("history_page.html", **build_staff_account_context("History"))
+        return render_template("history_page.html", **build_staff_account_context("Upload"))
 
     @app.post("/account/notes")
     def create_account_note():
@@ -16271,6 +16841,7 @@ def create_web_app() -> Flask:
             build_absolute_url(marketing_base_url, "/features"),
             build_absolute_url(marketing_base_url, "/for-professionals"),
             build_absolute_url(marketing_base_url, "/about"),
+            build_absolute_url(marketing_base_url, "/press"),
             build_absolute_url(marketing_base_url, "/contact"),
             build_absolute_url(marketing_base_url, "/terms"),
             build_absolute_url(marketing_base_url, "/privacy"),
@@ -16317,11 +16888,15 @@ def create_web_app() -> Flask:
     @app.post("/compare")
     def compare_exports():
         ensure_data_dirs()
-        settings = parse_settings(request.form)
         account_number = request.form.get("account_number")
         actor = require_account_actor(account_number, write=True)
         if not isinstance(actor, dict):
             return actor
+        try:
+            settings = parse_settings(request.form)
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect_back_or_account(account_number)
 
         try:
             if not account_has_active_data_authorization(account_number) and not customer_can_manage_own_history_without_data_permission(
@@ -16409,7 +16984,10 @@ def create_web_app() -> Flask:
         actor = require_account_actor(request.args.get("account_number"), api=True)
         if not isinstance(actor, dict):
             return actor
-        settings = parse_settings(request.args)
+        try:
+            settings = parse_settings(request.args)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
         account = load_account(request.args.get("account_number"))
         load_items = list_load_items(account["account_number"])
         load_summary = build_load_inventory_summary(load_items)
@@ -16465,6 +17043,8 @@ def create_web_app() -> Flask:
     @app.post("/api/equipment-history")
     def api_add_equipment_history():
         payload = request.get_json(silent=True) or request.form
+        if not hasattr(payload, "get"):
+            return jsonify({"error": "Send a JSON object."}), 400
         account_number = payload.get("account_number")
         actor = require_account_actor(account_number, write=True, api=True)
         if not isinstance(actor, dict):
@@ -16479,10 +17059,10 @@ def create_web_app() -> Flask:
                 manufacturer=payload.get("manufacturer"),
                 model=payload.get("model"),
                 fuel_type=str(payload.get("fuel_type") or "electric"),
-                watts_each=float(payload.get("watts_each") or 0),
-                quantity=int(payload.get("quantity") or 1),
-                duty_cycle=float(payload.get("duty_cycle") or 1),
-                annual_hours=float(payload.get("annual_hours") or 8760),
+                watts_each=payload.get("watts_each"),
+                quantity=payload.get("quantity"),
+                duty_cycle=payload.get("duty_cycle"),
+                annual_hours=payload.get("annual_hours"),
                 season_start=payload.get("season_start"),
                 season_end=payload.get("season_end"),
                 notes=payload.get("notes"),
@@ -16510,6 +17090,87 @@ def create_web_app() -> Flask:
             proposal = []
         return jsonify({"statement": statement, "proposal": proposal, "requires_confirmation": True})
 
+    @app.post("/api/voice/session")
+    def api_voice_session():
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Send a JSON object."}), 400
+        account_number = payload.get("account_number")
+        actor = require_account_actor(account_number, write=True, api=True)
+        if not isinstance(actor, dict):
+            return actor
+        email = str(actor["user"].get("email") or "")
+        if not voice_inventory_available_for(email):
+            return jsonify({"error": "Voice inventory is not turned on for this sign-in."}), 404
+        account = find_account(account_number)
+        if account is None:
+            return jsonify({"error": "Choose an account first."}), 404
+        subject = f"{actor['kind']}:{actor['user'].get('id')}"
+        record_audit_event(
+            "inventory.voice_session_started",
+            actor_type="staff" if actor["kind"] in {"staff", "commission"} else "customer",
+            actor_id=int(actor["user"]["id"]),
+            account_number=str(account["account_number"]),
+        )
+        return jsonify({
+            "url": voice_inventory_settings()["url"],
+            "token": issue_voice_token(str(account["account_number"]), subject),
+            "expires_in": VOICE_TOKEN_SECONDS,
+            "appliances": [item["label"] for item in COMMON_LOAD_CATALOG],
+            "inventory": [
+                {"label": item["label"], "quantity": item["quantity"], "watts_each": item["watts_each"],
+                 "always_on": bool(item["include_when_off"])}
+                for item in list_load_items(str(account["account_number"]))
+            ][:200],
+        })
+
+    @app.post("/api/load-items/confirm")
+    def api_confirm_load_items():
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Send a JSON object."}), 400
+        account_number = payload.get("account_number")
+        actor = require_account_actor(account_number, write=True, api=True)
+        if not isinstance(actor, dict):
+            return actor
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return jsonify({"error": "Choose at least one item to save."}), 400
+        if len(items) > 100:
+            return jsonify({"error": "Save up to 100 items at a time."}), 400
+        cleaned = []
+        try:
+            for index, item in enumerate(items, start=1):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Item {index} is not readable.")
+                always_on = item.get("always_on", False)
+                if not isinstance(always_on, bool):
+                    raise ValueError(f"Choose yes or no for whether item {index} runs all the time.")
+                label = clean_form_text(None if item.get("label") is None else str(item.get("label")), "load name", max_length=120, required=True)
+                if label.lower() not in APPLIANCE_LABELS:
+                    raise ValueError(f"Item {index} is not on the household appliance list. Choose an appliance from the list.")
+                cleaned.append({
+                    "label": APPLIANCE_LABELS[label.lower()],
+                    "quantity": clean_number(item.get("quantity"), "quantity", minimum=1, maximum=1000, integer=True, default=1),
+                    "watts_each": clean_number(item.get("watts_each"), "wattage", minimum=1, maximum=1_000_000),
+                    "include_when_off": always_on,
+                    "notes": clean_form_text(None if item.get("notes") is None else str(item.get("notes")), "notes", max_length=1000),
+                })
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        saved = [
+            add_load_item(account_number, item["label"], item["quantity"], item["watts_each"], item["include_when_off"], item["notes"])
+            for item in cleaned
+        ]
+        record_audit_event(
+            "inventory.voice_items_saved",
+            actor_type="staff" if actor["kind"] in {"staff", "commission"} else "customer",
+            actor_id=int(actor["user"]["id"]),
+            account_number=str(account_number),
+            metadata={"count": len(saved), "source": str(payload.get("source") or "")[:20]},
+        )
+        return jsonify({"saved": len(saved), "items": list_load_items(account_number)})
+
     @app.post("/api/equipment-proposal/confirm")
     def api_confirm_equipment_proposal():
         payload = request.get_json(silent=True) or {}
@@ -16536,10 +17197,10 @@ def create_web_app() -> Flask:
                     manufacturer=item.get("manufacturer"),
                     model=item.get("model"),
                     fuel_type=str(item.get("fuel_type") or "electric"),
-                    watts_each=float(item.get("watts_each") or 0),
-                    quantity=int(item.get("quantity") or 1),
-                    duty_cycle=float(item.get("duty_cycle") or 1),
-                    annual_hours=float(item.get("annual_hours") or 8760),
+                    watts_each=item.get("watts_each"),
+                    quantity=item.get("quantity"),
+                    duty_cycle=item.get("duty_cycle"),
+                    annual_hours=item.get("annual_hours"),
                     season_start=item.get("season_start"),
                     season_end=item.get("season_end"),
                     notes=item.get("notes"),
@@ -16603,13 +17264,21 @@ def create_web_app() -> Flask:
         payload = {}
         if request.is_json:
             payload = request.get_json(silent=True) or {}
-            settings = parse_settings(payload)
+            if not isinstance(payload, dict):
+                return jsonify({"error": "Send a JSON object."}), 400
+            try:
+                settings = parse_settings(payload)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
             account_number = payload.get("account_number")
             display_name = payload.get("display_name")
             energy_company = payload.get("energy_company")
             baseline_date = payload.get("baseline_date")
         else:
-            settings = parse_settings(request.form)
+            try:
+                settings = parse_settings(request.form)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
             account_number = request.form.get("account_number")
             display_name = request.form.get("display_name")
             energy_company = request.form.get("energy_company")
@@ -17110,10 +17779,6 @@ def create_web_app() -> Flask:
             )
             flash("Utility history synced.")
         except Exception as exc:
-            try:
-                record_utility_connection_sync_failure(account_number, connection_id, exc)
-            except Exception as record_exc:
-                log_handled_exception("utility.connection_sync_failure_record_failed", record_exc)
             record_actor_event(
                 actor,
                 "utility.connection_sync_failed",
@@ -17135,8 +17800,8 @@ def create_web_app() -> Flask:
             item = add_load_item(
                 account_number=account_number,
                 label=request.form.get("label", ""),
-                quantity=int(request.form.get("quantity", "1")),
-                watts_each=float(request.form.get("watts_each", "0")),
+                quantity=request.form.get("quantity", "1"),
+                watts_each=request.form.get("watts_each", ""),
                 include_when_off=bool(request.form.get("include_when_off")),
                 notes=request.form.get("notes"),
             )
@@ -17181,7 +17846,6 @@ def create_web_app() -> Flask:
     @app.post("/analyze")
     def analyze():
         ensure_data_dirs()
-        settings = parse_settings(request.form)
         account_number = request.form.get("account_number")
         display_name = request.form.get("display_name")
         energy_company = request.form.get("energy_company")
@@ -17189,6 +17853,11 @@ def create_web_app() -> Flask:
         actor = require_account_actor(account_number, write=True)
         if not isinstance(actor, dict):
             return actor
+        try:
+            settings = parse_settings(request.form)
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect_back_or_account(account_number)
 
         try:
             if not account_has_active_data_authorization(account_number) and not customer_can_manage_own_history_without_data_permission(
@@ -17299,6 +17968,9 @@ def create_web_app() -> Flask:
     xcel.register_routes(app, sys.modules[__name__], current_customer_user)
     coned_oru.register_routes(app, sys.modules[__name__], current_customer_user)
     utility_onboarding.register_routes(app, sys.modules[__name__], require_staff_user)
+    from security_checklist import register as register_security_checklist
+    register_security_checklist(app, get_db_connection, require_commissioner, get_staff_commission_access, record_audit_event, lambda: OUTPUT_DIR / ".security" / "monitoring.json")
+
     return app
 
 

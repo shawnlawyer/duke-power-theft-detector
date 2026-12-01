@@ -84,12 +84,18 @@ def config(key):
     values["scope"] = os.getenv(prefix + "SCOPE", "").strip() or DEFAULT_SCOPE
     if os.getenv(prefix + "APPROVED", "").lower() != "true" or not all(values.values()):
         raise ConnectionError(f"{label(key)} automatic updates are waiting for utility approval. You can still upload your history.")
-    token_origin = origin(values["token_url"])
-    if origin(values["authorize_url"]) != token_origin:
+    # The browser signs in on the selected utility's website; tokens are
+    # exchanged on Con Edison's separate API host for both utilities. Pin the
+    # published pairs so test/production and ConEd/ORU cannot be mixed.
+    utility_domain = "coned.com" if key == "CONED" else "oru.com"
+    endpoint_pairs = {
+        (f"https://www.{utility_domain}/en/oauth/authorize",
+         "https://api.coned.com/gbc/espi/1_1/oauth/Token"),
+        (f"https://uat10.{utility_domain}/en/oauth/authorize",
+         "https://apit.coned.com/gbc/espi/1_1/oauth/token"),
+    }
+    if (values["authorize_url"], values["token_url"]) not in endpoint_pairs:
         raise ConnectionError(f"{label(key)} connection settings need attention.")
-    for name in ("authorize_url", "token_url"):
-        if urlsplit(values[name]).query:
-            raise ConnectionError(f"{label(key)} connection settings need attention.")
     p = urlsplit(values["redirect_uri"])
     public = urlsplit(os.getenv("POWER_PUBLIC_BASE_URL", ""))
     if (p.scheme != "https" or not p.netloc or p.username or p.netloc != public.netloc
@@ -297,6 +303,7 @@ def save_connection(api, account, key, secret):
 
 def replace_secret(api, connection, new_secret):
     """Store refreshed tokens only if the connection is unchanged and still permitted."""
+    sealed = api.seal_secret_value(new_secret)
     with api.get_db_connection() as conn:
         row = conn.execute("""SELECT utility_connections.secret_token FROM utility_connections
             JOIN accounts ON accounts.id = utility_connections.account_id
@@ -304,15 +311,16 @@ def replace_secret(api, connection, new_secret):
               AND EXISTS (SELECT 1 FROM account_data_authorizations
                           WHERE account_id = accounts.id AND status = 'active')""",
             (connection["id"], METHOD)).fetchone()
-        if not row or api.unseal_secret_value(row["secret_token"]) != connection["access_secret"]:
+        if not row or row["secret_token"] != connection["_sealed_secret"] or api.unseal_secret_value(row["secret_token"]) != connection["access_secret"]:
             raise ConnectionError("Utility access changed or permission was withdrawn. Start again.")
         changed = conn.execute("""UPDATE utility_connections SET secret_token = ?, updated_at = ?
             WHERE id = ? AND access_method = ? AND secret_token = ?""",
-            (api.seal_secret_value(new_secret), api.timestamp_now(), connection["id"], METHOD, row["secret_token"]))
+            (sealed, api.timestamp_now(), connection["id"], METHOD, row["secret_token"]))
         if changed.rowcount != 1:
             raise ConnectionError("Utility access changed or permission was withdrawn. Start again.")
         conn.commit()
     connection["access_secret"] = new_secret
+    connection["_sealed_secret"] = sealed
 
 
 def refresh(api, cfg, connection, payload):
@@ -364,7 +372,7 @@ def sync(api, connection):
         conn.commit()
     try:
         # Reload after taking the lease; a preceding sync may have rotated credentials.
-        connection = api.load_utility_connection_for_sync(connection["account_number"], connection["id"])
+        connection.update(api.load_utility_connection_for_sync(connection["account_number"], connection["id"]))
         return _sync(api, connection)
     finally:
         with api.get_db_connection() as conn:
@@ -388,7 +396,7 @@ def _sync(api, connection):
             source_path=f"green-button://{payload['provider_key'].lower()}/connection/{connection['id']}",
             account_number=connection["account_number"], adapter_id=METHOD,
             adapter_name=f"{label(payload['provider_key'])} automatic connection",
-            connection_guard=(int(connection["id"]), connection["access_secret"]))
+            connection_guard=connection)
     except AuthorizationExpired:
         with api.get_db_connection() as conn:
             row = conn.execute("SELECT secret_token, provider_name FROM utility_connections WHERE id = ?",
