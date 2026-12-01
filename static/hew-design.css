@@ -687,6 +687,10 @@ body.hew {
   grid-template-columns: minmax(0, 440px);
   justify-content: center;
 }
+.hew-plans.is-pair {
+  grid-template-columns: repeat(2, minmax(0, 400px));
+  justify-content: center;
+}
 .hew-plan {
   position: relative;
   display: grid;
@@ -885,6 +889,7 @@ body.hew {
   .hew-benefits-card { grid-template-columns: repeat(2, 1fr); }
   .hew-steps,
   .hew-plans,
+  .hew-plans.is-pair,
   .hew-contact-grid { grid-template-columns: 1fr; }
   .hew-detail,
   .hew-split { grid-template-columns: 1fr; gap: 28px; }
