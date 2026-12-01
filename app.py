@@ -32,7 +32,7 @@ import zipfile
 from datetime import date as ddate, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 import urllib.request
 import http.client
@@ -69,6 +69,7 @@ from werkzeug.utils import secure_filename
 
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
+import audit_repair
 import coned_oru
 import national_grid
 import xcel
@@ -569,6 +570,35 @@ PRESS_IMAGES = (
      "line": "What changed while the house was asleep?",
      "alt": "A house cross-section with a busy attic workshop and a puzzled homeowner downstairs."},
 )
+REFERRAL_POST_TAIL = (
+    "Home Energy Watch turns your utility's readings into a clear record of your home's energy use. "
+    "(Referral link: I may earn a commission.)"
+)
+# Approved artwork partners may post. The wording is fixed so every post stays accurate.
+REFERRAL_ART = tuple(
+    {
+        "slug": image["slug"].removeprefix("ad-"),
+        "title": image["title"],
+        "line": image["line"],
+        "alt": image["alt"],
+        "image": f"press/{image['slug']}.jpg",
+        "preview": f"press/{image['slug']}-720.jpg",
+        "width": 1254,
+        "height": 1254,
+    }
+    for image in PRESS_IMAGES
+) + (
+    {
+        "slug": "share-card",
+        "title": "See the pattern behind your bill",
+        "line": "See the pattern behind your electric bill.",
+        "alt": "Home Energy Watch: see the pattern behind your electric bill.",
+        "image": "social/home-energy-watch-share.jpg",
+        "preview": "social/home-energy-watch-share.jpg",
+        "width": 1200,
+        "height": 630,
+    },
+)
 SUPPORT_EMAIL = os.getenv("POWER_SUPPORT_EMAIL", "support@homeenergywatch.com")
 DEFAULT_MARKETING_HOSTS = ("homeenergywatch.com", "www.homeenergywatch.com")
 DEFAULT_APP_HOSTS = ("app.homeenergywatch.com",)
@@ -725,6 +755,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Sync saved utility connections once and exit",
     )
+    parser.add_argument("--audit-chain-report", action="store_true",
+                        help="Print a read-only audit integrity evidence report (JSON) and exit")
+    parser.add_argument("--audit-mark-removals", metavar="REASON",
+                        help="Record signed markers for deliberately removed audit events (dry run unless --confirm-audit-removals)")
+    parser.add_argument("--confirm-audit-removals", action="store_true",
+                        help="Write the markers found by --audit-mark-removals")
     parser.add_argument(
         "--xcel-check-service",
         action="store_true",
@@ -764,7 +800,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--list-accounts", action="store_true", help="Print every account with its address, emails, billing and readings, then exit")
     parser.add_argument("--purge-accounts", nargs="+", metavar="ACCOUNT_NUMBER", help="Permanently delete these accounts (dry run unless --confirm-purge)")
-    parser.add_argument("--purge-all-except", nargs="+", metavar="ACCOUNT_NUMBER", help="Purge every account except these, skipping paid, held or data-bearing accounts (dry run unless --confirm-purge)")
+    parser.add_argument("--purge-all-except", nargs="*", metavar="ACCOUNT_NUMBER", help="Purge every account except these, skipping paid, held or data-bearing accounts (dry run unless --confirm-purge)")
+    parser.add_argument("--keep-email", action="append", default=[], metavar="EMAIL", help="With --purge-all-except: also keep every account this sign-in can reach")
     parser.add_argument("--confirm-purge", action="store_true", help="Actually delete the accounts named by --purge-accounts")
     parser.add_argument("--host", default="0.0.0.0", help="Web host to bind when using --serve")
     parser.add_argument("--port", type=int, default=8000, help="Web port to bind when using --serve")
@@ -1774,6 +1811,7 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
         ON processed_stripe_events (subscription_id, created)
         """
     )
+    ensure_audit_removals_table(conn)
     backfill_audit_event_hashes(conn)
     billing_columns = table_columns(conn, "customer_billing")
     if not billing_columns:
@@ -2503,6 +2541,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
         ON processed_stripe_events (subscription_id, created)
         """
     )
+    ensure_audit_removals_table(conn)
     backfill_audit_event_hashes(conn)
     billing_columns = table_columns(conn, "customer_billing")
     if not billing_columns:
@@ -4945,20 +4984,115 @@ def audit_event_hash(
     ).hexdigest()
 
 
+AUDIT_EVENT_COLUMNS = (
+    "id", "occurred_at", "actor_type", "actor_id", "action", "account_id", "target_type",
+    "target_id", "request_id", "remote_hash", "metadata_json", "previous_hash", "event_hash",
+)
+
+
+def ensure_audit_removals_table(conn: DatabaseConnection) -> None:
+    """Signed markers for audit events that were deliberately removed.
+
+    Removed events are gone. Each marker records where the gap is (the surviving
+    event before it and its hash, the first surviving event after it and the
+    hash that event links to), how many events were removed and why, signed with
+    the audit key. The integrity check accepts a gap only where a matching,
+    correctly signed marker exists, so every surviving event is still verified
+    and any other change to the record still fails.
+    """
+    id_type = "BIGSERIAL" if conn.kind == "postgres" else "INTEGER"
+    autoincrement = "" if conn.kind == "postgres" else " AUTOINCREMENT"
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS audit_chain_removals (
+            id {id_type} PRIMARY KEY{autoincrement},
+            after_event_id BIGINT,
+            after_hash TEXT NOT NULL,
+            before_event_id BIGINT NOT NULL,
+            bridge_hash TEXT NOT NULL,
+            removed_count INTEGER NOT NULL,
+            removed_ids TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            signature TEXT NOT NULL
+        )
+        """
+    )
+
+
+AUDIT_REMOVAL_FIELDS = (
+    "after_event_id", "after_hash", "before_event_id", "bridge_hash",
+    "removed_count", "removed_ids", "reason", "created_at",
+)
+
+
+def audit_removal_signature(marker: dict[str, object]) -> str:
+    canonical = json.dumps(
+        {field: marker.get(field) for field in AUDIT_REMOVAL_FIELDS},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    )
+    return hmac.new(
+        ("audit-removal:" + get_audit_signing_key()).encode("utf-8"),
+        canonical.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def load_audit_chain_rows(conn: DatabaseConnection) -> list[dict[str, object]]:
+    columns = ", ".join(AUDIT_EVENT_COLUMNS)
+    return [dict(row) for row in conn.execute(f"SELECT {columns} FROM audit_events ORDER BY id ASC").fetchall()]
+
+
+def load_audit_removals(conn: DatabaseConnection) -> list[dict[str, object]]:
+    if not table_exists(conn, "audit_chain_removals"):
+        return []
+    return [dict(row) for row in conn.execute("SELECT * FROM audit_chain_removals ORDER BY id").fetchall()]
+
+
 def audit_chain_status(conn: DatabaseConnection) -> dict[str, object]:
-    rows = conn.execute(
-        """
-        SELECT id, occurred_at, actor_type, actor_id, action, account_id, target_type,
-               target_id, request_id, remote_hash, metadata_json, previous_hash, event_hash
-        FROM audit_events
-        ORDER BY id ASC
-        """
-    ).fetchall()
+    return audit_chain_status_for_rows(load_audit_chain_rows(conn), load_audit_removals(conn))
+
+
+def _compress_ids(ids) -> str:
+    ranges: list[str] = []
+    start = prev = None
+    for value in sorted(ids):
+        if start is None:
+            start = prev = value
+        elif value == prev + 1:
+            prev = value
+        else:
+            ranges.append(str(start) if start == prev else f"{start}-{prev}")
+            start = prev = value
+    if start is not None:
+        ranges.append(str(start) if start == prev else f"{start}-{prev}")
+    return ",".join(ranges)
+
+
+def _removal_bridges(removals) -> dict[tuple[str, int, str], dict[str, object]]:
+    bridges = {}
+    for marker in removals or ():
+        if hmac.compare_digest(str(marker.get("signature") or ""), audit_removal_signature(marker)):
+            bridges[(str(marker["after_hash"]), int(marker["before_event_id"]), str(marker["bridge_hash"]))] = marker
+    return bridges
+
+
+def audit_chain_status_for_rows(
+    rows: list[dict[str, object]],
+    removals: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    bridges = _removal_bridges(removals)
     previous_hash = ""
+    removed_events = 0
     for row in rows:
         mapping = dict(row)
         saved_previous = str(mapping.get("previous_hash") or "")
         saved_hash = str(mapping.get("event_hash") or "")
+        if saved_hash and not hmac.compare_digest(saved_previous, previous_hash):
+            marker = bridges.get((previous_hash, int(mapping["id"]), saved_previous))
+            if marker is not None:
+                removed_events += int(marker["removed_count"])
+                previous_hash = saved_previous
         if not saved_hash or not hmac.compare_digest(saved_previous, previous_hash):
             return {
                 "valid": False,
@@ -4978,18 +5112,89 @@ def audit_chain_status(conn: DatabaseConnection) -> dict[str, object]:
         "checked_events": len(rows),
         "failure_event_id": None,
         "latest_hash": previous_hash,
+        "removed_events": removed_events,
     }
 
 
+def lock_audit_chain(conn: DatabaseConnection) -> None:
+    """Serialize audit repair/removal with event writers for the whole transaction."""
+    if conn.kind == "postgres":
+        conn.execute("SELECT pg_advisory_xact_lock(?)", (POSTGRES_AUDIT_LOCK_KEY,))
+        conn.execute("LOCK TABLE audit_events IN SHARE ROW EXCLUSIVE MODE")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def record_audit_removals(conn: DatabaseConnection, reason: str, *,
+                          authorized_before=None, removed_event_ids=None) -> list[dict[str, object]]:
+    """Mark every gap left by deliberately removed audit events.
+
+    Only a pure gap qualifies: ids are missing between two surviving events and
+    the later event's own hash recomputes. Any other break (an edited event, a
+    changed key) is refused and nothing is written. Call inside the transaction
+    that removed the events.
+    """
+    clean_reason = (reason or "").strip()[:200]
+    if not clean_reason:
+        raise ValueError("Give a reason for removing audit events.")
+    ensure_audit_removals_table(conn)
+    rows = load_audit_chain_rows(conn)
+    removals = load_audit_removals(conn)
+    if authorized_before is not None:
+        if removed_event_ids is None or not audit_chain_status_for_rows(authorized_before, removals)["valid"]:
+            raise ValueError("The audit chain was not intact before account removal.")
+        authorized_ids = set(removed_event_ids)
+        before_ids = {int(row["id"]) for row in authorized_before}
+        if not authorized_ids <= before_ids:
+            raise ValueError("Account removal named unknown audit events.")
+        expected = [row for row in authorized_before if int(row["id"]) not in authorized_ids]
+        if rows != expected:
+            raise ValueError("Audit changes exceed the authorized account removal; nothing was written.")
+    elif removed_event_ids is not None:
+        raise ValueError("An intact pre-removal audit snapshot is required.")
+    bridges = _removal_bridges(removals)
+    created: list[dict[str, object]] = []
+    previous_hash, previous_id = "", 0
+    for row in rows:
+        saved_previous = str(row.get("previous_hash") or "")
+        row_id = int(row["id"])
+        if not hmac.compare_digest(saved_previous, previous_hash) and (previous_hash, row_id, saved_previous) not in bridges:
+            own_hash_ok = hmac.compare_digest(str(row.get("event_hash") or ""), audit_event_hash(row, saved_previous))
+            missing = list(range(previous_id + 1, row_id))
+            if not own_hash_ok or not missing:
+                raise ValueError(
+                    f"Audit event {row_id} does not follow a removal gap; the record was changed in another way. "
+                    "Nothing was written."
+                )
+            marker = {
+                "after_event_id": previous_id or None,
+                "after_hash": previous_hash,
+                "before_event_id": row_id,
+                "bridge_hash": saved_previous,
+                "removed_count": len(missing),
+                "removed_ids": _compress_ids(missing),
+                "reason": clean_reason,
+                "created_at": timestamp_now(),
+            }
+            marker["signature"] = audit_removal_signature(marker)
+            created.append(marker)
+        if not hmac.compare_digest(str(row.get("event_hash") or ""), audit_event_hash(row, saved_previous)):
+            raise ValueError(f"Audit event {row_id} was changed; nothing was written.")
+        previous_hash, previous_id = str(row.get("event_hash") or ""), row_id
+    for marker in created:
+        conn.execute(
+            f"INSERT INTO audit_chain_removals ({', '.join(AUDIT_REMOVAL_FIELDS)}, signature) "
+            f"VALUES ({', '.join('?' for _ in AUDIT_REMOVAL_FIELDS)}, ?)",
+            (*[marker[f] for f in AUDIT_REMOVAL_FIELDS], marker["signature"]),
+        )
+    if not audit_chain_status(conn)["valid"]:
+        conn.rollback()
+        raise ValueError("The audit record still does not verify; nothing was written.")
+    return created
+
+
 def backfill_audit_event_hashes(conn: DatabaseConnection) -> None:
-    rows = conn.execute(
-        """
-        SELECT id, occurred_at, actor_type, actor_id, action, account_id, target_type,
-               target_id, request_id, remote_hash, metadata_json, previous_hash, event_hash
-        FROM audit_events
-        ORDER BY id ASC
-        """
-    ).fetchall()
+    rows = load_audit_chain_rows(conn)
     if not rows:
         return
     saved_hashes = [str(dict(row).get("event_hash") or "") for row in rows]
@@ -13462,6 +13667,7 @@ def create_web_app() -> Flask:
         "privacy_page",
         "utility_data_authorization_page",
         "affiliate_page",
+        "affiliate_share_kit",
         "robots_txt",
         "sitemap_xml",
         "health",
@@ -13928,17 +14134,85 @@ def create_web_app() -> Flask:
         slug = f"{slug_base}-{secrets.token_hex(3)}"
         try:
             affiliate = create_affiliate_account(name, email, slug, "10", payout_method, payout_destination)
-            flash(f"Your referral link is ready: {build_absolute_url(build_public_base_url(request.url_root), '/r/' + str(affiliate['slug']))}")
         except Exception as exc:
             flash(user_facing_error_message(exc))
-        return redirect(url_for("affiliate_page"))
+            return redirect(url_for("affiliate_page"))
+        flash("Your referral link is ready. Bookmark this page: it holds your link and ready-to-post images.")
+        return redirect(url_for("affiliate_share_kit", slug=affiliate["slug"]))
+
+    def referral_share_items(slug: str) -> list[dict[str, object]]:
+        """Approved images and wording, each wrapped in the partner's own tracked link."""
+        marketing_base_url = build_marketing_base_url(request.url_root)
+        app_base_url = build_public_base_url(request.url_root)
+        items = []
+        for art in REFERRAL_ART:
+            share_url = build_absolute_url(app_base_url, f"/r/{slug}/{art['slug']}")
+            image_url = build_absolute_url(marketing_base_url, url_for("static", filename=art["image"]))
+            post_text = f"{art['line']} {REFERRAL_POST_TAIL}"
+            items.append({
+                **art,
+                "share_url": share_url,
+                "image_url": image_url,
+                "preview_url": url_for("static", filename=art["preview"]),
+                "post_text": f"{post_text} {share_url}",
+                "embed_html": (
+                    f'<a href="{share_url}" target="_blank" rel="noopener">'
+                    f'<img src="{image_url}" alt="{art["alt"]}" width="600" style="max-width:100%;height:auto;border:0">'
+                    f"</a>"
+                ),
+                "facebook_url": "https://www.facebook.com/sharer/sharer.php?" + urlencode({"u": share_url}),
+                "x_url": "https://twitter.com/intent/tweet?" + urlencode({"text": post_text, "url": share_url}),
+                "linkedin_url": "https://www.linkedin.com/sharing/share-offsite/?" + urlencode({"url": share_url}),
+                "pinterest_url": "https://www.pinterest.com/pin/create/button/?" + urlencode({"url": share_url, "media": image_url, "description": post_text}),
+                "email_url": "mailto:?" + urlencode({"subject": art["title"], "body": f"{post_text}\n\n{share_url}"}, quote_via=quote),
+            })
+        return items
+
+    @app.get("/affiliate/kit/<slug>")
+    def affiliate_share_kit(slug: str):
+        affiliate = get_affiliate_by_slug(slug)
+        if affiliate is None:
+            abort(404)
+        context = build_marketing_page_context(
+            page_title="Your referral share kit",
+            page_description="Approved images and posts with your referral link built in.",
+            active_page="affiliate",
+        )
+        context["robots_meta"] = "noindex,nofollow"
+        response = make_response(render_template(
+            "marketing_share_kit.html",
+            referral_url=build_absolute_url(build_public_base_url(request.url_root), f"/r/{affiliate['slug']}"),
+            share_items=referral_share_items(str(affiliate["slug"])),
+            **context,
+        ))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/r/<slug>/<art_slug>")
+    def affiliate_referral_art(slug: str, art_slug: str):
+        """A shared post: social sites read the image and wording; people continue to sign-up."""
+        affiliate = get_affiliate_by_slug(slug)
+        art = next((item for item in REFERRAL_ART if item["slug"] == art_slug), None)
+        if affiliate is None or art is None:
+            return redirect(url_for("customer_signup"))
+        session["affiliate_slug"] = str(affiliate["slug"])
+        marketing_base_url = build_marketing_base_url(request.url_root)
+        return render_template(
+            "referral_landing.html",
+            art=art,
+            share_url=build_absolute_url(build_public_base_url(request.url_root), request.path),
+            image_url=build_absolute_url(marketing_base_url, url_for("static", filename=art["image"])),
+            continue_url=url_for("customer_signup"),
+            post_description=f"{art['line']} {REFERRAL_POST_TAIL}",
+        )
 
     @app.get("/r/<slug>")
     def affiliate_referral(slug: str):
         affiliate = get_affiliate_by_slug(slug)
         if affiliate is not None:
             session["affiliate_slug"] = str(affiliate["slug"])
-        return redirect(url_for("signup"))
+        return redirect(url_for("customer_signup"))
 
     def build_staff_account_context(page_title: str, setup_section: str | None = None) -> dict[str, object]:
         ensure_data_dirs()
@@ -17879,6 +18153,22 @@ def main() -> None:
         web_app.run(host=args.host, port=args.port, debug=False)
         return
 
+    if args.audit_chain_report:
+        print(json.dumps(audit_repair.chain_report(sys.modules[__name__]), indent=2, sort_keys=True, default=str))
+        return
+
+    if args.audit_mark_removals:
+        try:
+            result = audit_repair.mark_removals(sys.modules[__name__], args.audit_mark_removals,
+                                                confirm=args.confirm_audit_removals)
+        except Exception as exc:
+            print(f"Audit removal markers refused: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(result, sort_keys=True))
+        if not args.confirm_audit_removals:
+            print("Dry run only. Nothing was written. Add --confirm-audit-removals to write.")
+        return
+
     if args.xcel_check_service:
         try:
             print(json.dumps(xcel.check_service(), indent=2, sort_keys=True))
@@ -17921,11 +18211,11 @@ def main() -> None:
             print(json.dumps(item, sort_keys=True))
         return
 
-    if args.purge_accounts or args.purge_all_except:
+    if args.purge_accounts or args.purge_all_except is not None:
         try:
-            if args.purge_all_except:
+            if args.purge_all_except is not None:
                 purge_summary = account_cleanup.purge_all_except(
-                    sys.modules[__name__], args.purge_all_except, confirm=args.confirm_purge
+                    sys.modules[__name__], args.purge_all_except, keep_emails=args.keep_email, confirm=args.confirm_purge
                 )
             else:
                 purge_summary = account_cleanup.purge_accounts(

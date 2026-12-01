@@ -1,3 +1,4 @@
+from urllib.parse import unquote
 import base64
 import csv
 import logging
@@ -5242,6 +5243,12 @@ def test_history_notes_are_account_scoped_newest_first_and_owner_deletable(tmp_p
         follow_redirects=False,
     )
 
+    # Distinct timestamps expose accidental assertions against the deleted note.
+    with app.get_db_connection() as conn:
+        conn.execute("UPDATE account_notes SET created_at = ? WHERE body = ?", ("2024-01-02T10:00:00", "First note"))
+        conn.execute("UPDATE account_notes SET created_at = ? WHERE body = ?", ("2024-01-10T11:00:00", "Second note"))
+        conn.commit()
+
     owner = app.get_customer_user_by_email("owner@example.com")
     notes = app.list_account_notes("acct-1", {"kind": "customer", "user": owner})
 
@@ -5293,7 +5300,8 @@ def test_history_notes_are_account_scoped_newest_first_and_owner_deletable(tmp_p
     staff_history = client.get("/notes", query_string={"account_number": "acct-1"})
     assert staff_history.status_code == 200
     assert b"First note" in staff_history.data
-    assert notes[0]["created_at"].replace("T", " ").encode() in staff_history.data
+    assert notes[1]["created_at"].replace("T", " ").encode() in staff_history.data
+    assert notes[0]["created_at"].replace("T", " ").encode() not in staff_history.data
     assert b"name=\"body\"" not in staff_history.data
 
 
@@ -6044,6 +6052,63 @@ def test_press_page_social_tags_and_favicon(tmp_path, monkeypatch):
     assert b"https://homeenergywatch.com/press" in sitemap.data
     login = client.get("/login", base_url="https://app.homeenergywatch.com")
     assert b"/static/favicon.svg" in login.data
+
+
+def test_referral_share_kit_wraps_approved_art_in_the_partners_link(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    affiliate = app.create_affiliate_account("Pat Partner", "pat@example.com", "pat-abc123", "10", "paypal", "pat@example.com")
+    marketing = app.web_app.test_client()
+
+    applied = marketing.post("/affiliate/apply", base_url="https://app.homeenergywatch.com", data={
+        "name": "Sam Sharer", "email": "sam@example.com", "payout_method": "venmo", "payout_destination": "@sam"})
+    assert applied.status_code == 302 and "/affiliate/kit/sam-sharer-" in applied.headers["Location"]
+
+    kit = marketing.get("/affiliate/kit/pat-abc123", base_url="https://homeenergywatch.com")
+    assert kit.status_code == 200
+    assert "noindex" in kit.get_data(as_text=True) and kit.headers["Cache-Control"] == "no-store"
+    document = lxml_html.fromstring(kit.data)
+    items = document.xpath('//article[contains(@class, "hew-kit-item")]')
+    assert len(items) == len(app.REFERRAL_ART) == len(app.PRESS_IMAGES) + 1
+    for art, item in zip(app.REFERRAL_ART, items):
+        share_url = f"https://app.homeenergywatch.com/r/pat-abc123/{art['slug']}"
+        text = lxml_html.tostring(item, encoding="unicode")
+        for link in item.xpath('.//div[contains(@class, "hew-kit-share")]/a/@href'):
+            assert "pat-abc123" in unquote(link), link
+        assert share_url in item.xpath('string(.//p[contains(@class, "hew-kit-post")])')
+        assert "Referral link" in item.xpath('string(.//p[contains(@class, "hew-kit-post")])')
+        embed = item.xpath('string(.//textarea)')
+        assert embed.startswith(f'<a href="{share_url}"') and f"/static/{art['image']}" in embed
+        assert (app.STATIC_DIR / art["image"]).is_file() and (app.STATIC_DIR / art["preview"]).is_file()
+        assert "facebook.com/sharer" in text and "twitter.com/intent/tweet" in text
+    assert marketing.get("/affiliate/kit/nobody-000000", base_url="https://homeenergywatch.com").status_code == 404
+
+    visitor = app.web_app.test_client()
+    landing = visitor.get("/r/pat-abc123/electric-bill-birthday", base_url="https://app.homeenergywatch.com")
+    assert landing.status_code == 200
+    page = lxml_html.fromstring(landing.data)
+    assert page.xpath('//meta[@property="og:image"]/@content') == ["https://homeenergywatch.com/static/press/ad-electric-bill-birthday.jpg"]
+    assert page.xpath('//meta[@name="twitter:card"]/@content') == ["summary_large_image"]
+    assert page.xpath('//a[@href="/signup"]')
+    with visitor.session_transaction(base_url="https://app.homeenergywatch.com") as flask_session:
+        assert flask_session["affiliate_slug"] == "pat-abc123"  # the partner still gets the referral credit
+    assert visitor.get("/r/pat-abc123/not-approved", base_url="https://app.homeenergywatch.com").status_code == 302
+    stranger = app.web_app.test_client()
+    stranger.get("/r/unknown-partner/electric-bill-birthday", base_url="https://app.homeenergywatch.com")
+    with stranger.session_transaction(base_url="https://app.homeenergywatch.com") as flask_session:
+        assert "affiliate_slug" not in flask_session
+    assert affiliate["slug"] == "pat-abc123"
+
+
+def test_plain_referral_link_sets_credit_and_reaches_signup(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    app.create_affiliate_account("Pat Partner", "pat@example.com", "pat-abc123", "10")
+    client = app.web_app.test_client()
+    response = client.get("/r/pat-abc123", base_url="https://app.homeenergywatch.com")
+    assert response.status_code == 302 and response.headers["Location"].endswith("/signup")
+    with client.session_transaction(base_url="https://app.homeenergywatch.com") as flask_session:
+        assert flask_session["affiliate_slug"] == "pat-abc123"
 
 
 def test_sign_in_opens_the_account_with_data_and_then_the_last_one_chosen(tmp_path, monkeypatch):
