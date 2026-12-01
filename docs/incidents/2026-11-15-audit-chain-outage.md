@@ -28,6 +28,12 @@ The owner wants the removed audit records to stay gone. They will not be restore
 - **Account removal** deletes the account's audit events and writes the markers in the same transaction, so the chain is never left broken again.
 - **Nothing is rehashed or edited, removed events stay removed, and the startup check is not relaxed.**
 
+## December 1 transaction safeguards
+
+Normal account removal first locks the audit chain and verifies it is intact. New markers are allowed only when the remaining rows exactly match the pre-removal snapshot minus the event IDs selected by that transaction. Unrelated missing or changed events abort the transaction. Concurrent PostgreSQL audit appends wait for the removal transaction to finish. Explicit incident repair remains a separate operator command.
+
+The historical steps below do not authorize a new production repair or deletion. For an intact production chain, deploy normally without running `mark-removals`. Any incident repair requires separately reviewed evidence identifying the intentional removals and explicit approval; recomputable hashes alone do not establish that a deletion was authorized.
+
 ## Runbook (production)
 `S=scripts/audit_chain_standalone.py`. It works with the running image. `report` is read-only, and `mark-removals` is a dry run unless `--confirm` is given.
 
