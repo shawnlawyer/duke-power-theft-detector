@@ -32,7 +32,7 @@ import zipfile
 from datetime import date as ddate, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 import urllib.request
 import http.client
@@ -569,6 +569,35 @@ PRESS_IMAGES = (
     {"slug": "attic-energy-use", "title": "The attic",
      "line": "What changed while the house was asleep?",
      "alt": "A house cross-section with a busy attic workshop and a puzzled homeowner downstairs."},
+)
+REFERRAL_POST_TAIL = (
+    "Home Energy Watch turns your utility's readings into a clear record of your home's energy use. "
+    "(Referral link: I may earn a commission.)"
+)
+# Approved artwork partners may post. The wording is fixed so every post stays accurate.
+REFERRAL_ART = tuple(
+    {
+        "slug": image["slug"].removeprefix("ad-"),
+        "title": image["title"],
+        "line": image["line"],
+        "alt": image["alt"],
+        "image": f"press/{image['slug']}.jpg",
+        "preview": f"press/{image['slug']}-720.jpg",
+        "width": 1254,
+        "height": 1254,
+    }
+    for image in PRESS_IMAGES
+) + (
+    {
+        "slug": "share-card",
+        "title": "See the pattern behind your bill",
+        "line": "See the pattern behind your electric bill.",
+        "alt": "Home Energy Watch: see the pattern behind your electric bill.",
+        "image": "social/home-energy-watch-share.jpg",
+        "preview": "social/home-energy-watch-share.jpg",
+        "width": 1200,
+        "height": 630,
+    },
 )
 SUPPORT_EMAIL = os.getenv("POWER_SUPPORT_EMAIL", "support@homeenergywatch.com")
 DEFAULT_MARKETING_HOSTS = ("homeenergywatch.com", "www.homeenergywatch.com")
@@ -13638,6 +13667,7 @@ def create_web_app() -> Flask:
         "privacy_page",
         "utility_data_authorization_page",
         "affiliate_page",
+        "affiliate_share_kit",
         "robots_txt",
         "sitemap_xml",
         "health",
@@ -14104,17 +14134,85 @@ def create_web_app() -> Flask:
         slug = f"{slug_base}-{secrets.token_hex(3)}"
         try:
             affiliate = create_affiliate_account(name, email, slug, "10", payout_method, payout_destination)
-            flash(f"Your referral link is ready: {build_absolute_url(build_public_base_url(request.url_root), '/r/' + str(affiliate['slug']))}")
         except Exception as exc:
             flash(user_facing_error_message(exc))
-        return redirect(url_for("affiliate_page"))
+            return redirect(url_for("affiliate_page"))
+        flash("Your referral link is ready. Bookmark this page: it holds your link and ready-to-post images.")
+        return redirect(url_for("affiliate_share_kit", slug=affiliate["slug"]))
+
+    def referral_share_items(slug: str) -> list[dict[str, object]]:
+        """Approved images and wording, each wrapped in the partner's own tracked link."""
+        marketing_base_url = build_marketing_base_url(request.url_root)
+        app_base_url = build_public_base_url(request.url_root)
+        items = []
+        for art in REFERRAL_ART:
+            share_url = build_absolute_url(app_base_url, f"/r/{slug}/{art['slug']}")
+            image_url = build_absolute_url(marketing_base_url, url_for("static", filename=art["image"]))
+            post_text = f"{art['line']} {REFERRAL_POST_TAIL}"
+            items.append({
+                **art,
+                "share_url": share_url,
+                "image_url": image_url,
+                "preview_url": url_for("static", filename=art["preview"]),
+                "post_text": f"{post_text} {share_url}",
+                "embed_html": (
+                    f'<a href="{share_url}" target="_blank" rel="noopener">'
+                    f'<img src="{image_url}" alt="{art["alt"]}" width="600" style="max-width:100%;height:auto;border:0">'
+                    f"</a>"
+                ),
+                "facebook_url": "https://www.facebook.com/sharer/sharer.php?" + urlencode({"u": share_url}),
+                "x_url": "https://twitter.com/intent/tweet?" + urlencode({"text": post_text, "url": share_url}),
+                "linkedin_url": "https://www.linkedin.com/sharing/share-offsite/?" + urlencode({"url": share_url}),
+                "pinterest_url": "https://www.pinterest.com/pin/create/button/?" + urlencode({"url": share_url, "media": image_url, "description": post_text}),
+                "email_url": "mailto:?" + urlencode({"subject": art["title"], "body": f"{post_text}\n\n{share_url}"}, quote_via=quote),
+            })
+        return items
+
+    @app.get("/affiliate/kit/<slug>")
+    def affiliate_share_kit(slug: str):
+        affiliate = get_affiliate_by_slug(slug)
+        if affiliate is None:
+            abort(404)
+        context = build_marketing_page_context(
+            page_title="Your referral share kit",
+            page_description="Approved images and posts with your referral link built in.",
+            active_page="affiliate",
+        )
+        context["robots_meta"] = "noindex,nofollow"
+        response = make_response(render_template(
+            "marketing_share_kit.html",
+            referral_url=build_absolute_url(build_public_base_url(request.url_root), f"/r/{affiliate['slug']}"),
+            share_items=referral_share_items(str(affiliate["slug"])),
+            **context,
+        ))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/r/<slug>/<art_slug>")
+    def affiliate_referral_art(slug: str, art_slug: str):
+        """A shared post: social sites read the image and wording; people continue to sign-up."""
+        affiliate = get_affiliate_by_slug(slug)
+        art = next((item for item in REFERRAL_ART if item["slug"] == art_slug), None)
+        if affiliate is None or art is None:
+            return redirect(url_for("customer_signup"))
+        session["affiliate_slug"] = str(affiliate["slug"])
+        marketing_base_url = build_marketing_base_url(request.url_root)
+        return render_template(
+            "referral_landing.html",
+            art=art,
+            share_url=build_absolute_url(build_public_base_url(request.url_root), request.path),
+            image_url=build_absolute_url(marketing_base_url, url_for("static", filename=art["image"])),
+            continue_url=url_for("customer_signup"),
+            post_description=f"{art['line']} {REFERRAL_POST_TAIL}",
+        )
 
     @app.get("/r/<slug>")
     def affiliate_referral(slug: str):
         affiliate = get_affiliate_by_slug(slug)
         if affiliate is not None:
             session["affiliate_slug"] = str(affiliate["slug"])
-        return redirect(url_for("signup"))
+        return redirect(url_for("customer_signup"))
 
     def build_staff_account_context(page_title: str, setup_section: str | None = None) -> dict[str, object]:
         ensure_data_dirs()

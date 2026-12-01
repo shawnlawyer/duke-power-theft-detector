@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ art.title }} · Home Energy Watch</title>
+  <meta name="description" content="{{ post_description }}">
+  <meta name="robots" content="noindex,follow">
+  <meta http-equiv="refresh" content="2;url={{ continue_url }}">
+  <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Home Energy Watch">
+  <meta property="og:title" content="{{ art.title }}">
+  <meta property="og:description" content="{{ post_description }}">
+  <meta property="og:url" content="{{ share_url }}">
+  <meta property="og:image" content="{{ image_url }}">
+  <meta property="og:image:width" content="{{ art.width }}">
+  <meta property="og:image:height" content="{{ art.height }}">
+  <meta property="og:image:alt" content="{{ art.alt }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ art.title }}">
+  <meta name="twitter:description" content="{{ post_description }}">
+  <meta name="twitter:image" content="{{ image_url }}">
+  <meta name="twitter:image:alt" content="{{ art.alt }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='hew-design.css') }}">
+</head>
+<body class="hew-referral-landing">
+  <main>
+    <img src="{{ url_for('static', filename=art.preview) }}" alt="{{ art.alt }}" width="{{ art.width }}" height="{{ art.height }}">
+    <h1>{{ art.line }}</h1>
+    <p>Home Energy Watch turns your utility's readings into a clear record of your home's energy use.</p>
+    <a class="hew-btn hew-btn-primary" href="{{ continue_url }}">Get started</a>
+  </main>
+</body>
+</html>
