@@ -49,7 +49,7 @@ def main():
         if status != 'active':
             alert('service:' + name, name + ' service is ' + status + '. Investigate monitoring coverage.')
     scan = dict(line.split('=', 1) for line in run('systemctl', 'show', 'home-energy-watch-antivirus', '-p', 'ActiveState', '-p', 'Result', '-p', 'ExecMainStatus').splitlines() if '=' in line)
-    statuses['scan'] = 'Running' if scan.get('ActiveState') == 'activating' else scan.get('Result', 'unknown')
+    statuses['scan'] = 'Running' if scan.get('ActiveState') in ('active', 'activating') else scan.get('Result', 'unknown')
     if scan.get('ExecMainStatus') == '1':
         alert('malware', 'ClamAV reported a detection. Review the antivirus service journal; no files were automatically deleted.')
     elif scan.get('Result') != 'success':
