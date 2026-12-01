@@ -3,6 +3,9 @@
 {% block content %}
   <main class="app-layout">
     {% include "_staff_panel.html" %}
+    {% if staff_user.role in staff_admin_roles and not commission_read_only %}
+    <section class="section-block"><h2>Con Edison security requirements</h2><p>Track evidence and prepare a report for setup 840.</p><a href="{{ url_for('coned_security_checklist') }}">Open security checklist</a></section>
+    {% endif %}
     {% if commission_organizations %}
     <section class="section-block">
       <div class="section-header"><div><p class="section-kicker">Commission view</p><h2>See what a commission sees</h2><p class="plain-note">Preview the review desk exactly as a commission reviewer sees it: only accounts in that commission's jurisdiction, read-only, with no staff or admin tools. Starting and ending a preview is recorded in the audit history.</p></div></div>

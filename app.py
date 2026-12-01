@@ -1559,6 +1559,8 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
         conn.execute("UPDATE customer_users SET email_verified_at = created_at WHERE email_verified_at IS NULL")
     if "auth_version" not in customer_columns:
         conn.execute("ALTER TABLE customer_users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1")
+    if "last_account_id" not in customer_columns:
+        conn.execute("ALTER TABLE customer_users ADD COLUMN last_account_id BIGINT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS customer_policy_acceptances (
@@ -2282,6 +2284,8 @@ def migrate_database(conn: DatabaseConnection) -> None:
         conn.execute("UPDATE customer_users SET email_verified_at = created_at WHERE email_verified_at IS NULL")
     if "auth_version" not in customer_columns:
         conn.execute("ALTER TABLE customer_users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1")
+    if "last_account_id" not in customer_columns:
+        conn.execute("ALTER TABLE customer_users ADD COLUMN last_account_id BIGINT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS customer_policy_acceptances (
@@ -6956,13 +6960,76 @@ def get_customer_account_access(email: str, account_number: str | None) -> dict[
     return {"id": int(row["id"]), "access_level": str(row["access_level"])}
 
 
+def remember_customer_account(email: str, account_number: str) -> None:
+    """Keep the account a customer last opened, so their next sign-in starts there."""
+    normalized_email = clean_email(email)
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.id AS account_id, customer_users.last_account_id
+            FROM customer_users
+            JOIN account_access_emails ON account_access_emails.email = customer_users.email
+            JOIN accounts ON accounts.id = account_access_emails.account_id
+            WHERE customer_users.email = ? AND accounts.account_number = ? AND accounts.disabled_at IS NULL
+            """,
+            (normalized_email, normalize_account_number(account_number)),
+        ).fetchone()
+        if row is None or row["last_account_id"] == row["account_id"]:
+            return
+        conn.execute(
+            "UPDATE customer_users SET last_account_id = ? WHERE email = ?",
+            (row["account_id"], normalized_email),
+        )
+        conn.commit()
+
+
+def remembered_customer_account_number(email: str) -> str | None:
+    """The last account this customer opened, if they can still open it."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.account_number
+            FROM customer_users
+            JOIN accounts ON accounts.id = customer_users.last_account_id
+            JOIN account_access_emails
+              ON account_access_emails.account_id = accounts.id AND account_access_emails.email = customer_users.email
+            WHERE customer_users.email = ? AND accounts.disabled_at IS NULL
+            """,
+            (clean_email(email),),
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
+
+
+def best_customer_account_number(email: str) -> str | None:
+    """Without a remembered choice, open the account that actually has readings.
+
+    The built-in placeholder account ("primary") is chosen only when nothing else is available.
+    """
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.account_number,
+                   (SELECT COUNT(*) FROM interval_readings WHERE interval_readings.account_id = accounts.id) AS reading_count
+            FROM account_access_emails
+            JOIN accounts ON accounts.id = account_access_emails.account_id
+            WHERE account_access_emails.email = ? AND accounts.disabled_at IS NULL
+            ORDER BY
+                CASE WHEN (SELECT COUNT(*) FROM interval_readings WHERE interval_readings.account_id = accounts.id) > 0 THEN 0 ELSE 1 END,
+                CASE WHEN accounts.account_number = ? THEN 1 ELSE 0 END,
+                accounts.display_name, accounts.account_number
+            LIMIT 1
+            """,
+            (clean_email(email), DEFAULT_ACCOUNT_NUMBER),
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
+
+
 def choose_customer_account_number(email: str, requested_account_number: str | None = None) -> str | None:
     if requested_account_number and customer_has_account_access(email, requested_account_number):
-        return normalize_account_number(requested_account_number)
-    account_page = list_customer_account_page(email, page=1, per_page=10)
-    if not account_page["accounts"]:
-        return None
-    return str(account_page["accounts"][0]["account_number"])
+        normalized = normalize_account_number(requested_account_number)
+        remember_customer_account(email, normalized)
+        return normalized
+    return remembered_customer_account_number(email) or best_customer_account_number(email)
 
 
 def load_account(account_number: str | None = None) -> dict[str, object]:
@@ -17845,6 +17912,9 @@ def create_web_app() -> Flask:
     xcel.register_routes(app, sys.modules[__name__], current_customer_user)
     coned_oru.register_routes(app, sys.modules[__name__], current_customer_user)
     utility_onboarding.register_routes(app, sys.modules[__name__], require_staff_user)
+    from security_checklist import register as register_security_checklist
+    register_security_checklist(app, get_db_connection, require_commissioner, get_staff_commission_access, record_audit_event, lambda: OUTPUT_DIR / ".security" / "monitoring.json")
+
     return app
 
 
