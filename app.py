@@ -5066,7 +5066,17 @@ def audit_chain_status_for_rows(
     }
 
 
-def record_audit_removals(conn: DatabaseConnection, reason: str) -> list[dict[str, object]]:
+def lock_audit_chain(conn: DatabaseConnection) -> None:
+    """Serialize audit repair/removal with event writers for the whole transaction."""
+    if conn.kind == "postgres":
+        conn.execute("SELECT pg_advisory_xact_lock(?)", (POSTGRES_AUDIT_LOCK_KEY,))
+        conn.execute("LOCK TABLE audit_events IN SHARE ROW EXCLUSIVE MODE")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def record_audit_removals(conn: DatabaseConnection, reason: str, *,
+                          authorized_before=None, removed_event_ids=None) -> list[dict[str, object]]:
     """Mark every gap left by deliberately removed audit events.
 
     Only a pure gap qualifies: ids are missing between two surviving events and
@@ -5080,6 +5090,18 @@ def record_audit_removals(conn: DatabaseConnection, reason: str) -> list[dict[st
     ensure_audit_removals_table(conn)
     rows = load_audit_chain_rows(conn)
     removals = load_audit_removals(conn)
+    if authorized_before is not None:
+        if removed_event_ids is None or not audit_chain_status_for_rows(authorized_before, removals)["valid"]:
+            raise ValueError("The audit chain was not intact before account removal.")
+        authorized_ids = set(removed_event_ids)
+        before_ids = {int(row["id"]) for row in authorized_before}
+        if not authorized_ids <= before_ids:
+            raise ValueError("Account removal named unknown audit events.")
+        expected = [row for row in authorized_before if int(row["id"]) not in authorized_ids]
+        if rows != expected:
+            raise ValueError("Audit changes exceed the authorized account removal; nothing was written.")
+    elif removed_event_ids is not None:
+        raise ValueError("An intact pre-removal audit snapshot is required.")
     bridges = _removal_bridges(removals)
     created: list[dict[str, object]] = []
     previous_hash, previous_id = "", 0

@@ -97,6 +97,7 @@ def chain_report(api):
 
 def mark_removals(api, reason, *, confirm=False):
     with api.get_db_connection(ensure_schema=False) as conn:
+        api.lock_audit_chain(conn)
         before = api.audit_chain_status(conn) if api.table_exists(conn, "audit_chain_removals") else \
             api.audit_chain_status_for_rows(api.load_audit_chain_rows(conn))
         created = api.record_audit_removals(conn, reason)

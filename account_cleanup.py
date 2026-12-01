@@ -92,6 +92,11 @@ def purge_accounts(api, account_numbers, *, confirm=False):
     if not numbers:
         raise ValueError("Name at least one account number to purge.")
     with api.get_db_connection() as conn:
+        api.lock_audit_chain(conn)
+        audit_before = api.load_audit_chain_rows(conn)
+        if not api.audit_chain_status_for_rows(audit_before, api.load_audit_removals(conn))["valid"]:
+            raise ValueError("Audit integrity check failed before account removal; nothing was removed.")
+        removed_audit_ids = set()
         accounts = conn.execute(
             f"SELECT id, account_number FROM accounts WHERE account_number IN ({_placeholders(numbers)})",
             tuple(numbers),
@@ -144,6 +149,8 @@ def purge_accounts(api, account_numbers, *, confirm=False):
         for table in OAUTH_STATE_TABLES:
             summary["rows"] += conn.execute(
                 f"DELETE FROM {table} WHERE account_number IN ({_placeholders(numbers)})", tuple(numbers)).rowcount or 0
+        removed_audit_ids.update(int(row["id"]) for row in conn.execute(
+            f"SELECT id FROM audit_events WHERE account_id IN ({marks})", tuple(ids)))
         for table in ACCOUNT_TABLES + ("utility_connections",):
             summary["rows"] += conn.execute(f"DELETE FROM {table} WHERE account_id IN ({marks})", tuple(ids)).rowcount or 0
         for number, account_id in found.items():
@@ -170,6 +177,8 @@ def purge_accounts(api, account_numbers, *, confirm=False):
             for table in CUSTOMER_TABLES:
                 summary["rows"] += conn.execute(
                     f"DELETE FROM {table} WHERE customer_user_id = ?", (customer_id,)).rowcount or 0
+            removed_audit_ids.update(int(row["id"]) for row in conn.execute(
+                "SELECT id FROM audit_events WHERE actor_type = 'customer' AND actor_id = ?", (customer_id,)))
             summary["rows"] += conn.execute(
                 "DELETE FROM audit_events WHERE actor_type = 'customer' AND actor_id = ?", (customer_id,)).rowcount or 0
             summary["rows"] += conn.execute(
@@ -178,7 +187,8 @@ def purge_accounts(api, account_numbers, *, confirm=False):
             summary["customers_removed"].append(customer["email"])
 
         # Removed audit events leave gaps; mark each one so the chain still verifies.
-        summary["audit_gaps_marked"] = len(api.record_audit_removals(conn, "account removed"))
+        summary["audit_gaps_marked"] = len(api.record_audit_removals(conn, "account removed",
+            authorized_before=audit_before, removed_event_ids=removed_audit_ids))
         if not confirm:
             conn.rollback()
             return summary

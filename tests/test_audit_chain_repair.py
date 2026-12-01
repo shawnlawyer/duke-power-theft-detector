@@ -152,3 +152,76 @@ def test_cli_report_and_mark(db, capsys, monkeypatch):
     monkeypatch.setattr("sys.argv", ["app.py", "--audit-chain-report"])
     app.main()
     assert json.loads(capsys.readouterr().out)["diagnosis"] == "intact"
+
+
+def test_purge_refuses_unrelated_preexisting_gap_even_with_cached_schema(db):
+    with app.get_db_connection() as conn:
+        real = app.find_account("real-1")["id"]
+        row = conn.execute("SELECT MIN(id) AS id FROM audit_events WHERE account_id = ?", (real,)).fetchone()
+        conn.execute("DELETE FROM audit_events WHERE id = ?", (row["id"],))
+        conn.commit()
+    before = snapshot_events()
+    with pytest.raises(ValueError, match="integrity check failed"):
+        account_cleanup.purge_accounts(app, ["bot-1"], confirm=True)
+    assert snapshot_events() == before
+    assert app.find_account("bot-1") is not None
+    assert not app.verify_audit_chain()["valid"]
+    with app.get_db_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM audit_chain_removals").fetchone()["n"] == 0
+
+
+def test_scoped_marking_refuses_extra_deleted_event(db):
+    before = snapshot_events()
+    with pytest.raises(ValueError, match="exceed the authorized"):
+        with app.get_db_connection() as conn:
+            app.lock_audit_chain(conn)
+            conn.execute("DELETE FROM audit_events WHERE id = ?", (before[1]["id"],))
+            app.record_audit_removals(conn, "test", authorized_before=before, removed_event_ids=set())
+    assert snapshot_events() == before
+    assert app.verify_audit_chain()["valid"]
+
+
+def test_repeated_account_purges_preserve_existing_valid_bridges(db):
+    account_cleanup.purge_accounts(app, ["bot-1"], confirm=True)
+    account_cleanup.purge_accounts(app, ["real-1"], confirm=True)
+    assert app.verify_audit_chain()["valid"]
+
+
+def test_postgres_purge_serializes_with_audit_append(db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    with app.get_db_connection() as conn:
+        if conn.kind != "postgres":
+            pytest.skip("PostgreSQL transaction concurrency test")
+    locked = threading.Event()
+    release = threading.Event()
+    writer_started = threading.Event()
+    original = app.load_audit_chain_rows
+
+    def capture_locked_snapshot(conn):
+        if threading.current_thread().name.startswith("audit-purge") and not locked.is_set():
+            locked.set()
+            assert release.wait(10), "test did not release purge"
+        return original(conn)
+
+    def append():
+        writer_started.set()
+        return app.record_audit_event("test.concurrent_append")
+
+    monkeypatch.setattr(app, "load_audit_chain_rows", capture_locked_snapshot)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="audit-purge") as purge_pool, \
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="audit-writer") as writer_pool:
+        purge = purge_pool.submit(account_cleanup.purge_accounts, app, ["bot-1"], confirm=True)
+        try:
+            assert locked.wait(10), "purge did not acquire audit lock"
+            writer = writer_pool.submit(append)
+            assert writer_started.wait(10)
+            with pytest.raises(TimeoutError):
+                writer.result(timeout=0.2)
+        finally:
+            release.set()
+        purge.result(timeout=10)
+        event_id = writer.result(timeout=10)
+    assert app.verify_audit_chain()["valid"]
+    assert any(row["id"] == event_id for row in snapshot_events())
