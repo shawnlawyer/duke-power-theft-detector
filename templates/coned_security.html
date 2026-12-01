@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<main class="app-layout">
+<section class="section-block">
+<h1>{{ 'Setup 840 security readiness report' if report else 'Con Edison security requirements' }}</h1>
+<p>Epistemic Cognition Inc. · Home Energy Watch · Con Edison and Orange &amp; Rockland</p>
+<p>This record tracks the 15 required controls in Exhibit A of the received Data Security Agreement and the optional audit report. It is not a signed Self-Attestation or confirmation of utility approval.</p>
+{% if report %}
+<p>Prepared {{ generated_at }} · {{ completed }} of 15 required controls have reviewed evidence.</p>
+<p>Statuses below are recorded by the company. Unreviewed, incomplete and unmet controls remain outstanding. The original utility forms and their terms govern.</p>
+<button onclick="window.print()" class="report-actions">Print or save as PDF</button>
+{% else %}
+<p>Add evidence, a reviewer and the review date for each requirement. Do not enter passwords, keys, customer records or background-check reports. Internal notes are excluded from the printable report.</p>
+<a href="{{ url_for('coned_security_report') }}">Open printable report</a>
+{% endif %}
+</section>
+{% for control in controls %}
+<section class="section-block" id="{{ control.id }}">
+<h2>{{ loop.index }}. {{ control.title }}{% if not control.required %} (optional){% endif %}</h2>
+<p>{{ control.requirement }}</p>
+{% if report %}
+<p><strong>{{ statuses[control.status] }}</strong></p>
+<p>Reviewer: {{ control.owner or 'Not recorded' }} · Reviewed: {{ control.review_date or 'Not recorded' }}</p>
+<p style="white-space:pre-wrap">{{ control.evidence or 'No evidence recorded.' }}</p>
+{% else %}
+<form method="post" action="{{ url_for('coned_security_save', control_id=control.id) }}" class="account-form">
+<input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ control.revision }}">
+<label>Status<select name="status">{% for value,label in statuses.items() %}<option value="{{ value }}" {% if value==control.status %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Reviewer<input name="owner" value="{{ control.owner }}" maxlength="200"></label>
+<label>Review date<input name="review_date" type="date" value="{{ control.review_date }}"></label>
+<label>Evidence for the report<textarea name="evidence" maxlength="6000" rows="4">{{ control.evidence }}</textarea></label>
+<label>Internal notes and remaining work<textarea name="notes" maxlength="6000" rows="3">{{ control.notes }}</textarea></label>
+{% if control.updated_at %}<p>Last saved {{ control.updated_at }}</p>{% endif %}
+<button type="submit">Save requirement</button>
+</form>
+{% endif %}
+</section>
+{% endfor %}
+</main>
+<style>@media print {nav,header,footer,.report-actions {display:none!important} .app-layout {display:block} .section-block {break-inside:avoid;box-shadow:none;border:0} body {background:white;color:black}}</style>
+{% endblock %}
