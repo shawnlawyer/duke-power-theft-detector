@@ -17748,7 +17748,7 @@ def create_web_app() -> Flask:
     coned_oru.register_routes(app, sys.modules[__name__], current_customer_user)
     utility_onboarding.register_routes(app, sys.modules[__name__], require_staff_user)
     from security_checklist import register as register_security_checklist
-    register_security_checklist(app, get_db_connection, require_commissioner, get_staff_commission_access, record_audit_event)
+    register_security_checklist(app, get_db_connection, require_commissioner, get_staff_commission_access, record_audit_event, lambda: OUTPUT_DIR / ".security" / "monitoring.json")
 
     return app
 

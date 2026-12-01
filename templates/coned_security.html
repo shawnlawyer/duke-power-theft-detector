@@ -14,6 +14,19 @@
 <a href="{{ url_for('coned_security_report') }}">Open printable report</a>
 {% endif %}
 </section>
+{% if not report %}
+<section class="section-block">
+<h2>Security monitoring</h2>
+<p>Automated checks run continuously on the website server. Urgent alerts go here and to shawn@epistemiccognition.com. Someone must review and respond to them.</p>
+{% if monitoring %}
+<p><strong>{{ 'Monitoring updates are overdue. Investigate the server.' if monitoring.stale else 'Last update: ' ~ monitoring.updated_at }}</strong></p>
+<p>Network sensor: {{ monitoring.sensor }} · Antivirus: {{ monitoring.antivirus }} · Signature updates: {{ monitoring.signatures }}</p>
+<p>Scheduled scan: {{ monitoring.scan }} · Email delivery: {{ monitoring.email_status }}</p>
+<p>This covers the website server. Encrypted traffic contents, staff devices and other systems need separate protection.</p>
+{% for alert in monitoring.alerts %}<p><strong>{{ alert.time }}</strong> — {{ alert.message }}</p>{% else %}<p>No alerts have been recorded.</p>{% endfor %}
+{% else %}<p>Monitoring has not reported its status yet. Coverage is not verified.</p>{% endif %}
+</section>
+{% endif %}
 {% for control in controls %}
 <section class="section-block" id="{{ control.id }}">
 <h2>{{ loop.index }}. {{ control.title }}{% if not control.required %} (optional){% endif %}</h2>

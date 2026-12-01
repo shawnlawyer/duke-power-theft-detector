@@ -39,3 +39,18 @@ def test_external_reviewers_cannot_read_or_change_checklist():
     assert client.get('/staff/security/coned').status_code == 403
     assert client.get('/staff/security/coned/report').status_code == 403
     assert client.post('/staff/security/coned/policy').status_code == 403
+
+
+def test_monitoring_stale_and_private(tmp_path, monkeypatch):
+    import json
+    configure_tmp_paths(tmp_path, monkeypatch)
+    monkeypatch.setitem(app.web_app.config, "TESTING", True)
+    client = app.web_app.test_client()
+    sign_in(client)
+    folder = app.OUTPUT_DIR / '.security'
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'monitoring.json').write_text(json.dumps({'updated_at': '2020-01-01T00:00:00+00:00', 'sensor': 'active', 'antivirus': 'active', 'signatures': 'active', 'scan': 'Running', 'email_status': 'Pending', 'alerts': [{'time': 'Today', 'message': '<script>bad()</script>'}]}))
+    response = client.get('/staff/security/coned')
+    assert b'updates are overdue' in response.data
+    assert b'&lt;script&gt;bad()' in response.data
+    assert b'bad()' not in client.get('/staff/security/coned/report').data

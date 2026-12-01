@@ -23,7 +23,7 @@ CONTROLS = [
 ]
 STATUSES = {'unreviewed': 'Not reviewed', 'in_progress': 'In progress', 'not_met': 'Not met', 'met': 'Evidence reviewed'}
 
-def register(app, connect, authorize, external_access, audit):
+def register(app, connect, authorize, external_access, audit, monitoring_path=None):
     def guard():
         user = authorize()
         if not isinstance(user, dict):
@@ -53,12 +53,27 @@ def register(app, connect, authorize, external_access, audit):
             result.append(item)
         return result
 
+    def monitoring():
+        if monitoring_path is None:
+            return None
+        try:
+            path = monitoring_path()
+            if path.stat().st_size > 200000:
+                return None
+            data = json.loads(path.read_text())
+            timestamp = datetime.fromisoformat(data['updated_at'])
+            age = (datetime.now(timezone.utc) - timestamp).total_seconds()
+            data['stale'] = age > 180 or age < -60
+            return data
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
     @app.get('/staff/security/coned')
     def coned_security_checklist():
         user = guard()
         if not isinstance(user, dict):
             return user
-        return render_template('coned_security.html', controls=rows(), statuses=STATUSES, report=False, page_title='Con Edison security requirements')
+        return render_template('coned_security.html', controls=rows(), statuses=STATUSES, report=False, monitoring=monitoring(), page_title='Con Edison security requirements')
 
     @app.post('/staff/security/coned/<control_id>')
     def coned_security_save(control_id):
