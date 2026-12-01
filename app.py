@@ -1551,6 +1551,8 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
         conn.execute("UPDATE customer_users SET email_verified_at = created_at WHERE email_verified_at IS NULL")
     if "auth_version" not in customer_columns:
         conn.execute("ALTER TABLE customer_users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1")
+    if "last_account_id" not in customer_columns:
+        conn.execute("ALTER TABLE customer_users ADD COLUMN last_account_id BIGINT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS customer_policy_acceptances (
@@ -2274,6 +2276,8 @@ def migrate_database(conn: DatabaseConnection) -> None:
         conn.execute("UPDATE customer_users SET email_verified_at = created_at WHERE email_verified_at IS NULL")
     if "auth_version" not in customer_columns:
         conn.execute("ALTER TABLE customer_users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1")
+    if "last_account_id" not in customer_columns:
+        conn.execute("ALTER TABLE customer_users ADD COLUMN last_account_id BIGINT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS customer_policy_acceptances (
@@ -2898,6 +2902,55 @@ def get_email_reply_to() -> str:
 
 def get_email_region() -> str:
     return (os.getenv("POWER_EMAIL_REGION") or "us-east-1").strip()
+
+
+VOICE_TOKEN_SECONDS = 120
+
+
+def voice_inventory_settings() -> dict[str, object]:
+    """Voice inventory runs in a separate service. Off unless every setting is present."""
+    url = (os.getenv("POWER_VOICE_URL") or "").strip()
+    secret = (os.getenv("POWER_VOICE_SHARED_SECRET") or "").strip()
+    requested = (os.getenv("POWER_VOICE_ENABLED") or "false").strip().lower() in {"1", "true", "yes"}
+    allowed = {
+        email.strip().lower()
+        for email in (os.getenv("POWER_VOICE_ALLOWED_EMAILS") or "").split(",")
+        if email.strip()
+    }
+    valid_url = bool(re.fullmatch(r"wss://[A-Za-z0-9.-]+(?::\d+)?(/[A-Za-z0-9._~/-]*)?", url)) or (
+        not is_production_environment() and bool(re.fullmatch(r"ws://(localhost|127\.0\.0\.1)(:\d+)?(/[A-Za-z0-9._~/-]*)?", url))
+    )
+    return {
+        "enabled": bool(requested and valid_url and len(secret) >= 32),
+        "url": url,
+        "origin": re.sub(r"^(wss?://[^/]+).*$", r"\1", url) if valid_url else "",
+        "secret": secret,
+        "allowed_emails": allowed,
+    }
+
+
+def voice_inventory_available_for(email: object) -> bool:
+    settings = voice_inventory_settings()
+    if not settings["enabled"]:
+        return False
+    allowed = settings["allowed_emails"]
+    return not allowed or str(email or "").strip().lower() in allowed
+
+
+def issue_voice_token(account_number: str, subject: str, *, now: float | None = None) -> str:
+    """Short-lived, single-account token the voice service checks with the shared secret."""
+    settings = voice_inventory_settings()
+    issued = int(now if now is not None else time.time())
+    claims = {
+        "acct": account_number,
+        "sub": subject,
+        "iat": issued,
+        "exp": issued + VOICE_TOKEN_SECONDS,
+        "nonce": secrets.token_urlsafe(12),
+    }
+    body = base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode()).decode().rstrip("=")
+    signature = hmac.new(str(settings["secret"]).encode(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{signature}"
 
 
 def bedrock_enabled() -> bool:
@@ -6899,13 +6952,76 @@ def get_customer_account_access(email: str, account_number: str | None) -> dict[
     return {"id": int(row["id"]), "access_level": str(row["access_level"])}
 
 
+def remember_customer_account(email: str, account_number: str) -> None:
+    """Keep the account a customer last opened, so their next sign-in starts there."""
+    normalized_email = clean_email(email)
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.id AS account_id, customer_users.last_account_id
+            FROM customer_users
+            JOIN account_access_emails ON account_access_emails.email = customer_users.email
+            JOIN accounts ON accounts.id = account_access_emails.account_id
+            WHERE customer_users.email = ? AND accounts.account_number = ? AND accounts.disabled_at IS NULL
+            """,
+            (normalized_email, normalize_account_number(account_number)),
+        ).fetchone()
+        if row is None or row["last_account_id"] == row["account_id"]:
+            return
+        conn.execute(
+            "UPDATE customer_users SET last_account_id = ? WHERE email = ?",
+            (row["account_id"], normalized_email),
+        )
+        conn.commit()
+
+
+def remembered_customer_account_number(email: str) -> str | None:
+    """The last account this customer opened, if they can still open it."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.account_number
+            FROM customer_users
+            JOIN accounts ON accounts.id = customer_users.last_account_id
+            JOIN account_access_emails
+              ON account_access_emails.account_id = accounts.id AND account_access_emails.email = customer_users.email
+            WHERE customer_users.email = ? AND accounts.disabled_at IS NULL
+            """,
+            (clean_email(email),),
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
+
+
+def best_customer_account_number(email: str) -> str | None:
+    """Without a remembered choice, open the account that actually has readings.
+
+    The built-in placeholder account ("primary") is chosen only when nothing else is available.
+    """
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.account_number,
+                   (SELECT COUNT(*) FROM interval_readings WHERE interval_readings.account_id = accounts.id) AS reading_count
+            FROM account_access_emails
+            JOIN accounts ON accounts.id = account_access_emails.account_id
+            WHERE account_access_emails.email = ? AND accounts.disabled_at IS NULL
+            ORDER BY
+                CASE WHEN (SELECT COUNT(*) FROM interval_readings WHERE interval_readings.account_id = accounts.id) > 0 THEN 0 ELSE 1 END,
+                CASE WHEN accounts.account_number = ? THEN 1 ELSE 0 END,
+                accounts.display_name, accounts.account_number
+            LIMIT 1
+            """,
+            (clean_email(email), DEFAULT_ACCOUNT_NUMBER),
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
+
+
 def choose_customer_account_number(email: str, requested_account_number: str | None = None) -> str | None:
     if requested_account_number and customer_has_account_access(email, requested_account_number):
-        return normalize_account_number(requested_account_number)
-    account_page = list_customer_account_page(email, page=1, per_page=10)
-    if not account_page["accounts"]:
-        return None
-    return str(account_page["accounts"][0]["account_number"])
+        normalized = normalize_account_number(requested_account_number)
+        remember_customer_account(email, normalized)
+        return normalized
+    return remembered_customer_account_number(email) or best_customer_account_number(email)
 
 
 def load_account(account_number: str | None = None) -> dict[str, object]:
@@ -10486,52 +10602,37 @@ LIGHTING_LOAD_TERMS = (
 # These are starting points for the inventory form, not measurements. The
 # homeowner can replace any suggested wattage with the device label or a
 # measured value.
-COMMON_LOAD_CATALOG = (
-    {"label": "Refrigerator", "watts_each": 150, "include_when_off": True},
-    {"label": "Small refrigerator", "watts_each": 100, "include_when_off": True},
-    {"label": "Freezer", "watts_each": 200, "include_when_off": True},
-    {"label": "Router", "watts_each": 15, "include_when_off": True},
-    {"label": "Modem", "watts_each": 15, "include_when_off": True},
-    {"label": "Security camera", "watts_each": 10, "include_when_off": True},
-    {"label": "LED light bulb", "watts_each": 10, "include_when_off": False},
-    {"label": "Ceiling light fixture", "watts_each": 60, "include_when_off": False},
-    {"label": "Kitchen light", "watts_each": 60, "include_when_off": False},
-    {"label": "Bathroom light", "watts_each": 40, "include_when_off": False},
-    {"label": "Bedroom light", "watts_each": 40, "include_when_off": False},
-    {"label": "Garage light", "watts_each": 60, "include_when_off": False},
-    {"label": "Outdoor light", "watts_each": 60, "include_when_off": False},
-    {"label": "Stove light", "watts_each": 40, "include_when_off": False},
-    {"label": "Range hood fan", "watts_each": 150, "include_when_off": False},
-    {"label": "Ceiling fan", "watts_each": 75, "include_when_off": False},
-    {"label": "Bathroom exhaust fan", "watts_each": 50, "include_when_off": False},
-    {"label": "Box fan", "watts_each": 75, "include_when_off": False},
-    {"label": "Electric stove or range", "watts_each": 3000, "include_when_off": False},
-    {"label": "Electric oven", "watts_each": 2500, "include_when_off": False},
-    {"label": "Microwave", "watts_each": 1200, "include_when_off": False},
-    {"label": "Dishwasher", "watts_each": 1200, "include_when_off": False},
-    {"label": "Toaster", "watts_each": 1200, "include_when_off": False},
-    {"label": "Coffee maker", "watts_each": 1000, "include_when_off": False},
-    {"label": "Electric kettle", "watts_each": 1500, "include_when_off": False},
-    {"label": "Washing machine", "watts_each": 500, "include_when_off": False},
-    {"label": "Electric dryer", "watts_each": 5000, "include_when_off": False},
-    {"label": "Washer-dryer combo", "watts_each": 1200, "include_when_off": False},
-    {"label": "Television", "watts_each": 100, "include_when_off": False},
-    {"label": "Desktop computer", "watts_each": 150, "include_when_off": False},
-    {"label": "Laptop computer", "watts_each": 65, "include_when_off": False},
-    {"label": "Computer monitor", "watts_each": 40, "include_when_off": False},
-    {"label": "Phone charger", "watts_each": 10, "include_when_off": False},
-    {"label": "Game console", "watts_each": 200, "include_when_off": False},
-    {"label": "Space heater", "watts_each": 1500, "include_when_off": False},
-    {"label": "Electric water heater", "watts_each": 4500, "include_when_off": False},
-    {"label": "Sump pump", "watts_each": 1000, "include_when_off": False},
-    {"label": "Well pump", "watts_each": 1000, "include_when_off": False},
-    {"label": "Dehumidifier", "watts_each": 500, "include_when_off": False},
-    {"label": "Central air conditioner", "watts_each": 3500, "include_when_off": False},
-    {"label": "Heat pump", "watts_each": 4000, "include_when_off": False},
-    {"label": "EV charger", "watts_each": 7200, "include_when_off": False},
-    {"label": "Hot tub", "watts_each": 6000, "include_when_off": False},
-    {"label": "Greenhouse grow light", "watts_each": 360, "include_when_off": False},
-)
+def load_appliance_catalog() -> tuple[dict[str, object], ...]:
+    """The household appliance list shared by the inventory form and the voice guide."""
+    with (STATIC_DIR / "appliances.json").open(encoding="utf-8") as handle:
+        items = json.load(handle)["items"]
+    return tuple(
+        {
+            "label": str(item["label"]),
+            "watts_each": int(item["watts_each"]),
+            "include_when_off": bool(item["always_on"]),
+            "words": tuple(str(word).lower() for word in item.get("words", ())),
+        }
+        for item in items
+    )
+
+
+COMMON_LOAD_CATALOG = load_appliance_catalog()
+APPLIANCE_LABELS = {item["label"].lower(): item["label"] for item in COMMON_LOAD_CATALOG}
+
+
+def match_appliance(text: object) -> dict[str, object] | None:
+    """Find the catalog appliance a phrase names, preferring the most specific wording."""
+    phrase = " " + re.sub(r"[^a-z0-9/+.-]+", " ", str(text or "").lower()).strip() + " "
+    if phrase.strip() in APPLIANCE_LABELS:
+        label = APPLIANCE_LABELS[phrase.strip()]
+        return next(item for item in COMMON_LOAD_CATALOG if item["label"] == label)
+    best = None
+    for item in COMMON_LOAD_CATALOG:
+        for word in (item["label"].lower(), *item["words"]):
+            if f" {word} " in phrase and (best is None or len(word) > best[0]):
+                best = (len(word), item)
+    return best[1] if best else None
 
 
 def list_load_items(account_number: str | None = None) -> list[dict[str, object]]:
@@ -13434,14 +13535,19 @@ def create_web_app() -> Flask:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        voice_page = request.endpoint in {"customer_inventory_page", "inventory_page"} and voice_inventory_settings()["enabled"]
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(self), geolocation=()" if voice_page else "camera=(), microphone=(), geolocation=()",
+        )
+        connect_src = "connect-src 'self'" + (f" {voice_inventory_settings()['origin']}" if voice_page else "")
         form_action = "form-action 'self' https://app.homeenergywatch.com"
         if request.endpoint == "customer_utility_page":
             form_action += " https://login.duke-energy.com https://greenbuttonconnect.nationalgrid.com https://xe.planetecosystems.com"
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' data: https:; style-src 'self'; "
-            "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
+            f"script-src 'self'; {connect_src}; frame-ancestors 'none'; base-uri 'self'; "
             + form_action,
         )
         if session.get("staff_user_id") or session.get("customer_user_id"):
@@ -14030,6 +14136,7 @@ def create_web_app() -> Flask:
             "energy_company_option_groups": energy_company_option_groups,
             "supported_timezones": SUPPORTED_TIMEZONES,
             "history_date_range": history_date_range,
+            "voice_inventory_available_for": voice_inventory_available_for,
             "duke_oauth_helper_download_url": DUKE_OAUTH_HELPER_DOWNLOAD_URL,
             "national_grid_available": national_grid.available(),
             "national_grid_provider_matches": national_grid.provider_matches,
@@ -16850,6 +16957,87 @@ def create_web_app() -> Flask:
             proposal = []
         return jsonify({"statement": statement, "proposal": proposal, "requires_confirmation": True})
 
+    @app.post("/api/voice/session")
+    def api_voice_session():
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Send a JSON object."}), 400
+        account_number = payload.get("account_number")
+        actor = require_account_actor(account_number, write=True, api=True)
+        if not isinstance(actor, dict):
+            return actor
+        email = str(actor["user"].get("email") or "")
+        if not voice_inventory_available_for(email):
+            return jsonify({"error": "Voice inventory is not turned on for this sign-in."}), 404
+        account = find_account(account_number)
+        if account is None:
+            return jsonify({"error": "Choose an account first."}), 404
+        subject = f"{actor['kind']}:{actor['user'].get('id')}"
+        record_audit_event(
+            "inventory.voice_session_started",
+            actor_type="staff" if actor["kind"] in {"staff", "commission"} else "customer",
+            actor_id=int(actor["user"]["id"]),
+            account_number=str(account["account_number"]),
+        )
+        return jsonify({
+            "url": voice_inventory_settings()["url"],
+            "token": issue_voice_token(str(account["account_number"]), subject),
+            "expires_in": VOICE_TOKEN_SECONDS,
+            "appliances": [item["label"] for item in COMMON_LOAD_CATALOG],
+            "inventory": [
+                {"label": item["label"], "quantity": item["quantity"], "watts_each": item["watts_each"],
+                 "always_on": bool(item["include_when_off"])}
+                for item in list_load_items(str(account["account_number"]))
+            ][:200],
+        })
+
+    @app.post("/api/load-items/confirm")
+    def api_confirm_load_items():
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Send a JSON object."}), 400
+        account_number = payload.get("account_number")
+        actor = require_account_actor(account_number, write=True, api=True)
+        if not isinstance(actor, dict):
+            return actor
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return jsonify({"error": "Choose at least one item to save."}), 400
+        if len(items) > 100:
+            return jsonify({"error": "Save up to 100 items at a time."}), 400
+        cleaned = []
+        try:
+            for index, item in enumerate(items, start=1):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Item {index} is not readable.")
+                always_on = item.get("always_on", False)
+                if not isinstance(always_on, bool):
+                    raise ValueError(f"Choose yes or no for whether item {index} runs all the time.")
+                label = clean_form_text(None if item.get("label") is None else str(item.get("label")), "load name", max_length=120, required=True)
+                if label.lower() not in APPLIANCE_LABELS:
+                    raise ValueError(f"Item {index} is not on the household appliance list. Choose an appliance from the list.")
+                cleaned.append({
+                    "label": APPLIANCE_LABELS[label.lower()],
+                    "quantity": clean_number(item.get("quantity"), "quantity", minimum=1, maximum=1000, integer=True, default=1),
+                    "watts_each": clean_number(item.get("watts_each"), "wattage", minimum=1, maximum=1_000_000),
+                    "include_when_off": always_on,
+                    "notes": clean_form_text(None if item.get("notes") is None else str(item.get("notes")), "notes", max_length=1000),
+                })
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        saved = [
+            add_load_item(account_number, item["label"], item["quantity"], item["watts_each"], item["include_when_off"], item["notes"])
+            for item in cleaned
+        ]
+        record_audit_event(
+            "inventory.voice_items_saved",
+            actor_type="staff" if actor["kind"] in {"staff", "commission"} else "customer",
+            actor_id=int(actor["user"]["id"]),
+            account_number=str(account_number),
+            metadata={"count": len(saved), "source": str(payload.get("source") or "")[:20]},
+        )
+        return jsonify({"saved": len(saved), "items": list_load_items(account_number)})
+
     @app.post("/api/equipment-proposal/confirm")
     def api_confirm_equipment_proposal():
         payload = request.get_json(silent=True) or {}
@@ -17647,6 +17835,9 @@ def create_web_app() -> Flask:
     xcel.register_routes(app, sys.modules[__name__], current_customer_user)
     coned_oru.register_routes(app, sys.modules[__name__], current_customer_user)
     utility_onboarding.register_routes(app, sys.modules[__name__], require_staff_user)
+    from security_checklist import register as register_security_checklist
+    register_security_checklist(app, get_db_connection, require_commissioner, get_staff_commission_access, record_audit_event, lambda: OUTPUT_DIR / ".security" / "monitoring.json")
+
     return app
 
 

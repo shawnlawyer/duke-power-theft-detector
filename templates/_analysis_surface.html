@@ -280,6 +280,11 @@
         </div>
       </section>
 
+      <div id="day-notes">
+        {% with account=analysis.account, account_notes=analysis.account_notes %}
+          {% include "_notes_panel.html" %}
+        {% endwith %}
+      </div>
       {% endif %}
 
       {% if view == 'alerts' %}
