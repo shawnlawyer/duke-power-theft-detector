@@ -218,11 +218,12 @@ class ProductionDeployContractTest(unittest.TestCase):
         for name in ("POWER_BEDROCK_ENABLED", "POWER_BEDROCK_REGION", "POWER_BEDROCK_MODEL_ID"):
             self.assertIn(f"{name}:", compose)
 
-    def test_production_env_example_matches_annual_pricing(self):
+    def test_production_env_example_matches_current_pricing(self):
         example = (ROOT / "deploy" / "ec2" / ".env.production.example").read_text()
 
         self.assertNotIn("$19.99", example)
-        self.assertIn("$239.88/year", example)
+        self.assertIn("$9.99/month or $99.99/year", example)
+        self.assertIn("STRIPE_PRICE_HOME_MONTHLY=", example)
         self.assertIn("POWER_BIND_ADDRESS=", example)
         self.assertIn("HEW_RDS_INSTANCE_ID", example)
         self.assertIn("sslmode=verify-full", example)

@@ -1,9 +1,9 @@
 {% from "_hew_ui.html" import icon %}
 {% macro plan_cards(plans, signup_base, billing=None) -%}
-<div class="hew-plans{% if plans|length == 1 %} is-single{% endif %}">
+<div class="hew-plans{% if plans|length == 1 %} is-single{% elif plans|length == 2 %} is-pair{% endif %}">
   {% for plan in plans %}
     <article class="hew-card hew-plan{% if plan.featured %} is-featured{% endif %}">
-      {% if plan.featured %}<span class="hew-chip hew-chip-mint">Most Popular</span>{% endif %}
+      {% if plan.featured %}<span class="hew-chip hew-chip-mint">{{ plan.badge or "Most Popular" }}</span>{% endif %}
       <div>
         <h3>{{ plan.name }}</h3>
         <p class="hew-plan-summary">{{ plan.summary }}</p>
