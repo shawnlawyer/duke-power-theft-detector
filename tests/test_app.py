@@ -6034,3 +6034,46 @@ def test_press_page_social_tags_and_favicon(tmp_path, monkeypatch):
     assert b"https://homeenergywatch.com/press" in sitemap.data
     login = client.get("/login", base_url="https://app.homeenergywatch.com")
     assert b"/static/favicon.svg" in login.data
+
+
+def test_sign_in_opens_the_account_with_data_and_then_the_last_one_chosen(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    # The placeholder account sorts first by name and has no readings; the real account has them.
+    authorize_account(app.DEFAULT_ACCOUNT_NUMBER, email="owner@example.com")
+    history = tmp_path / "input" / "history.xml"
+    history.write_bytes(FIXTURE.read_bytes())
+    app.import_interval_file_to_db(history, account_number="910-555-0101", display_name="Winterberry Lane")
+    authorize_account("910-555-0101", email="owner@example.com")
+    app.save_account_profile("third-home", display_name="A cabin")
+    authorize_account("third-home", email="owner@example.com")
+    before = {number: app.find_account(number)["id"] for number in (app.DEFAULT_ACCOUNT_NUMBER, "910-555-0101", "third-home")}
+
+    assert app.choose_customer_account_number("owner@example.com") == "910-555-0101"
+
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+    dashboard = client.get("/customer")
+    assert b"Winterberry Lane" in dashboard.data
+
+    # Choosing another account is remembered for the next sign-in.
+    assert client.get("/customer/account", query_string={"account_number": "third-home"}).status_code == 200
+    assert app.remembered_customer_account_number("owner@example.com") == "third-home"
+    fresh = app.web_app.test_client()
+    customer_sign_in(fresh)
+    page = fresh.get("/customer/account").get_data(as_text=True)
+    assert 'name="account_number" value="third-home"' in page, re.findall(r'name="account_number" value="[^"]*"', page)[:3]
+    assert app.choose_customer_account_number("owner@example.com") == "third-home"
+
+    # An account the customer can't open is never remembered or opened.
+    app.save_account_profile("someone-else", display_name="Not yours")
+    assert app.choose_customer_account_number("owner@example.com", "someone-else") == "third-home"
+    assert app.remembered_customer_account_number("owner@example.com") == "third-home"
+
+    # If the remembered account is disabled, sign-in falls back to the account with data.
+    app.set_account_disabled("third-home", True)
+    assert app.choose_customer_account_number("owner@example.com") == "910-555-0101"
+
+    # Nothing was deleted or merged.
+    after = {number: (app.find_account(number) or {}).get("id") for number in before}
+    assert after == before
