@@ -5233,6 +5233,12 @@ def test_history_notes_are_account_scoped_newest_first_and_owner_deletable(tmp_p
         follow_redirects=False,
     )
 
+    # Distinct timestamps expose accidental assertions against the deleted note.
+    with app.get_db_connection() as conn:
+        conn.execute("UPDATE account_notes SET created_at = ? WHERE body = ?", ("2024-01-02T10:00:00", "First note"))
+        conn.execute("UPDATE account_notes SET created_at = ? WHERE body = ?", ("2024-01-10T11:00:00", "Second note"))
+        conn.commit()
+
     owner = app.get_customer_user_by_email("owner@example.com")
     notes = app.list_account_notes("acct-1", {"kind": "customer", "user": owner})
 
@@ -5284,7 +5290,8 @@ def test_history_notes_are_account_scoped_newest_first_and_owner_deletable(tmp_p
     staff_history = client.get("/notes", query_string={"account_number": "acct-1"})
     assert staff_history.status_code == 200
     assert b"First note" in staff_history.data
-    assert notes[0]["created_at"].replace("T", " ").encode() in staff_history.data
+    assert notes[1]["created_at"].replace("T", " ").encode() in staff_history.data
+    assert notes[0]["created_at"].replace("T", " ").encode() not in staff_history.data
     assert b"name=\"body\"" not in staff_history.data
 
 
