@@ -1306,7 +1306,12 @@ def reset_affiliate_password(raw_token: str, password: str) -> dict[str, object]
     password = clean_password(password)
     timestamp = timestamp_now()
     with get_db_connection() as conn:
-        conn.execute("UPDATE affiliate_tokens SET used_at = ? WHERE id = ?", (timestamp, token["token_id"]))
+        claimed = conn.execute(
+            "UPDATE affiliate_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?",
+            (timestamp, token["token_id"], timestamp),
+        )
+        if claimed.rowcount != 1:
+            raise ValueError("This reset link has expired or was already used. Request a new one.")
         conn.execute(
             """UPDATE affiliate_users SET password_hash = ?, auth_version = auth_version + 1, failed_attempts = 0,
                locked_until = NULL, updated_at = ? WHERE affiliate_id = ?""",

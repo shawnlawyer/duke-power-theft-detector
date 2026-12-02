@@ -3,7 +3,7 @@
 {% block content %}
   <main class="app-layout section-page">
     <section class="section-block">
-      <div class="section-header"><div><p class="section-kicker">Admin</p><h2>Affiliates</h2><p class="plain-note">Approve applications, send portal invites, and add affiliates yourself. Affiliates earn their rate on every payment from customers they refer. Each affiliate signs in to their own portal with a username and password that are separate from customer and staff accounts.</p></div></div>
+      <div class="section-header"><div><p class="section-kicker">Admin</p><h2>Affiliates</h2><p class="plain-note">Approve applications, send portal invites, and add affiliates yourself. The portal currently records qualifying initial-payment commissions. Renewal commissions and payouts are not available yet. Each affiliate signs in to their own portal with a username and password that are separate from customer and staff accounts.</p></div></div>
       {% set pending = affiliates|selectattr('status', 'equalto', 'pending')|list %}
       {% if pending %}
         <h3>Waiting for approval</h3>

@@ -8,7 +8,7 @@
       <div><dt>Name</dt><dd>{{ affiliate_user.name }}</dd></div>
       <div><dt>Username</dt><dd>{{ affiliate_user.username }}</dd></div>
       <div><dt>Email</dt><dd>{{ affiliate_user.email }}</dd></div>
-      <div><dt>Commission rate</dt><dd>{{ '%g' % affiliate_user.commission_percent|float }}% of every payment</dd></div>
+      <div><dt>Commission rate</dt><dd>{{ '%g' % affiliate_user.commission_percent|float }}% for recorded qualifying initial payments</dd></div>
     </dl>
     <p class="hew-muted">To change your name or email, contact {{ support_email }}.</p>
   </section>

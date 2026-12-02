@@ -173,3 +173,17 @@ def test_only_owner_and_admins_can_approve(env):
     outsider = app.web_app.test_client()
     assert outsider.post(f"/admin/affiliates/{affiliate['id']}/approve", base_url=APP).status_code == 302
     assert app.get_affiliate(affiliate["id"])["status"] == "pending"
+
+
+def test_reset_token_cannot_be_claimed_twice_after_a_stale_read(env, monkeypatch):
+    admin = admin_client()
+    affiliate = approved_affiliate("Pat Partner", "pat@example.com", "pat-race", admin)
+    pat = app.web_app.test_client()
+    set_up_portal(pat, "pat.race", "first-password-123")
+    token = app.issue_affiliate_token(affiliate["id"], "reset", app.timedelta(minutes=60))
+    stale = app.peek_affiliate_token(token, "reset")
+    app.reset_affiliate_password(token, "second-password-123")
+    monkeypatch.setattr(app, "peek_affiliate_token", lambda *_: stale)
+    with pytest.raises(ValueError, match="expired or was already used"):
+        app.reset_affiliate_password(token, "third-password-123")
+    assert app.authenticate_affiliate("pat.race", "second-password-123") is not None

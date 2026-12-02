@@ -3,8 +3,8 @@
   <section class="hew-page-hero">
     <div class="hew-wrap">
       <span class="hew-eyebrow">Affiliates</span>
-      <h1>Tell someone about Home Energy Watch. Earn 10% of every payment they make.</h1>
-      <p class="hew-lead">Share your personal link. When someone subscribes through it, you earn 10% of their payments for as long as they stay subscribed: the first one and every renewal.</p>
+      <h1>Become a Home Energy Watch referral partner.</h1>
+      <p class="hew-lead">Apply for your own referral link and a portal where you can view your recorded commissions.</p>
     </div>
   </section>
   <section class="hew-section">
@@ -12,7 +12,7 @@
       <div class="hew-detail-copy">
         <h2>Start small or make it a real income stream.</h2>
         <p class="hew-lead">One referral might earn you a little extra. A hundred customers could become a meaningful monthly income stream. Anyone can start, with or without a website or an audience.</p>
-        <p class="hew-muted">We review every application. Once you're approved, we email an invite to your own affiliate portal, where you'll find your link, ready-to-post images, and every commission you've earned. Payouts go straight to your bank through Stripe, which also handles your tax forms. A payment that is refunded or disputed doesn't earn a commission.</p>
+        <p class="hew-muted">We review every application. Once you're approved, we email an invite to your own affiliate portal, where you'll find your link, ready-to-post images, and every commission you've earned. Bank payout setup, renewal commissions and refund adjustments are not available yet.</p>
         <p class="hew-muted">Already an affiliate? <a class="hew-link" href="{{ url_for('affiliate_sign_in') }}">Sign in to your portal</a>.</p>
       </div>
       <form class="hew-card hew-form" action="{{ url_for('affiliate_apply') }}" method="post">
@@ -22,7 +22,7 @@
         <label><span>Email address</span><input name="email" type="email" required autocomplete="email" maxlength="254"></label>
         <label><span>Where will you share it? <small>(optional)</small></span><textarea name="note" rows="3" maxlength="500" placeholder="Your website, social accounts, or community"></textarea></label>
         <button class="hew-btn hew-btn-primary" type="submit">Apply</button>
-        <p class="hew-plan-note">Affiliates earn 10% of each payment from the customers they refer.</p>
+        <p class="hew-plan-note">The starting commission rate is 10%. The portal shows commissions recorded for qualifying initial payments.</p>
       </form>
     </div>
   </section>
