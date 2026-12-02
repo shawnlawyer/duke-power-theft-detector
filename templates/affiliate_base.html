@@ -1,0 +1,39 @@
+{% from "_hew_ui.html" import logo, icon %}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page_title }} · Home Energy Watch Affiliates</title>
+    <meta name="robots" content="noindex,nofollow">
+    <meta name="theme-color" content="#0b3a35">
+    {% include "_site_icons.html" %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='hew-design.css') }}">
+    <script defer src="{{ url_for('static', filename='marketing.js') }}"></script>
+  </head>
+  <body class="hew hew-affiliate">
+    <header class="hew-header">
+      <div class="hew-wrap hew-header-inner">
+        <a class="hew-brand" href="{{ url_for('affiliate_dashboard_page') if affiliate_user else url_for('affiliate_sign_in') }}">{{ logo() }}<span>Home Energy Watch <small class="hew-affiliate-tag">Affiliates</small></span></a>
+        {% if affiliate_user %}
+          <nav class="hew-nav hew-affiliate-nav" aria-label="Affiliate">
+            {% for endpoint, label in [('affiliate_dashboard_page', 'Dashboard'), ('affiliate_share_page', 'Share kit'), ('affiliate_payouts_page', 'Payouts'), ('affiliate_account_page', 'Account')] %}
+              <a href="{{ url_for(endpoint) }}" class="{% if request.endpoint == endpoint %}is-active{% endif %}" {% if request.endpoint == endpoint %}aria-current="page"{% endif %}>{{ label }}</a>
+            {% endfor %}
+          </nav>
+          <form class="hew-header-actions" action="{{ url_for('affiliate_sign_out') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <span class="hew-affiliate-user">{{ affiliate_user.username }}</span>
+            <button class="hew-btn hew-btn-ghost-light" type="submit">Sign out</button>
+          </form>
+        {% endif %}
+      </div>
+    </header>
+    {% with messages = get_flashed_messages() %}
+      {% if messages %}{% for message in messages %}<div class="hew-flash" role="status">{{ message }}</div>{% endfor %}{% endif %}
+    {% endwith %}
+    <main id="main" class="hew-affiliate-main">
+      <div class="hew-wrap">{% block content %}{% endblock %}</div>
+    </main>
+  </body>
+</html>

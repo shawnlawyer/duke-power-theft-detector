@@ -1098,6 +1098,29 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
         conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN payout_method TEXT")
     if "payout_destination" not in affiliate_columns:
         conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN payout_destination TEXT")
+    if "application_note" not in affiliate_columns:
+        conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN application_note TEXT")
+    if "approved_at" not in affiliate_columns:
+        conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN approved_at TEXT")
+    if "approved_by" not in affiliate_columns:
+        conn.execute(f"ALTER TABLE affiliate_accounts ADD COLUMN approved_by {numeric_type}")
+    # Affiliate portal sign-ins are their own identities: never customer or staff logins.
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS affiliate_users (
+            id {id_type}, affiliate_id {numeric_type} NOT NULL UNIQUE, username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL, auth_version INTEGER NOT NULL DEFAULT 1,
+            failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until TEXT, last_login_at TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            FOREIGN KEY(affiliate_id) REFERENCES affiliate_accounts(id)
+        )
+    """)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS affiliate_tokens (
+            id {id_type}, affiliate_id {numeric_type} NOT NULL, purpose TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL,
+            FOREIGN KEY(affiliate_id) REFERENCES affiliate_accounts(id)
+        )
+    """)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -1118,7 +1141,7 @@ def get_affiliate_by_slug(slug: str | None) -> dict[str, object] | None:
 AFFILIATE_PAYOUT_METHODS = ("", "paypal", "venmo", "other")
 
 
-def create_affiliate_account(name: str, email: str, slug: str, commission_percent: str, payout_method: str = "", payout_destination: str = "") -> dict[str, object]:
+def create_affiliate_account(name: str, email: str, slug: str, commission_percent: str, payout_method: str = "", payout_destination: str = "", status: str = "active") -> dict[str, object]:
     if not re.fullmatch(r"[A-Za-z0-9-]{1,60}", (slug or "").strip()):
         raise ValueError("Choose a referral code of up to 60 letters, numbers, or hyphens.")
     normalized_slug = slug.strip().lower()
@@ -1128,19 +1151,287 @@ def create_affiliate_account(name: str, email: str, slug: str, commission_percen
     payout_destination = clean_form_text(payout_destination, "payout details", max_length=200) or ""
     timestamp = timestamp_now()
     with get_db_connection() as conn:
-        conn.execute("INSERT INTO affiliate_accounts (slug, name, email, commission_percent, status, payout_method, payout_destination, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)", (normalized_slug, name.strip(), clean_email(email), percent, payout_method.strip().lower(), payout_destination.strip(), timestamp, timestamp))
+        status = clean_choice(status, "status", ("active", "pending"))
+        conn.execute("INSERT INTO affiliate_accounts (slug, name, email, commission_percent, status, payout_method, payout_destination, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (normalized_slug, name.strip(), clean_email(email), percent, status, payout_method.strip().lower(), payout_destination.strip(), timestamp, timestamp))
         conn.commit()
         row = conn.execute("SELECT * FROM affiliate_accounts WHERE slug = ?", (normalized_slug,)).fetchone()
     return dict(row)
 
 
 def record_affiliate_commission(affiliate: dict[str, object], event_id: str, customer_user_id: int | None, gross_amount: int, currency: str, reference: str | None = None) -> None:
+    if int(gross_amount or 0) <= 0:
+        return  # No commission on $0 payments.
     percent = float(affiliate.get("commission_percent") or 0)
     amount = round(gross_amount * percent / 100)
     timestamp = timestamp_now()
     with get_db_connection() as conn:
+        if customer_user_id is not None:
+            customer = conn.execute("SELECT email FROM customer_users WHERE id = ?", (customer_user_id,)).fetchone()
+            if customer is not None and clean_email(str(customer["email"])) == clean_email(str(affiliate.get("email") or "")):
+                return  # No self-referrals.
         conn.execute("INSERT INTO affiliate_commissions (affiliate_id, customer_user_id, stripe_event_id, stripe_reference, gross_amount, commission_percent, commission_amount, currency, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(stripe_event_id) DO NOTHING", (affiliate["id"], customer_user_id, event_id, reference, gross_amount, percent, amount, currency.upper(), timestamp, timestamp))
         conn.commit()
+
+
+AFFILIATE_INVITE_HOURS = 72
+AFFILIATE_RESET_MINUTES = 60
+AFFILIATE_LOCK_AFTER_FAILURES = 5
+AFFILIATE_LOCK_MINUTES = 15
+AFFILIATE_SESSION_COOKIE = "hew_affiliate"
+AFFILIATE_SESSION_SECONDS = 12 * 60 * 60
+AFFILIATE_COMMISSION_STATUSES = (
+    ("pending", "Pending", "The customer paid. It's held while refunds are still possible."),
+    ("approved", "Approved", "Cleared and waiting for the next payout."),
+    ("paid", "Paid", "Sent to you."),
+    ("reversed", "Reversed", "The payment was refunded or disputed, so it no longer counts."),
+)
+
+
+def get_affiliate(affiliate_id: int) -> dict[str, object] | None:
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM affiliate_accounts WHERE id = ?", (int(affiliate_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def list_affiliates_for_admin() -> list[dict[str, object]]:
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT affiliate_accounts.*, affiliate_users.username, affiliate_users.last_login_at,
+                   (SELECT COUNT(*) FROM affiliate_commissions WHERE affiliate_commissions.affiliate_id = affiliate_accounts.id) AS commission_count
+            FROM affiliate_accounts
+            LEFT JOIN affiliate_users ON affiliate_users.affiliate_id = affiliate_accounts.id
+            ORDER BY CASE WHEN affiliate_accounts.status = 'pending' THEN 0 ELSE 1 END, affiliate_accounts.name, affiliate_accounts.id
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def approve_affiliate(affiliate_id: int, staff_user_id: int) -> dict[str, object]:
+    timestamp = timestamp_now()
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM affiliate_accounts WHERE id = ?", (int(affiliate_id),)).fetchone()
+        if row is None:
+            raise ValueError("That affiliate was not found.")
+        if row["status"] != "pending":
+            raise ValueError("Only a pending application can be approved.")
+        conn.execute(
+            "UPDATE affiliate_accounts SET status = 'active', approved_at = ?, approved_by = ?, updated_at = ? WHERE id = ?",
+            (timestamp, int(staff_user_id), timestamp, int(affiliate_id)),
+        )
+        conn.commit()
+    return get_affiliate(affiliate_id)
+
+
+def affiliate_token_hash(raw_token: str) -> str:
+    return hashlib.sha256(f"affiliate-token:{raw_token}".encode("utf-8")).hexdigest()
+
+
+def issue_affiliate_token(affiliate_id: int, purpose: str, lifetime: timedelta) -> str:
+    purpose = clean_choice(purpose, "token purpose", ("invite", "reset"))
+    raw_token = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    with get_db_connection() as conn:
+        # A new link replaces any earlier unused link for the same purpose.
+        conn.execute(
+            "UPDATE affiliate_tokens SET used_at = ? WHERE affiliate_id = ? AND purpose = ? AND used_at IS NULL",
+            (now.isoformat(), int(affiliate_id), purpose),
+        )
+        conn.execute(
+            "INSERT INTO affiliate_tokens (affiliate_id, purpose, token_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)",
+            (int(affiliate_id), purpose, affiliate_token_hash(raw_token), (now + lifetime).isoformat(), now.isoformat()),
+        )
+        conn.commit()
+    return raw_token
+
+
+def peek_affiliate_token(raw_token: str | None, purpose: str) -> dict[str, object] | None:
+    """The affiliate a still-valid link belongs to, without using it up."""
+    if not raw_token or len(raw_token) > 200:
+        return None
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT affiliate_tokens.id AS token_id, affiliate_tokens.expires_at, affiliate_accounts.*
+            FROM affiliate_tokens JOIN affiliate_accounts ON affiliate_accounts.id = affiliate_tokens.affiliate_id
+            WHERE affiliate_tokens.token_hash = ? AND affiliate_tokens.purpose = ? AND affiliate_tokens.used_at IS NULL
+            """,
+            (affiliate_token_hash(raw_token), purpose),
+        ).fetchone()
+    if row is None or row["status"] != "active":
+        return None
+    if datetime.fromisoformat(str(row["expires_at"])) <= datetime.now(timezone.utc):
+        return None
+    return dict(row)
+
+
+def clean_affiliate_username(value: object) -> str:
+    username = str(value or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,39}", username):
+        raise ValueError("Choose a username of 3 to 40 letters, numbers, dots, dashes or underscores.")
+    return username
+
+
+def complete_affiliate_setup(raw_token: str, username: object, password: str) -> dict[str, object]:
+    """Use a one-time invite link to create the affiliate's own portal sign-in."""
+    token = peek_affiliate_token(raw_token, "invite")
+    if token is None:
+        raise ValueError("This invite link has expired or was already used. Ask us for a new one.")
+    username = clean_affiliate_username(username)
+    password = clean_password(password)
+    timestamp = timestamp_now()
+    with get_db_connection() as conn:
+        if conn.execute("SELECT 1 FROM affiliate_users WHERE username = ?", (username,)).fetchone():
+            raise ValueError("That username is taken. Choose another.")
+        if conn.execute("SELECT 1 FROM affiliate_users WHERE affiliate_id = ?", (token["id"],)).fetchone():
+            raise ValueError("This affiliate already has a sign-in. Use Forgot password to reset it.")
+        claimed = conn.execute(
+            "UPDATE affiliate_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL", (timestamp, token["token_id"])
+        )
+        if getattr(claimed, "rowcount", 1) == 0:
+            raise ValueError("This invite link was already used.")
+        conn.execute(
+            "INSERT INTO affiliate_users (affiliate_id, username, password_hash, auth_version, failed_attempts, created_at, updated_at) VALUES (?, ?, ?, 1, 0, ?, ?)",
+            (token["id"], username, generate_password_hash(password), timestamp, timestamp),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM affiliate_users WHERE username = ?", (username,)).fetchone()
+    return dict(row)
+
+
+def reset_affiliate_password(raw_token: str, password: str) -> dict[str, object]:
+    token = peek_affiliate_token(raw_token, "reset")
+    if token is None:
+        raise ValueError("This reset link has expired or was already used. Request a new one.")
+    password = clean_password(password)
+    timestamp = timestamp_now()
+    with get_db_connection() as conn:
+        conn.execute("UPDATE affiliate_tokens SET used_at = ? WHERE id = ?", (timestamp, token["token_id"]))
+        conn.execute(
+            """UPDATE affiliate_users SET password_hash = ?, auth_version = auth_version + 1, failed_attempts = 0,
+               locked_until = NULL, updated_at = ? WHERE affiliate_id = ?""",
+            (generate_password_hash(password), timestamp, token["id"]),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM affiliate_users WHERE affiliate_id = ?", (token["id"],)).fetchone()
+    if row is None:
+        raise ValueError("This affiliate has no sign-in yet. Use the invite link instead.")
+    return dict(row)
+
+
+_AFFILIATE_DUMMY_HASH = generate_password_hash("not-a-real-password-0000")
+
+
+def authenticate_affiliate(username: object, password: str) -> dict[str, object] | None:
+    """Check an affiliate's own username and password, with a lockout after repeated failures."""
+    try:
+        normalized = clean_affiliate_username(username)
+    except ValueError:
+        check_password_hash(_AFFILIATE_DUMMY_HASH, password or "")
+        return None
+    now = datetime.now(timezone.utc)
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """SELECT affiliate_users.*, affiliate_accounts.status FROM affiliate_users
+               JOIN affiliate_accounts ON affiliate_accounts.id = affiliate_users.affiliate_id
+               WHERE affiliate_users.username = ?""",
+            (normalized,),
+        ).fetchone()
+        if row is None:
+            check_password_hash(_AFFILIATE_DUMMY_HASH, password or "")
+            return None
+        if row["locked_until"] and datetime.fromisoformat(str(row["locked_until"])) > now:
+            return None
+        if not check_password_hash(str(row["password_hash"]), password or "") or row["status"] != "active":
+            failures = int(row["failed_attempts"] or 0) + 1
+            locked_until = (now + timedelta(minutes=AFFILIATE_LOCK_MINUTES)).isoformat() if failures >= AFFILIATE_LOCK_AFTER_FAILURES else None
+            conn.execute(
+                "UPDATE affiliate_users SET failed_attempts = ?, locked_until = ? WHERE id = ?",
+                (0 if locked_until else failures, locked_until, row["id"]),
+            )
+            conn.commit()
+            return None
+        conn.execute(
+            "UPDATE affiliate_users SET failed_attempts = 0, locked_until = NULL, last_login_at = ? WHERE id = ?",
+            (now.isoformat(), row["id"]),
+        )
+        conn.commit()
+    return dict(row)
+
+
+def change_affiliate_password(affiliate_user_id: int, current_password: str, new_password: str) -> dict[str, object]:
+    new_password = clean_password(new_password)
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM affiliate_users WHERE id = ?", (int(affiliate_user_id),)).fetchone()
+        if row is None or not check_password_hash(str(row["password_hash"]), current_password or ""):
+            raise ValueError("Your current password is not right.")
+        conn.execute(
+            "UPDATE affiliate_users SET password_hash = ?, auth_version = auth_version + 1, updated_at = ? WHERE id = ?",
+            (generate_password_hash(new_password), timestamp_now(), int(affiliate_user_id)),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM affiliate_users WHERE id = ?", (int(affiliate_user_id),)).fetchone()
+    return dict(row)
+
+
+def find_affiliate_for_recovery(identifier: object) -> dict[str, object] | None:
+    """The active affiliate with a portal sign-in matching a username or email."""
+    text = str(identifier or "").strip().lower()[:254]
+    if not text:
+        return None
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """SELECT affiliate_accounts.* FROM affiliate_users
+               JOIN affiliate_accounts ON affiliate_accounts.id = affiliate_users.affiliate_id
+               WHERE affiliate_accounts.status = 'active' AND (affiliate_users.username = ? OR LOWER(affiliate_accounts.email) = ?)""",
+            (text, text),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def affiliate_customer_label(affiliate_id: int, customer_user_id: object) -> str:
+    """An opaque per-affiliate name for a referred customer; reveals nothing about them."""
+    if customer_user_id is None:
+        return "Customer"
+    digest = hmac.new(get_app_secret().encode(), f"affiliate-customer:{affiliate_id}:{customer_user_id}".encode(), hashlib.sha256).hexdigest()
+    return f"Customer {digest[:6].upper()}"
+
+
+def affiliate_dashboard(affiliate_id: int) -> dict[str, object]:
+    """Only this affiliate's own referrals and commissions."""
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """SELECT id, customer_user_id, gross_amount, commission_percent, commission_amount, currency, status, created_at
+               FROM affiliate_commissions WHERE affiliate_id = ? ORDER BY created_at DESC, id DESC""",
+            (int(affiliate_id),),
+        ).fetchall()
+    commissions = []
+    totals: dict[str, dict[str, int]] = {}
+    customers = set()
+    for row in rows:
+        item = dict(row)
+        status = str(item["status"] or "pending")
+        currency = str(item["currency"] or "USD").upper()
+        totals.setdefault(currency, {key: 0 for key, _, _ in AFFILIATE_COMMISSION_STATUSES})
+        if status in totals[currency]:
+            totals[currency][status] += int(item["commission_amount"] or 0)
+        if item["customer_user_id"] is not None:
+            customers.add(item["customer_user_id"])
+        item["customer_label"] = affiliate_customer_label(affiliate_id, item["customer_user_id"])
+        item["date"] = str(item["created_at"] or "")[:10]
+        commissions.append(item)
+    return {
+        "commissions": commissions,
+        "totals": totals or {"USD": {key: 0 for key, _, _ in AFFILIATE_COMMISSION_STATUSES}},
+        "referred_customers": len(customers),
+        "paying_payments": sum(1 for item in commissions if item["status"] != "reversed"),
+    }
+
+
+def format_cents(amount: object, currency: str = "USD") -> str:
+    value = int(amount or 0) / 100
+    symbol = "$" if str(currency).upper() == "USD" else f"{str(currency).upper()} "
+    return f"{symbol}{value:,.2f}"
 
 
 def migrate_legacy_customer_billing(conn: DatabaseConnection, default_account_id: int) -> None:
@@ -14125,20 +14416,24 @@ def create_web_app() -> Flask:
     def affiliate_apply():
         name = (request.form.get("name") or "").strip()
         email = (request.form.get("email") or "").strip()
-        payout_method = (request.form.get("payout_method") or "").strip().lower()
-        payout_destination = (request.form.get("payout_destination") or "").strip()
-        if not name or not email or payout_method not in AFFILIATE_PAYOUT_METHODS[1:] or not payout_destination:
-            flash("Please complete your name, email, payout method, and payout details.")
+        if not name or not email:
+            flash("Please add your name and email.")
             return redirect(url_for("affiliate_page"))
         slug_base = re.sub(r"[^a-z0-9]+", "-", name.lower())[:40].strip("-") or "partner"
         slug = f"{slug_base}-{secrets.token_hex(3)}"
         try:
-            affiliate = create_affiliate_account(name, email, slug, "10", payout_method, payout_destination)
+            clean_email(email)
+            note = clean_form_text(request.form.get("note"), "note", max_length=500) or ""
+            affiliate = create_affiliate_account(name, email, slug, "10", status="pending")
+            with get_db_connection() as conn:
+                conn.execute("UPDATE affiliate_accounts SET application_note = ? WHERE id = ?", (note, affiliate["id"]))
+                conn.commit()
         except Exception as exc:
             flash(user_facing_error_message(exc))
             return redirect(url_for("affiliate_page"))
-        flash("Your referral link is ready. Bookmark this page: it holds your link and ready-to-post images.")
-        return redirect(url_for("affiliate_share_kit", slug=affiliate["slug"]))
+        record_audit_event("affiliate.applied", actor_type="system", target_type="affiliate_account", target_id=affiliate["id"])
+        flash("Thanks for applying. We review every application and will email your portal invite once you're approved.")
+        return redirect(url_for("affiliate_page"))
 
     def referral_share_items(slug: str) -> list[dict[str, object]]:
         """Approved images and wording, each wrapped in the partner's own tracked link."""
@@ -14167,6 +14462,213 @@ def create_web_app() -> Flask:
                 "email_url": "mailto:?" + urlencode({"subject": art["title"], "body": f"{post_text}\n\n{share_url}"}, quote_via=quote),
             })
         return items
+
+    # ---- Affiliate portal: its own sign-in, cookie and sessions ----------------------------
+    # The portal never reads or writes the customer/staff session for authentication, and the
+    # affiliate cookie is scoped to /affiliates, so it is never even sent to customer or admin pages.
+
+    def affiliate_serializer():
+        from itsdangerous import URLSafeTimedSerializer
+        return URLSafeTimedSerializer(get_app_secret(), salt="hew-affiliate-session-v1")
+
+    def current_affiliate_user() -> dict[str, object] | None:
+        if hasattr(g, "affiliate_user"):
+            return g.affiliate_user
+        g.affiliate_user = None
+        raw = request.cookies.get(AFFILIATE_SESSION_COOKIE)
+        if raw:
+            try:
+                claims = affiliate_serializer().loads(raw, max_age=AFFILIATE_SESSION_SECONDS)
+            except Exception:
+                claims = None
+            if isinstance(claims, dict):
+                with get_db_connection() as conn:
+                    row = conn.execute(
+                        """SELECT affiliate_users.id, affiliate_users.username, affiliate_users.auth_version,
+                                  affiliate_users.affiliate_id, affiliate_accounts.name, affiliate_accounts.email,
+                                  affiliate_accounts.slug, affiliate_accounts.commission_percent, affiliate_accounts.status
+                           FROM affiliate_users JOIN affiliate_accounts ON affiliate_accounts.id = affiliate_users.affiliate_id
+                           WHERE affiliate_users.id = ?""",
+                        (int(claims.get("uid") or 0),),
+                    ).fetchone()
+                if row is not None and int(row["auth_version"]) == int(claims.get("av") or 0) and row["status"] == "active":
+                    g.affiliate_user = dict(row)
+        return g.affiliate_user
+
+    def affiliate_session_response(response, affiliate_user: dict[str, object] | None):
+        if affiliate_user is None:
+            response.delete_cookie(AFFILIATE_SESSION_COOKIE, path="/affiliates")
+            return response
+        token = affiliate_serializer().dumps({"uid": int(affiliate_user["id"]), "av": int(affiliate_user["auth_version"])})
+        response.set_cookie(
+            AFFILIATE_SESSION_COOKIE, token, max_age=AFFILIATE_SESSION_SECONDS, path="/affiliates",
+            secure=bool(app.config.get("SESSION_COOKIE_SECURE")), httponly=True, samesite="Lax",
+        )
+        return response
+
+    def require_affiliate_user():
+        affiliate_user = current_affiliate_user()
+        if affiliate_user is None:
+            return redirect(url_for("affiliate_sign_in"))
+        return affiliate_user
+
+    def render_affiliate(template: str, **context):
+        response = make_response(render_template(template, affiliate_user=current_affiliate_user(), **context))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def send_affiliate_link_email(affiliate: dict[str, object], purpose: str) -> None:
+        if purpose == "invite":
+            raw = issue_affiliate_token(int(affiliate["id"]), "invite", timedelta(hours=AFFILIATE_INVITE_HOURS))
+            link = build_absolute_url(build_public_base_url(request.url_root), url_for("affiliate_setup", token=raw))
+            subject = "Your Home Energy Watch affiliate portal invite"
+            body = (
+                f"Hi {affiliate['name']},\n\nYou're approved as a Home Energy Watch affiliate. "
+                f"Choose your username and password here (the link works once, for {AFFILIATE_INVITE_HOURS} hours):\n\n{link}\n\n"
+                "Your portal has your referral link, ready-to-post images, and every commission you earn.\n"
+            )
+        else:
+            raw = issue_affiliate_token(int(affiliate["id"]), "reset", timedelta(minutes=AFFILIATE_RESET_MINUTES))
+            link = build_absolute_url(build_public_base_url(request.url_root), url_for("affiliate_reset", token=raw))
+            subject = "Reset your Home Energy Watch affiliate password"
+            body = (
+                f"Hi {affiliate['name']},\n\nUse this link to choose a new password for your affiliate portal. "
+                f"It works once, for {AFFILIATE_RESET_MINUTES} minutes:\n\n{link}\n\n"
+                "If you didn't ask for this, you can ignore this email.\n"
+            )
+        send_transactional_email(str(affiliate["email"]), subject, body)
+
+    @app.get("/affiliates/sign-in")
+    def affiliate_sign_in():
+        if current_affiliate_user() is not None:
+            return redirect(url_for("affiliate_dashboard_page"))
+        return render_affiliate("affiliate_sign_in.html", page_title="Affiliate sign-in")
+
+    @app.post("/affiliates/sign-in")
+    def affiliate_sign_in_submit():
+        affiliate_user = authenticate_affiliate(request.form.get("username"), request.form.get("password") or "")
+        if affiliate_user is None:
+            flash("That username and password didn't match. After 5 tries, sign-in pauses for 15 minutes.")
+            return redirect(url_for("affiliate_sign_in"))
+        record_audit_event("affiliate.signed_in", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                           target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
+        return affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
+
+    @app.post("/affiliates/sign-out")
+    def affiliate_sign_out():
+        return affiliate_session_response(redirect(url_for("affiliate_sign_in")), None)
+
+    @app.get("/affiliates/forgot")
+    def affiliate_forgot():
+        return render_affiliate("affiliate_forgot.html", page_title="Reset your affiliate password")
+
+    @app.post("/affiliates/forgot")
+    def affiliate_forgot_submit():
+        affiliate = find_affiliate_for_recovery(request.form.get("identifier"))
+        if affiliate is not None:
+            try:
+                send_affiliate_link_email(affiliate, "reset")
+            except Exception as exc:
+                log_handled_exception("affiliate.reset_email_failed", exc)
+        flash("If that matches an affiliate sign-in, we've emailed a reset link. It works for 60 minutes.")
+        return redirect(url_for("affiliate_sign_in"))
+
+    @app.route("/affiliates/setup/<token>", methods=["GET", "POST"])
+    def affiliate_setup(token: str):
+        invite = peek_affiliate_token(token, "invite")
+        if invite is None:
+            return render_affiliate("affiliate_link_expired.html", page_title="Invite expired"), 410
+        if request.method == "POST":
+            if (request.form.get("password") or "") != (request.form.get("confirm_password") or ""):
+                flash("The two passwords don't match.")
+                return redirect(url_for("affiliate_setup", token=token))
+            try:
+                affiliate_user = complete_affiliate_setup(token, request.form.get("username"), request.form.get("password") or "")
+            except ValueError as exc:
+                flash(str(exc))
+                return redirect(url_for("affiliate_setup", token=token))
+            record_audit_event("affiliate.portal_created", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                               target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
+            flash("Your affiliate sign-in is ready.")
+            return affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
+        return render_affiliate("affiliate_setup.html", invite=invite, page_title="Set up your affiliate sign-in", reset=False)
+
+    @app.route("/affiliates/reset/<token>", methods=["GET", "POST"])
+    def affiliate_reset(token: str):
+        reset = peek_affiliate_token(token, "reset")
+        if reset is None:
+            return render_affiliate("affiliate_link_expired.html", page_title="Link expired"), 410
+        if request.method == "POST":
+            if (request.form.get("password") or "") != (request.form.get("confirm_password") or ""):
+                flash("The two passwords don't match.")
+                return redirect(url_for("affiliate_reset", token=token))
+            try:
+                affiliate_user = reset_affiliate_password(token, request.form.get("password") or "")
+            except ValueError as exc:
+                flash(str(exc))
+                return redirect(url_for("affiliate_reset", token=token))
+            record_audit_event("affiliate.password_reset", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                               target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
+            flash("Your password is changed. Any other signed-in devices were signed out.")
+            return affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
+        return render_affiliate("affiliate_setup.html", invite=reset, page_title="Choose a new password", reset=True)
+
+    @app.get("/affiliates")
+    def affiliate_dashboard_page():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        return render_affiliate(
+            "affiliate_dashboard.html",
+            page_title="Your affiliate dashboard",
+            dashboard=affiliate_dashboard(int(affiliate_user["affiliate_id"])),
+            statuses=AFFILIATE_COMMISSION_STATUSES,
+            referral_url=build_absolute_url(build_public_base_url(request.url_root), f"/r/{affiliate_user['slug']}"),
+            format_cents=format_cents,
+        )
+
+    @app.get("/affiliates/share")
+    def affiliate_share_page():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        return render_affiliate(
+            "affiliate_share.html",
+            page_title="Share kit",
+            referral_url=build_absolute_url(build_public_base_url(request.url_root), f"/r/{affiliate_user['slug']}"),
+            share_items=referral_share_items(str(affiliate_user["slug"])),
+        )
+
+    @app.get("/affiliates/payouts")
+    def affiliate_payouts_page():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        dashboard = affiliate_dashboard(int(affiliate_user["affiliate_id"]))
+        return render_affiliate(
+            "affiliate_payouts.html", page_title="Payouts", dashboard=dashboard,
+            paid=[item for item in dashboard["commissions"] if item["status"] == "paid"], format_cents=format_cents,
+        )
+
+    @app.route("/affiliates/account", methods=["GET", "POST"])
+    def affiliate_account_page():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        if request.method == "POST":
+            if (request.form.get("new_password") or "") != (request.form.get("confirm_password") or ""):
+                flash("The two new passwords don't match.")
+                return redirect(url_for("affiliate_account_page"))
+            try:
+                updated = change_affiliate_password(int(affiliate_user["id"]), request.form.get("current_password") or "", request.form.get("new_password") or "")
+            except ValueError as exc:
+                flash(str(exc))
+                return redirect(url_for("affiliate_account_page"))
+            record_audit_event("affiliate.password_changed", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                               target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
+            flash("Password changed. Other signed-in devices were signed out.")
+            return affiliate_session_response(redirect(url_for("affiliate_account_page")), {**affiliate_user, "auth_version": updated["auth_version"]})
+        return render_affiliate("affiliate_account.html", page_title="Your affiliate account")
 
     @app.get("/affiliate/kit/<slug>")
     def affiliate_share_kit(slug: str):
@@ -16787,9 +17289,44 @@ def create_web_app() -> Flask:
         return render_template(
             "admin_partners.html",
             staff_user=staff_user,
-            affiliates=list_affiliate_accounts(),
-            page_title="Referral partners",
+            affiliates=list_affiliates_for_admin(),
+            page_title="Affiliates",
         )
+
+    @app.post("/admin/affiliates/<int:affiliate_id>/approve")
+    def admin_approve_affiliate(affiliate_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        try:
+            affiliate = approve_affiliate(affiliate_id, int(staff_user["id"]))
+            send_affiliate_link_email(affiliate, "invite")
+            record_audit_event("affiliate.approved", actor_type="staff", actor_id=int(staff_user["id"]),
+                               target_type="affiliate_account", target_id=affiliate_id)
+            flash(f"{affiliate['name']} is approved and their portal invite was emailed.")
+        except Exception as exc:
+            flash(user_facing_error_message(exc))
+        return redirect(url_for("admin_partners_page"))
+
+    @app.post("/admin/affiliates/<int:affiliate_id>/invite")
+    def admin_invite_affiliate(affiliate_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        affiliate = get_affiliate(affiliate_id)
+        if affiliate is None or affiliate["status"] != "active":
+            flash("Approve the affiliate before sending an invite.")
+            return redirect(url_for("admin_partners_page"))
+        with get_db_connection() as conn:
+            has_sign_in = conn.execute("SELECT 1 FROM affiliate_users WHERE affiliate_id = ?", (affiliate_id,)).fetchone()
+        try:
+            send_affiliate_link_email(affiliate, "reset" if has_sign_in else "invite")
+            record_audit_event("affiliate.invite_sent", actor_type="staff", actor_id=int(staff_user["id"]),
+                               target_type="affiliate_account", target_id=affiliate_id)
+            flash("Password reset link emailed." if has_sign_in else "Portal invite emailed.")
+        except Exception as exc:
+            flash(user_facing_error_message(exc))
+        return redirect(url_for("admin_partners_page"))
 
     @app.get("/admin/commission-preview")
     def admin_commission_preview_page():

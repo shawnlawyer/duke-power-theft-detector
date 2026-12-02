@@ -1617,3 +1617,34 @@ body.hew-app {
 .hew-referral-landing main { max-width: 520px; padding: 24px; text-align: center; }
 .hew-referral-landing img { width: 100%; height: auto; border-radius: 16px; }
 .hew-referral-landing h1 { font-size: 1.4rem; color: #0b3a35; }
+
+/* Affiliate portal */
+.hew-affiliate-tag { margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: var(--hew-mint-400, #3fd98a); color: var(--hew-forest-900); font-size: 0.7rem; font-weight: 700; vertical-align: middle; }
+.hew-affiliate-nav a.is-active { color: #fff; }
+.hew-affiliate-user { color: rgba(255, 255, 255, 0.75); font-size: 0.85rem; margin-right: 8px; align-self: center; }
+.hew-affiliate-main { padding: 36px 0 64px; background: var(--hew-surface-2); min-height: 70vh; }
+.hew-affiliate-main .hew-card { margin-bottom: 20px; }
+.hew-affiliate-auth { max-width: 460px; margin: 24px auto; }
+.hew-affiliate-auth h1, .hew-affiliate-head h1 { margin: 6px 0 8px; font-size: 1.8rem; }
+.hew-affiliate-auth-inline { max-width: 520px; }
+.hew-affiliate-head { margin-bottom: 20px; }
+.hew-affiliate-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
+.hew-affiliate-stats.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.hew-affiliate-stats .hew-card { margin-bottom: 0; }
+.hew-affiliate-stat { display: grid; gap: 4px; }
+.hew-affiliate-stat span { font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--hew-ink-3); }
+.hew-affiliate-stat strong { font-size: 1.6rem; color: var(--hew-forest-900); }
+.hew-affiliate-stat small { color: var(--hew-ink-3); line-height: 1.4; }
+.hew-affiliate-table table { width: 100%; border-collapse: collapse; }
+.hew-affiliate-table th, .hew-affiliate-table td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--hew-line); font-size: 0.92rem; }
+.hew-table-wrap { overflow-x: auto; }
+.hew-status { padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: var(--hew-surface-3); }
+.hew-status.is-approved { background: var(--hew-teal-100); color: var(--hew-forest-900); }
+.hew-status.is-paid { background: var(--hew-forest-900); color: #fff; }
+.hew-status.is-reversed { background: #fde8e8; color: #8a1c1c; }
+.hew-affiliate-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 0 0 12px; }
+.hew-affiliate-facts dt { font-size: 0.8rem; color: var(--hew-ink-3); }
+.hew-affiliate-facts dd { margin: 2px 0 0; font-weight: 600; }
+@media (max-width: 900px) { .hew-affiliate-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .hew-affiliate-stats, .hew-affiliate-stats.is-two, .hew-affiliate-facts { grid-template-columns: 1fr; } }
+.hew-affiliate-main h2 { font-size: 1.25rem; margin: 0 0 12px; }

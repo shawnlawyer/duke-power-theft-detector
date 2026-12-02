@@ -1,0 +1,14 @@
+{% extends "affiliate_base.html" %}
+{% block content %}
+  <section class="hew-affiliate-auth hew-card">
+    <span class="hew-eyebrow">Affiliate portal</span>
+    <h1>Reset your password</h1>
+    <p class="hew-muted">Enter your affiliate username or the email we have for you. If it matches, we'll email a reset link.</p>
+    <form class="hew-form" action="{{ url_for('affiliate_forgot_submit') }}" method="post">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label><span>Username or email</span><input name="identifier" required maxlength="254" autocomplete="username" autocapitalize="none"></label>
+      <button class="hew-btn hew-btn-primary" type="submit">Email me a reset link</button>
+    </form>
+    <p class="hew-muted"><a class="hew-link" href="{{ url_for('affiliate_sign_in') }}">Back to sign in</a></p>
+  </section>
+{% endblock %}

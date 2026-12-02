@@ -1,0 +1,16 @@
+{% extends "affiliate_base.html" %}
+{% from "_hew_ui.html" import icon %}
+{% block content %}
+  <div class="hew-affiliate-head">
+    <div>
+      <span class="hew-eyebrow">Share kit</span>
+      <h1>Post it anywhere. Your link is built in.</h1>
+      <p class="hew-muted">These images and words are approved for posting. Keep the "Referral link" note so readers know you may earn a commission.</p>
+    </div>
+  </div>
+  <section class="hew-card hew-kit-link">
+    <div><span class="hew-eyebrow">Your referral link</span><p><code data-copy-source="referral-link">{{ referral_url }}</code></p></div>
+    <button type="button" class="hew-btn hew-btn-primary" data-copy="referral-link">{{ icon("link") }} Copy link</button>
+  </section>
+  {% include "_share_kit_items.html" %}
+{% endblock %}
