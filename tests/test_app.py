@@ -2626,15 +2626,15 @@ def test_setup_sections_are_separate_menu_pages(tmp_path, monkeypatch):
     assert b"Utility" in review.data
     assert b"Inventory" in review.data
     assert b"History" in review.data
-    assert b"Staff" in review.data
-    assert b"Commission access" not in review.data
+    assert b"Team</span>" in review.data and b">Admin<" in review.data
+    assert b"Invite staff member" not in review.data
     assert b"People with account access" not in review.data
     assert b"Utility data connection" not in review.data
     assert b"House load list" not in review.data
     assert b"Files that work today" not in review.data
 
     pages = {
-        "/staff": b"Commission access",
+        "/admin/team": b"Invite staff member",
         "/account": b"Matched electric company",
         "/people": b"People with account access",
         "/utility": b"Keep the data source clear.",
@@ -5413,7 +5413,7 @@ def test_web_routes_render_and_analyze(tmp_path, monkeypatch):
     assert b"Commission access" not in home.data
     assert b"House load list" not in home.data
 
-    assert b"Commission access" in client.get("/staff").data
+    assert b"Invite staff member" in client.get("/staff", follow_redirects=True).data
     assert b"People with account access" in client.get("/people").data
     assert b"Keep the data source clear." in client.get("/utility").data
     assert b"Household load record" in client.get("/inventory").data

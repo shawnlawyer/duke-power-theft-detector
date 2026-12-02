@@ -113,5 +113,5 @@ def test_admin_cannot_invite_or_reinvite_owner(team):
         app.invite_staff_user("new@example.com", "New", "Owner", invited_by_id=admin_id)
     with pytest.raises(ValueError, match="Only the owner"):
         app.invite_staff_user("owner@example.com", "Owner", "Analyst", invited_by_id=admin_id)
-    page = client_for("admin@example.com").get("/staff").data
+    page = client_for("admin@example.com").get("/admin/team").data
     assert b'<option value="Owner"' not in page

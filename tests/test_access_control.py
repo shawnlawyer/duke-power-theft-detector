@@ -228,17 +228,20 @@ def test_commission_user_with_assigned_account_is_redirected_to_it(tmp_path, mon
     assert b"acct-nc-home" in response.data
 
 
-def test_commission_user_sees_only_themselves_in_the_staff_list(tmp_path, monkeypatch):
+def test_commission_user_cannot_open_the_admin_area(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
     client = app.web_app.test_client()
     commission_sign_in(client)
 
-    response = client.get("/staff")
-
-    assert response.status_code == 200
-    assert COMMISSION_EMAIL.encode() in response.data
-    assert b"commission@example.gov" not in response.data
+    for path in ("/staff", "/admin", "/admin/team", "/admin/partners", "/admin/commission-preview"):
+        response = client.get(path, follow_redirects=True)
+        assert response.status_code == 200, path
+        assert b"commission@example.gov" not in response.data, path
+        assert b"Invite staff member" not in response.data and b"Create referral partner" not in response.data, path
+    assert client.get("/admin/team").headers["Location"].endswith("/staff/security")
+    home = client.get("/").get_data(as_text=True)
+    assert ">Admin<" not in home and "/admin/team" not in home
 
 
 def test_commission_user_can_turn_on_their_own_mfa(tmp_path, monkeypatch):

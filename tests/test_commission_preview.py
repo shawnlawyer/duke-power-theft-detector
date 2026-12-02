@@ -17,7 +17,7 @@ def test_commissioner_can_preview_exactly_what_a_commission_sees(tmp_path, monke
     client = app.web_app.test_client()
     sign_in(client)
 
-    staff_page = client.get("/staff")
+    staff_page = client.get("/admin/commission-preview")
     assert b"See what a commission sees" in staff_page.data
 
     started = client.post("/staff/commission-preview", data={"commission_id": nc_commission_id()}, follow_redirects=False)
@@ -30,7 +30,7 @@ def test_commissioner_can_preview_exactly_what_a_commission_sees(tmp_path, monke
     assert b"acct-raleigh" in review.data
     assert b"acct-columbia" not in review.data
     assert b"Audit</span>" not in review.data
-    assert b"Staff</span>" not in review.data
+    assert b"Team</span>" not in review.data and b"/admin/" not in review.data
     assert b"Upload the export" not in review.data
 
     # Read-only and no Commissioner tools while previewing.

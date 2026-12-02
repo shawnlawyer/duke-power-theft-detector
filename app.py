@@ -16281,7 +16281,7 @@ def create_web_app() -> Flask:
         commission = get_commission_organization(commission_id)
         if commission is None:
             flash("Choose a commission to preview.")
-            return redirect(url_for("staff_page"))
+            return redirect(url_for("admin_commission_preview_page"))
         session[COMMISSION_PREVIEW_SESSION_KEY] = {
             "staff_user_id": int(staff_user["id"]),
             "commission_id": int(commission["id"]),
@@ -16749,19 +16749,54 @@ def create_web_app() -> Flask:
         flash("Note deleted.")
         return redirect_back_or_account(account_number)
 
-    @app.get("/staff")
-    def staff_page():
+    def require_admin_area():
+        """The Admin area is for the Owner and Admins only (never commission reviewers or previews)."""
         staff_user = require_staff_user()
         if not isinstance(staff_user, dict):
             return staff_user
+        if staff_user["role"] not in STAFF_ADMIN_ROLES:
+            return redirect(url_for("staff_security"))
+        return require_commissioner()
+
+    @app.get("/admin")
+    def admin_home():
+        return redirect(url_for("staff_page"))
+
+    @app.get("/staff")
+    def legacy_staff_page():
+        return redirect(url_for("staff_page"))
+
+    @app.get("/admin/team")
+    def staff_page():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
         return render_template(
-            "staff_page.html",
+            "admin_team.html",
             staff_user=staff_user,
             staff_team=visible_staff_team(staff_user),
-            affiliates=[] if is_commission_staff(staff_user) else list_affiliate_accounts(),
-            latest_invite_url=None if is_commission_staff(staff_user) else consume_latest_invite_url(),
-            page_title="Staff",
+            latest_invite_url=consume_latest_invite_url(),
+            page_title="Team",
         )
+
+    @app.get("/admin/partners")
+    def admin_partners_page():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_template(
+            "admin_partners.html",
+            staff_user=staff_user,
+            affiliates=list_affiliate_accounts(),
+            page_title="Referral partners",
+        )
+
+    @app.get("/admin/commission-preview")
+    def admin_commission_preview_page():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_template("admin_commission_preview.html", staff_user=staff_user, page_title="Commission preview")
 
     @app.post("/staff/affiliates")
     def create_affiliate():
@@ -16777,7 +16812,7 @@ def create_web_app() -> Flask:
             flash("Referral partner created.")
         except Exception as exc:
             flash(user_facing_error_message(exc))
-        return redirect(url_for("staff_page"))
+        return redirect(url_for("admin_partners_page"))
 
     @app.get("/audit")
     def audit_page():
