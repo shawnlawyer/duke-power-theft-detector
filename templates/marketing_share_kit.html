@@ -21,35 +21,7 @@
         <button type="button" class="hew-btn hew-btn-primary" data-copy="referral-link">{{ icon("link") }} Copy link</button>
       </div>
 
-      <div class="hew-kit-grid">
-        {% for item in share_items %}
-          <article class="hew-card hew-kit-item" id="art-{{ item.slug }}">
-            <img src="{{ item.preview_url }}" alt="{{ item.alt }}" width="{{ item.width }}" height="{{ item.height }}" loading="lazy" decoding="async">
-            <div class="hew-kit-body">
-              <h3>{{ item.title }}</h3>
-              <p class="hew-kit-post" data-copy-source="post-{{ item.slug }}">{{ item.post_text }}</p>
-              <div class="hew-kit-share" aria-label="Share {{ item.title }}">
-                <a class="hew-kit-btn" href="{{ item.facebook_url }}" target="_blank" rel="noopener noreferrer">Facebook</a>
-                <a class="hew-kit-btn" href="{{ item.x_url }}" target="_blank" rel="noopener noreferrer">X</a>
-                <a class="hew-kit-btn" href="{{ item.linkedin_url }}" target="_blank" rel="noopener noreferrer">LinkedIn</a>
-                <a class="hew-kit-btn" href="{{ item.pinterest_url }}" target="_blank" rel="noopener noreferrer">Pinterest</a>
-                <a class="hew-kit-btn" href="{{ item.email_url }}">Email</a>
-              </div>
-              <div class="hew-kit-tools">
-                <button type="button" class="hew-btn hew-btn-outline" data-copy="post-{{ item.slug }}">Copy post</button>
-                <button type="button" class="hew-btn hew-btn-outline" data-copy="html-{{ item.slug }}">Copy HTML</button>
-                <a class="hew-btn hew-btn-outline" href="{{ url_for('static', filename=item.image) }}" download>{{ icon("download") }} Image</a>
-              </div>
-              <details class="hew-kit-html">
-                <summary>HTML for a website or blog</summary>
-                <textarea readonly rows="4" data-copy-source="html-{{ item.slug }}" aria-label="HTML for {{ item.title }}">{{ item.embed_html }}</textarea>
-              </details>
-            </div>
-          </article>
-        {% endfor %}
-      </div>
-
-      <p class="hew-muted hew-kit-note">Instagram and TikTok don't accept links in posts: download the image, paste the copied post as the caption, and put your referral link in your profile.</p>
+      {% include "_share_kit_items.html" %}
     </div>
   </section>
 {% endblock %}

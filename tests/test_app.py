@@ -6061,8 +6061,11 @@ def test_referral_share_kit_wraps_approved_art_in_the_partners_link(tmp_path, mo
     marketing = app.web_app.test_client()
 
     applied = marketing.post("/affiliate/apply", base_url="https://app.homeenergywatch.com", data={
-        "name": "Sam Sharer", "email": "sam@example.com", "payout_method": "venmo", "payout_destination": "@sam"})
-    assert applied.status_code == 302 and "/affiliate/kit/sam-sharer-" in applied.headers["Location"]
+        "name": "Sam Sharer", "email": "sam@example.com", "note": "My blog"})
+    assert applied.status_code == 302 and applied.headers["Location"].endswith("/affiliate")
+    sam = next(item for item in app.list_affiliate_accounts() if item["email"] == "sam@example.com")
+    assert sam["status"] == "pending" and sam["application_note"] == "My blog"
+    assert app.get_affiliate_by_slug(sam["slug"]) is None  # no link or credit until approved
 
     kit = marketing.get("/affiliate/kit/pat-abc123", base_url="https://homeenergywatch.com")
     assert kit.status_code == 200

@@ -1,0 +1,17 @@
+{% extends "affiliate_base.html" %}
+{% block content %}
+  <section class="hew-affiliate-auth hew-card">
+    <span class="hew-eyebrow">Affiliate portal</span>
+    <h1>{{ "Choose a new password" if reset else "Set up your sign-in" }}</h1>
+    <p class="hew-muted">{% if reset %}For {{ invite.name }}. Choosing a new password signs out any other devices.{% else %}Welcome, {{ invite.name }}. Choose the username and password you'll use for your affiliate portal. Keep them separate from any customer account.{% endif %}</p>
+    <form class="hew-form" method="post">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      {% if not reset %}
+        <label><span>Username</span><input name="username" required minlength="3" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,39}" autocomplete="username" autocapitalize="none" spellcheck="false"><small>3 to 40 letters, numbers, dots, dashes or underscores.</small></label>
+      {% endif %}
+      <label><span>Password</span><input name="password" type="password" required minlength="10" maxlength="256" autocomplete="new-password"><small>At least 10 characters.</small></label>
+      <label><span>Password again</span><input name="confirm_password" type="password" required minlength="10" maxlength="256" autocomplete="new-password"></label>
+      <button class="hew-btn hew-btn-primary" type="submit">{{ "Save new password" if reset else "Create my sign-in" }}</button>
+    </form>
+  </section>
+{% endblock %}

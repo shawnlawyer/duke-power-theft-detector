@@ -1,0 +1,15 @@
+{% extends "affiliate_base.html" %}
+{% block content %}
+  <section class="hew-affiliate-auth hew-card">
+    <span class="hew-eyebrow">Affiliate portal</span>
+    <h1>Sign in</h1>
+    <p class="hew-muted">This sign-in is only for Home Energy Watch affiliates. It's separate from customer accounts.</p>
+    <form class="hew-form" action="{{ url_for('affiliate_sign_in_submit') }}" method="post">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label><span>Username</span><input name="username" required maxlength="40" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+      <label><span>Password</span><input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
+      <button class="hew-btn hew-btn-primary" type="submit">Sign in</button>
+    </form>
+    <p class="hew-muted"><a class="hew-link" href="{{ url_for('affiliate_forgot') }}">Forgot your password?</a> · Not an affiliate yet? <a class="hew-link" href="{{ url_for('affiliate_page') }}">Apply</a></p>
+  </section>
+{% endblock %}

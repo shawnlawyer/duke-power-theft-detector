@@ -1,0 +1,25 @@
+{% extends "affiliate_base.html" %}
+{% block content %}
+  <div class="hew-affiliate-head">
+    <div><span class="hew-eyebrow">Account</span><h1>Your affiliate account</h1></div>
+  </div>
+  <section class="hew-card">
+    <dl class="hew-affiliate-facts">
+      <div><dt>Name</dt><dd>{{ affiliate_user.name }}</dd></div>
+      <div><dt>Username</dt><dd>{{ affiliate_user.username }}</dd></div>
+      <div><dt>Email</dt><dd>{{ affiliate_user.email }}</dd></div>
+      <div><dt>Commission rate</dt><dd>{{ '%g' % affiliate_user.commission_percent|float }}% for recorded qualifying initial payments</dd></div>
+    </dl>
+    <p class="hew-muted">To change your name or email, contact {{ support_email }}.</p>
+  </section>
+  <section class="hew-card hew-affiliate-auth-inline">
+    <h2>Change password</h2>
+    <form class="hew-form" method="post">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label><span>Current password</span><input name="current_password" type="password" required maxlength="256" autocomplete="current-password"></label>
+      <label><span>New password</span><input name="new_password" type="password" required minlength="10" maxlength="256" autocomplete="new-password"></label>
+      <label><span>New password again</span><input name="confirm_password" type="password" required minlength="10" maxlength="256" autocomplete="new-password"></label>
+      <button class="hew-btn hew-btn-primary" type="submit">Change password</button>
+    </form>
+  </section>
+{% endblock %}

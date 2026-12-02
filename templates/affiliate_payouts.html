@@ -1,0 +1,24 @@
+{% extends "affiliate_base.html" %}
+{% block content %}
+  <div class="hew-affiliate-head">
+    <div>
+      <span class="hew-eyebrow">Payouts</span>
+      <h1>Getting paid</h1>
+      <p class="hew-muted">Bank payout setup is not available yet. Do not send bank details, Social Security numbers or tax documents through this portal.</p>
+    </div>
+  </div>
+  <section class="hew-card">
+    <h2>Payout setup</h2>
+    <p class="hew-muted">Your recorded commissions remain visible here while payout setup is being completed. Payout timing and setup instructions will be provided when available.</p>
+  </section>
+  <section class="hew-card hew-affiliate-table">
+    <h2>Paid commissions</h2>
+    {% if paid %}
+      <div class="hew-table-wrap"><table><thead><tr><th>Date earned</th><th>Customer</th><th>Amount</th></tr></thead><tbody>
+        {% for item in paid %}<tr><td>{{ item.date }}</td><td>{{ item.customer_label }}</td><td>{{ format_cents(item.commission_amount, item.currency) }}</td></tr>{% endfor %}
+      </tbody></table></div>
+    {% else %}
+      <p class="hew-muted">Nothing has been paid out yet.</p>
+    {% endif %}
+  </section>
+{% endblock %}
