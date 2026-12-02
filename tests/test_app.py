@@ -6155,3 +6155,17 @@ def test_sign_in_opens_the_account_with_data_and_then_the_last_one_chosen(tmp_pa
     # Nothing was deleted or merged.
     after = {number: (app.find_account(number) or {}).get("id") for number in before}
     assert after == before
+
+
+def test_hero_photo_has_small_modern_formats_and_static_images_cache(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    sizes = {name: (app.STATIC_DIR / "img" / name).stat().st_size for name in (
+        "hero-home.jpg", "hero-home.webp", "hero-home.avif", "hero-home-800.jpg", "hero-home-800.webp", "hero-home-800.avif")}
+    assert sizes["hero-home.jpg"] < 250_000 and sizes["hero-home.avif"] < 120_000 and sizes["hero-home-800.avif"] < 80_000
+    css = (app.STATIC_DIR / "hew-design.css").read_text()
+    assert 'image-set(url("img/hero-home.avif") type("image/avif")' in css and "@supports (background-image: image-set(" in css
+    client = app.web_app.test_client()
+    image = client.get("/static/img/hero-home.avif")
+    assert image.status_code == 200 and image.headers["Cache-Control"] == "public, max-age=604800"
+    assert "max-age=604800" not in (client.get("/static/hew-design.css").headers.get("Cache-Control") or "")
