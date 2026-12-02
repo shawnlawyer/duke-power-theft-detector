@@ -60,19 +60,19 @@
                 {{ nav_link('people_page', 'users', 'People', 'Access') }}
                 {{ nav_link('utility_page', 'plug', 'Utility', 'Connection') }}
                 {{ nav_link('inventory_page', 'fan', 'Inventory', 'Loads') }}
-                <p class="app-nav-group">Team</p>
-                {{ nav_link('staff_page', 'users', 'Staff', 'Team', account=false) }}
                 {% if staff_user.role in staff_admin_roles %}
+                  <p class="app-nav-group">Admin</p>
+                  {{ nav_link('staff_page', 'users', 'Team', 'Staff access', account=false) }}
+                  {{ nav_link('admin_partners_page', 'link', 'Partners', 'Referrals', account=false) }}
+                  {{ nav_link('admin_commission_preview_page', 'eye', 'Commission view', 'Preview', account=false) }}
                   <a class="{% if (request.endpoint or '').startswith('utility_onboarding_') %}active{% endif %}" href="{{ url_for('utility_onboarding_list') }}">{{ icon("grid") }}<span>Utilities</span><small>Onboarding</small></a>
+                  {{ nav_link('coned_security_checklist', 'shield', 'Con Edison', 'Security evidence', account=false) }}
+                  {{ nav_link('data_requests_page', 'document', 'Data requests', 'Records', ['review_data_request', 'execute_data_request', 'place_legal_hold', 'release_legal_hold'], account=false) }}
+                  {{ nav_link('audit_page', 'clock', 'Audit', 'History', account=false) }}
                 {% endif %}
-              {% else %}
-                <p class="app-nav-group">Team</p>
               {% endif %}
-              {{ nav_link('staff_security', 'shield', 'Security', 'Access', account=false) }}
-              {% if staff_user.role in staff_admin_roles and not commission_read_only|default(false) %}
-                {{ nav_link('data_requests_page', 'document', 'Data requests', 'Records', ['review_data_request', 'execute_data_request', 'place_legal_hold', 'release_legal_hold'], account=false) }}
-                {{ nav_link('audit_page', 'clock', 'Audit', 'History', account=false) }}
-              {% endif %}
+              <p class="app-nav-group">You</p>
+              {{ nav_link('staff_security', 'shield', 'Security', 'Sign-in', account=false) }}
             {% else %}
               <p class="app-nav-group">Usage</p>
               {{ nav_link('customer_dashboard', 'bars', 'Overview', 'Summary') }}
