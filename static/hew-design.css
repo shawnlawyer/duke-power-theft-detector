@@ -457,7 +457,21 @@ body.hew {
   height: 100%;
   pointer-events: none;
 }
+/* AVIF (~80 KB) or WebP where supported, a recompressed JPEG otherwise; smaller files on phones. */
 .hew-hero.has-photo { --hew-hero-image: url("img/hero-home.jpg"); }
+@media (max-width: 800px) {
+  .hew-hero.has-photo { --hew-hero-image: url("img/hero-home-800.jpg"); }
+}
+@supports (background-image: image-set(url("img/hero-home.avif") type("image/avif"))) {
+  .hew-hero.has-photo {
+    --hew-hero-image: image-set(url("img/hero-home.avif") type("image/avif"), url("img/hero-home.webp") type("image/webp"), url("img/hero-home.jpg") type("image/jpeg"));
+  }
+  @media (max-width: 800px) {
+    .hew-hero.has-photo {
+      --hew-hero-image: image-set(url("img/hero-home-800.avif") type("image/avif"), url("img/hero-home-800.webp") type("image/webp"), url("img/hero-home-800.jpg") type("image/jpeg"));
+    }
+  }
+}
 .hew-hero.has-photo .hew-hero-scene { display: none; }
 .hew-hero-inner {
   position: relative;

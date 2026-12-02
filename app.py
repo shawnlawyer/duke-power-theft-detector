@@ -547,6 +547,7 @@ COMMISSION_REGISTRY_SEED = (
     },
 )
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_LONG_CACHE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".svg", ".ico", ".woff2")
 DEFAULT_SHARE_IMAGE = (
     "social/home-energy-watch-share.jpg",
     1200,
@@ -14287,6 +14288,9 @@ def create_web_app() -> Flask:
         )
         if session.get("staff_user_id") or session.get("customer_user_id"):
             response.headers["Cache-Control"] = "no-store, private"
+        elif request.endpoint == "static" and response.status_code in (200, 304) and request.path.lower().endswith(STATIC_LONG_CACHE_SUFFIXES):
+            # Images and fonts change rarely; let browsers keep them for a week instead of re-checking each visit.
+            response.headers["Cache-Control"] = "public, max-age=604800"
         if is_production_environment():
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if request.endpoint != "static":
