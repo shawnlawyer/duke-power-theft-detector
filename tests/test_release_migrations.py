@@ -37,9 +37,10 @@ def test_authenticated_owner_can_add_account_but_cannot_use_another_identity(tmp
     customer_sign_in(client)
     assert client.post("/signup", data=signup_form()).status_code == 302
     assert app.find_account("second-account") is not None
-    response = client.post("/signup", data=signup_form("other@example.com", "third-account"))
-    assert b"Sign in with your email link" in response.data
-    assert app.find_account("third-account") is None
+    # A signed-in owner can only add accounts to their own login: a different email is ignored.
+    assert client.post("/signup", data=signup_form("other@example.com", "third-account")).status_code == 302
+    assert app.get_customer_account_access("owner@example.com", "third-account") is not None
+    assert app.get_customer_account_access("other@example.com", "third-account") is None
 
 
 def test_passwordless_inserts_work_with_legacy_not_null_column(tmp_path, monkeypatch):

@@ -7,33 +7,33 @@
       <div class="hew-detail-copy">
         <span class="hew-eyebrow">For professionals</span>
         <h1>Energy intelligence for every account you manage.</h1>
-        <p class="hew-lead">Bring customer properties, interval readings, findings and evidence records into one coordinated review workspace.</p>
+        <p class="hew-lead">Your clients share their Home Energy Watch account with you. Every account shared with you opens under one sign-in, with the same readings, notes and reports they see.</p>
         <ul class="hew-checklist">
-          <li>Multi-account oversight</li>
-          <li>Case review workspace</li>
-          <li>Evidence and report exports</li>
-          <li>Shared access for your team</li>
+          <li>Every shared account under one sign-in</li>
+          <li>Dated notes and flagged days on each account</li>
+          <li>Report and archive downloads</li>
+          <li>Viewer or Manager access, set by the account owner</li>
         </ul>
         <div class="hew-hero-actions">
-          <a class="hew-btn hew-btn-primary" href="{{ start_home_url }}">Explore Professional Tools</a>
+          <a class="hew-btn hew-btn-primary" href="#how-sharing-works">See How Sharing Works</a>
           <a class="hew-btn hew-btn-outline" href="{{ contact_url }}">Talk to Us</a>
         </div>
       </div>
       {% if professional_photo_available %}
         <div class="hew-photo has-photo" role="img" aria-label="An energy reviewer at work"></div>
       {% else %}
-        <div class="hew-dash" aria-label="Sample review workspace">
+        <div class="hew-dash" aria-label="Sample view of shared accounts">
           <div class="hew-dash-main">
-            <div class="hew-dash-top"><h3>Review workspace</h3><span class="hew-sample-tag">Sample data</span></div>
+            <div class="hew-dash-top"><h3>Shared accounts</h3><span class="hew-sample-tag">Sample data</span></div>
             <div class="hew-dash-tiles hew-tiles-2">
               <div class="hew-card">{{ icon("houses") }}<div class="hew-stat"><strong>8</strong><span>Accounts</span></div></div>
-              <div class="hew-card">{{ icon("search") }}<div class="hew-stat"><strong>3</strong><span>Open reviews</span></div></div>
+              <div class="hew-card">{{ icon("search") }}<div class="hew-stat"><strong>3</strong><span>Flagged nights</span></div></div>
             </div>
             <div class="hew-card">
               <h4>Overnight baseline by account</h4>
               {{ bar_chart([34, 41, 38, 82, 36, 44, 39, 47], flagged=(3,), width=420, height=120, label="Sample overnight baseline for eight accounts, one elevated") }}
             </div>
-            <span class="hew-chip">Account reviews · Evidence files · Team access</span>
+            <span class="hew-chip">Shared accounts · Notes · Downloads</span>
           </div>
         </div>
       {% endif %}
@@ -43,22 +43,53 @@
   <section class="hew-section hew-section-alt">
     <div class="hew-wrap">
       <div class="hew-section-head">
-        <h2>Built for the way review work happens.</h2>
-        <p class="hew-lead">Energy advisers, property managers and consumer advocates use Home Energy Watch to keep each account's record organized and ready to share.</p>
+        <h2>What you can do with a shared account.</h2>
+        <p class="hew-lead">Energy advisers, property managers and consumer advocates use the same app homeowners use. Nothing extra to install, and no separate professional plan.</p>
       </div>
       <div class="hew-feature-grid">
-        <article class="hew-card hew-feature"><span class="hew-icon-tile is-blue">{{ icon("houses") }}</span><h3>Multi-account oversight</h3><p>Every electric account in one workspace, each with its own history.</p></article>
-        <article class="hew-card hew-feature"><span class="hew-icon-tile">{{ icon("search") }}</span><h3>Case reviews</h3><p>Notes, flagged nights and comparisons kept together on each account.</p></article>
-        <article class="hew-card hew-feature"><span class="hew-icon-tile is-mint">{{ icon("download") }}</span><h3>Evidence exports</h3><p>Reports and a complete archive of every file and analysis on record.</p></article>
-        <article class="hew-card hew-feature"><span class="hew-icon-tile is-amber">{{ icon("users") }}</span><h3>Team access</h3><p>Viewer and manager access, with a full activity history of every change.</p></article>
+        <article class="hew-card hew-feature"><span class="hew-icon-tile is-blue">{{ icon("houses") }}</span><h3>One sign-in, many accounts</h3><p>Each account shared with you shows up in your account list. Switch between them without signing out.</p></article>
+        <article class="hew-card hew-feature"><span class="hew-icon-tile">{{ icon("search") }}</span><h3>Notes and comparisons</h3><p>Alerts, the daily report, period comparisons and dated notes, kept on each account.</p></article>
+        <article class="hew-card hew-feature"><span class="hew-icon-tile is-mint">{{ icon("download") }}</span><h3>Downloads</h3><p>Reports and a complete archive of every file and analysis on the account.</p></article>
+        <article class="hew-card hew-feature"><span class="hew-icon-tile is-amber">{{ icon("users") }}</span><h3>Access the owner controls</h3><p>Viewers can review. Managers can also upload, edit and add other people. Every access change is logged.</p></article>
       </div>
     </div>
   </section>
 
+
+  <section class="hew-section" id="how-sharing-works">
+    <div class="hew-wrap">
+      <div class="hew-section-head">
+        <h2>How sharing works.</h2>
+      </div>
+      <div class="hew-steps">
+        <article class="hew-card hew-step">
+          <div class="hew-step-art">{{ icon("settings") }}</div>
+          <div class="hew-step-body">
+            <h3><span class="hew-step-num">1</span>Your client opens Administration</h3>
+            <p>In their Home Energy Watch account, under Setup, they choose Administration.</p>
+          </div>
+        </article>
+        <article class="hew-card hew-step">
+          <div class="hew-step-art">{{ icon("users") }}</div>
+          <div class="hew-step-body">
+            <h3><span class="hew-step-num">2</span>They add your email</h3>
+            <p>They enter your name and email and pick Viewer or Manager. We email you to let you know.</p>
+          </div>
+        </article>
+        <article class="hew-card hew-step">
+          <div class="hew-step-art">{{ icon("houses") }}</div>
+          <div class="hew-step-body">
+            <h3><span class="hew-step-num">3</span>You sign in with that email</h3>
+            <p>No account of your own is needed. Sign in with that address and every account shared with you is there.</p>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
   <section class="hew-cta">
     <div class="hew-wrap hew-cta-inner">
-      <div><h2>Bring your accounts into one workspace.</h2><p>Each electric account is $9.99 a month or $99.99 a year.</p></div>
-      <a class="hew-btn hew-btn-primary" href="{{ pricing_url }}">See Plans</a>
+      <div><h2>Working with many households?</h2><p>The account owner pays for each account ($9.99 a month or $99.99 a year). Talk to us about setting up several at once.</p></div>
+      <a class="hew-btn hew-btn-primary" href="{{ contact_url }}">Talk to Us</a>
     </div>
   </section>
 {% endblock %}

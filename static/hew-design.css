@@ -1661,3 +1661,8 @@ body.hew-app {
   text-overflow: ellipsis;
 }
 :is(.hew, .hew-app, .hew-auth, body) select:not([multiple]):not([size]):disabled { opacity: 0.6; }
+
+/* ZIP lookup: companies to choose from when service areas overlap. */
+.utility-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.utility-choice { font: inherit; font-size: 0.875rem; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--hew-line-strong); background: var(--hew-surface); color: inherit; cursor: pointer; }
+.utility-choice:hover, .utility-choice:focus-visible { border-color: var(--hew-teal-500); }

@@ -92,6 +92,7 @@
               <p class="app-nav-group">Account</p>
               {{ nav_link('customer_data_requests_page', 'download', 'My data', 'Exports', ['request_account_deletion', 'cancel_account_deletion'], account=false) }}
               {{ nav_link('customer_billing_page', 'layers', 'Billing', 'Plan') }}
+              {{ nav_link('customer_add_account', 'plus', 'Add account', 'Another meter', account=false) }}
             {% endif %}
           </nav>
 
@@ -129,7 +130,7 @@
                   <label for="active-account">Account</label>
                   <select id="active-account" name="account_number">
                     {% for available_account in accounts %}
-                      <option value="{{ available_account.account_number }}" {% if available_account.account_number == nav_account %}selected{% endif %}>{{ available_account.account_number }}</option>
+                      <option value="{{ available_account.account_number }}" {% if available_account.account_number == nav_account %}selected{% endif %}>{% if available_account.display_name and available_account.display_name != available_account.account_number %}{{ available_account.display_name }} · {% endif %}{{ available_account.account_number }}</option>
                     {% endfor %}
                   </select>
                   <button type="submit" class="button-secondary button-small">Open</button>

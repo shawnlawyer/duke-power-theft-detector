@@ -11,11 +11,55 @@
 
       let timer = null;
       let activeRequest = null;
+      const companySelect = form.querySelector('select[name="energy_company"]');
+
+      function chooseCompany(name) {
+        if (!companySelect) {
+          return;
+        }
+        let option = Array.from(companySelect.options).find((item) => item.value.toLowerCase() === name.toLowerCase());
+        if (!option) {
+          option = new Option(name, name);
+          companySelect.add(option, 1);
+        }
+        companySelect.value = option.value;
+        matchOutput.textContent = `${name} (chosen)`;
+      }
+
+      function showUtilityMatch(result) {
+        const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+        const others = candidates.filter((name) => name !== result.energy_company);
+        matchOutput.textContent = "";
+        const lead = document.createElement("span");
+        if (result.energy_company && !others.length) {
+          lead.textContent = result.energy_company;
+        } else if (result.energy_company) {
+          lead.textContent = `Most likely ${result.energy_company}. Other companies also serve parts of this area:`;
+        } else {
+          lead.textContent = "Several electric companies serve this area. Which one bills you?";
+        }
+        matchOutput.append(lead);
+        const choices = result.energy_company ? others : candidates;
+        if (!choices.length || !companySelect) {
+          return;
+        }
+        const list = document.createElement("span");
+        list.className = "utility-choices";
+        choices.forEach((name) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "utility-choice";
+          button.textContent = name;
+          button.addEventListener("click", () => chooseCompany(name));
+          list.append(button);
+        });
+        matchOutput.append(list);
+      }
 
       async function findUtility() {
         const zipCode = zipInput.value.trim();
         if (!/^\d{5}(?:-\d{4})?$/.test(zipCode)) {
-          matchOutput.textContent = "Enter the service ZIP code and address.";
+          matchOutput.textContent = "Enter a 5-digit ZIP code.";
           return;
         }
 
@@ -40,7 +84,7 @@
           if (!response.ok) {
             throw new Error(result.error || "We could not identify the electric company.");
           }
-          matchOutput.textContent = result.energy_company || "We could not identify the electric company.";
+          showUtilityMatch(result);
         } catch (error) {
           if (error.name === "AbortError") {
             return;
@@ -61,6 +105,26 @@
       if (/^\d{5}(?:-\d{4})?$/.test(zipInput.value.trim())) {
         scheduleLookup();
       }
+    });
+  }
+
+  function setupAccountSwitchers() {
+    document.querySelectorAll(".account-switcher").forEach((form) => {
+      const select = form.querySelector("select");
+      const button = form.querySelector('button[type="submit"]');
+      if (!select) {
+        return;
+      }
+      if (button) {
+        button.hidden = true;
+      }
+      select.addEventListener("change", () => {
+        if (typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        } else {
+          form.submit();
+        }
+      });
     });
   }
 
@@ -451,6 +515,7 @@
 
   setupUtilityLookups();
   setupNativeFormValidation();
+  setupAccountSwitchers();
   setupPasswordToggles();
   setupLoadAutocomplete();
   setupPasskeys();
