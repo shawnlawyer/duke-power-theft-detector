@@ -368,6 +368,13 @@ ENERGY_COMPANY_GROUPS = (
     },
 )
 ARCGIS_GEOCODER_URL = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates"
+# Nationwide retail service territories (EIA/HIFLD data, hosted by Pacific Northwest National Laboratory).
+US_ELECTRIC_SERVICE_LAYER = {
+    "url": "https://eedgis.pnnl.gov/arcgis/rest/services/Hosted/Electric_Service_Territories/FeatureServer/0/query",
+    "owner_field": "name",
+    "utility_id_field": "id",
+    "holding_company_field": "holding_co",
+}
 NC_ELECTRIC_SERVICE_LAYERS = (
     {
         "url": "https://services1.arcgis.com/5xTVQvyyE1FPIlHH/arcgis/rest/services/Electric_Utilities/FeatureServer/0/query",
@@ -5177,6 +5184,23 @@ def send_first_sign_in_email(email: str, kind: str, base_url: str) -> None:
     )
 
 
+def send_account_access_email(access: dict[str, object], *, added_by: str, account_number: str, base_url: str) -> None:
+    """Tell someone they can now open a shared account, so advisers know where to look."""
+    login_url = build_absolute_url(base_url, "/login")
+    level = str(access.get("access_level") or "Viewer")
+    send_transactional_email(
+        str(access["email"]),
+        "You have access to a Home Energy Watch account",
+        (
+            "Hello,\n\n"
+            f"{added_by} gave you {level} access to electric account {account_number} on Home Energy Watch.\n\n"
+            f"Sign in with this email address at {login_url}. "
+            "Every account shared with you appears under the same sign-in, and you can switch between them from the account list.\n\n"
+            "If you were not expecting this, you can ignore this message.\n"
+        ),
+    )
+
+
 def send_customer_login_link_email(customer_user: dict[str, object], base_url: str) -> None:
     token = create_customer_auth_token(
         int(customer_user["id"]),
@@ -7523,7 +7547,11 @@ def choose_customer_account_number(email: str, requested_account_number: str | N
         normalized = normalize_account_number(requested_account_number)
         remember_customer_account(email, normalized)
         return normalized
-    return remembered_customer_account_number(email) or best_customer_account_number(email)
+    remembered = remembered_customer_account_number(email)
+    if remembered and remembered != DEFAULT_ACCOUNT_NUMBER:
+        return remembered
+    # Never reopen the empty placeholder when an account with readings is available.
+    return best_customer_account_number(email) or remembered
 
 
 def load_account(account_number: str | None = None) -> dict[str, object]:
@@ -10479,9 +10507,10 @@ def fetch_json(url: str) -> dict[str, object]:
 
 
 def geocode_electric_service_location(zip_code: str, address: str | None = None) -> dict[str, object] | None:
+    """Find the service location anywhere in the United States."""
     normalized_zip = clean_zip_code(zip_code, required=True)
     address_text = clean_optional_text(address)
-    search_text = ", ".join(part for part in (address_text, normalized_zip, "North Carolina", "USA") if part)
+    search_text = ", ".join(part for part in (address_text, normalized_zip, "USA") if part)
     params = urlencode(
         {
             "SingleLine": search_text,
@@ -10496,9 +10525,10 @@ def geocode_electric_service_location(zip_code: str, address: str | None = None)
         if float(candidate.get("score") or 0) < 80:
             continue
         attributes = candidate.get("attributes") or {}
-        region = str(attributes.get("Region") or "").strip().lower()
+        region = str(attributes.get("Region") or "").strip()
         match_address = str(candidate.get("address") or attributes.get("Match_addr") or "")
-        if region not in {"nc", "north carolina"} and "north carolina" not in match_address.lower():
+        country = str(attributes.get("Country") or "USA").strip().upper()
+        if country not in {"USA", "US"}:
             continue
         postal = str(attributes.get("Postal") or "").strip()
         if postal and not postal.startswith(normalized_zip):
@@ -10510,7 +10540,91 @@ def geocode_electric_service_location(zip_code: str, address: str | None = None)
             "longitude": float(location["x"]),
             "latitude": float(location["y"]),
             "match_address": match_address,
+            "in_north_carolina": region.lower() in {"nc", "north carolina"} or "north carolina" in match_address.lower(),
         }
+    return None
+
+
+# Legal names in the national territory map -> the names customers pick from our list.
+NATIONAL_ENERGY_COMPANY_PATTERNS = (
+    ("COMMONWEALTH EDISON", "ComEd"),
+    ("CONSOLIDATED EDISON", "Con Edison"),
+    ("PUBLIC SERVICE CO OF COLORADO", "Xcel Energy"),
+    ("NORTHERN STATES POWER", "Xcel Energy"),
+    ("SOUTHWESTERN PUBLIC SERVICE", "Xcel Energy"),
+    ("PACIFIC GAS & ELECTRIC", "Pacific Gas & Electric"),
+    ("SOUTHERN CALIFORNIA EDISON", "Southern California Edison"),
+    ("SAN DIEGO GAS & ELECTRIC", "San Diego Gas & Electric"),
+    ("PECO ENERGY", "PECO"),
+    ("POTOMAC ELECTRIC POWER", "Pepco"),
+    ("DELMARVA POWER", "Delmarva Power"),
+    ("ATLANTIC CITY ELECTRIC", "Atlantic City Electric"),
+    ("NEW YORK STATE ELEC", "NYSEG"),
+    ("ROCHESTER GAS & ELEC", "RG&E"),
+    ("CENTRAL HUDSON", "Central Hudson"),
+    ("CENTRAL MAINE POWER", "Central Maine Power"),
+    ("HAWAIIAN ELECTRIC", "Hawaiian Electric"),
+    ("KENTUCKY UTILITIES", "Kentucky Utilities"),
+    ("LOUISVILLE GAS & ELECTRIC", "Louisville Gas & Electric"),
+    ("ORANGE & ROCKLAND", "Orange & Rockland"),
+    ("LONG ISLAND POWER", "PSEG Long Island"),
+    ("SOUTHWESTERN ELECTRIC POWER", "SWEPCO"),
+    ("UNITED ILLUMINATING", "United Illuminating"),
+    ("NIAGARA MOHAWK", "National Grid"),
+    ("MASSACHUSETTS ELECTRIC", "National Grid"),
+    ("DUKE ENERGY", "Duke Energy"),
+)
+NATIONAL_HOLDING_COMPANY_BRANDS = {"XCEL ENERGY": "Xcel Energy", "XCEL ENERGY INC": "Xcel Energy"}
+# Wholesale-only or federal entities overlap service maps but do not bill homes.
+NATIONAL_TERRITORY_SKIP_TYPES = {"FEDERAL"}
+
+
+def tidy_utility_name(raw_name: str) -> str:
+    cleaned = re.sub(r"\s+-\s+\([A-Z]{2}\)$", "", (raw_name or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned.isupper():
+        return cleaned
+    words = []
+    for word in cleaned.title().split(" "):
+        upper = word.upper()
+        if upper in {"OF", "AND", "THE"} and words:
+            words.append(word.lower())
+        elif upper in {"EMC", "LLC", "REA", "PUD", "TVA", "II"} or re.fullmatch(r"[A-Z]&[A-Z]", upper):
+            words.append(upper)
+        else:
+            words.append(word)
+    return " ".join(words)
+
+
+def national_energy_company_name(attributes: dict[str, object], layer: dict[str, object]) -> tuple[str, bool]:
+    """The name customers know, and whether it is one of the companies on our list."""
+    utility_id = attributes.get(layer["utility_id_field"])
+    raw_name = str(attributes.get(layer["owner_field"]) or "").strip()
+    listed = {company.lower(): company for company in list_energy_companies()}
+    canonical = canonical_energy_company_name(raw_name, utility_id)
+    if canonical.lower() in listed:
+        return listed[canonical.lower()], True
+    upper_name = re.sub(r"\s+AND\s+", " & ", raw_name.upper())
+    for pattern, brand in NATIONAL_ENERGY_COMPANY_PATTERNS:
+        if pattern in upper_name and brand.lower() in listed:
+            return listed[brand.lower()], True
+    holding = str(attributes.get(layer["holding_company_field"]) or "").strip().upper()
+    brand = NATIONAL_HOLDING_COMPANY_BRANDS.get(holding)
+    if brand and brand.lower() in listed:
+        return listed[brand.lower()], True
+    return tidy_utility_name(raw_name), False
+
+
+def pick_national_energy_company(candidates: list[dict[str, object]]) -> dict[str, object] | None:
+    """Service maps overlap by county, so pick the one company most homes there use, if there is one."""
+    if len(candidates) == 1:
+        return candidates[0]
+    listed = {str(c["energy_company"]).lower() for c in candidates if c["listed"]}
+    if len(listed) == 1:
+        return next(c for c in candidates if c["listed"])
+    investor_owned = [c for c in candidates if c["type"] == "INVESTOR OWNED"]
+    if len(investor_owned) == 1:
+        return investor_owned[0]
     return None
 
 
@@ -10518,7 +10632,10 @@ def lookup_energy_company_by_zip(zip_code: str, address: str | None = None) -> d
     normalized_zip = clean_zip_code(zip_code, required=True)
     location = geocode_electric_service_location(normalized_zip, address)
     if location is None:
-        raise ValueError("We could not locate that North Carolina service address. Check the address and ZIP code.")
+        raise ValueError("We could not find that ZIP code. Check it, or choose your electric company from the list.")
+
+    if not location.get("in_north_carolina"):
+        return lookup_energy_company_nationally(normalized_zip, address, location)
 
     matches: dict[tuple[str, str], dict[str, object]] = {}
     for layer in NC_ELECTRIC_SERVICE_LAYERS:
@@ -10555,11 +10672,11 @@ def lookup_energy_company_by_zip(zip_code: str, address: str | None = None) -> d
             }
 
     if not matches:
-        raise ValueError("We could not identify the electric company for that service address.")
+        raise ValueError("We couldn't match an electric company to that address. Choose yours from the list.")
     if len(matches) > 1:
         if not clean_optional_text(address):
-            raise ValueError("That ZIP code crosses electric service areas. Add the street address so we can identify the right company.")
-        raise ValueError("That address is near an electric service boundary. Check the service address and ZIP code.")
+            raise ValueError("More than one electric company serves that ZIP code. Add the street address, or choose your company from the list.")
+        raise ValueError("That address is near the edge of two service areas. Choose your electric company from the list.")
 
     result = next(iter(matches.values()))
     return {
@@ -10567,7 +10684,70 @@ def lookup_energy_company_by_zip(zip_code: str, address: str | None = None) -> d
         "zip_code": normalized_zip,
         "match_address": location["match_address"],
         "match_basis": "service address" if clean_optional_text(address) else "ZIP code",
+        "candidates": [str(result["energy_company"])],
     }
+
+
+def normalize_eia_utility_id(utility_id: object) -> str:
+    if utility_id is None:
+        return ""
+    try:
+        return str(int(float(str(utility_id))))
+    except (TypeError, ValueError):
+        return str(utility_id).strip()
+
+
+def lookup_energy_company_nationally(normalized_zip: str, address: str | None, location: dict[str, object]) -> dict[str, object]:
+    layer = US_ELECTRIC_SERVICE_LAYER
+    params = urlencode(
+        {
+            "geometry": f"{location['longitude']},{location['latitude']}",
+            "geometryType": "esriGeometryPoint",
+            "inSR": 4326,
+            "spatialRel": "esriSpatialRelIntersects",
+            "outFields": "name,id,holding_co,type,state",
+            "returnGeometry": "false",
+            "f": "json",
+        }
+    )
+    payload = fetch_json(f"{layer['url']}?{params}")
+    if payload.get("error"):
+        raise ValueError("The electric company lookup is unavailable right now. Please try again.")
+    candidates: dict[str, dict[str, object]] = {}
+    for feature in payload.get("features") or []:
+        attributes = feature.get("attributes") or {}
+        if not str(attributes.get(layer["owner_field"]) or "").strip():
+            continue
+        company_type = str(attributes.get("type") or "").strip().upper()
+        if company_type in NATIONAL_TERRITORY_SKIP_TYPES:
+            continue
+        company_name, listed = national_energy_company_name(attributes, layer)
+        candidates.setdefault(company_name.lower(), {
+            "energy_company": company_name,
+            "eia_utility_id": normalize_eia_utility_id(attributes.get(layer["utility_id_field"])),
+            "listed": listed,
+            "type": company_type,
+        })
+    if not candidates:
+        raise ValueError("We couldn't match an electric company to that ZIP code. Choose yours from the list.")
+    ordered = sorted(candidates.values(), key=lambda c: (not c["listed"], c["type"] != "INVESTOR OWNED", str(c["energy_company"]).lower()))
+    picked = pick_national_energy_company(ordered)
+    return {
+        "energy_company": str(picked["energy_company"]) if picked else "",
+        "eia_utility_id": str(picked["eia_utility_id"]) if picked else "",
+        "zip_code": normalized_zip,
+        "match_address": location["match_address"],
+        "match_basis": "service address" if clean_optional_text(address) else "ZIP code",
+        "candidates": [str(c["energy_company"]) for c in ordered][:12],
+    }
+
+
+def energy_company_from_lookup(match: dict[str, object]) -> str:
+    company = str(match.get("energy_company") or "")
+    if company:
+        return company
+    names = ", ".join(str(name) for name in (match.get("candidates") or [])[:6])
+    raise ValueError(f"Several electric companies serve that area ({names}). Choose yours.")
 
 
 def resolve_energy_company_for_form(
@@ -10577,10 +10757,14 @@ def resolve_energy_company_for_form(
     existing_profile: dict[str, object] | None = None,
     require_zip: bool = False,
 ) -> str:
-    manual_energy_company = clean_selected_energy_company(
-        form_like.get("energy_company"),
-        allowed_current=(existing_account or {}).get("energy_company"),
-    )
+    try:
+        manual_energy_company = clean_selected_energy_company(
+            form_like.get("energy_company"),
+            allowed_current=(existing_account or {}).get("energy_company"),
+        )
+    except ValueError:
+        # A company outside our list is fine when the territory lookup offered it for this ZIP code.
+        manual_energy_company = lookup_candidate_energy_company(form_like)
     if manual_energy_company:
         return manual_energy_company
     zip_code = clean_zip_code(form_like.get("zip_code"), required=require_zip)
@@ -10588,7 +10772,7 @@ def resolve_energy_company_for_form(
         if existing_profile and existing_profile.get("zip_code"):
             zip_code = clean_zip_code(str(existing_profile.get("zip_code")), required=True)
             address = clean_optional_text(existing_profile.get("address"))
-            return str(lookup_energy_company_by_zip(zip_code, address).get("energy_company") or "")
+            return energy_company_from_lookup(lookup_energy_company_by_zip(zip_code, address))
         if existing_account and existing_account.get("energy_company"):
             return str(existing_account["energy_company"])
         raise ValueError("Enter the service ZIP code so we can identify the electric company.")
@@ -10602,7 +10786,21 @@ def resolve_energy_company_for_form(
         and (address or "") == (existing_profile.get("address") or "")
     ):
         return str(existing_account["energy_company"])
-    return str(lookup_energy_company_by_zip(zip_code, address).get("energy_company") or "")
+    return energy_company_from_lookup(lookup_energy_company_by_zip(zip_code, address))
+
+
+def lookup_candidate_energy_company(form_like) -> str:
+    chosen = clean_form_text(str(form_like.get("energy_company") or ""), "electric company", max_length=100)
+    zip_code = clean_zip_code(form_like.get("zip_code"), required=False)
+    if chosen and zip_code:
+        try:
+            match = lookup_energy_company_by_zip(zip_code, clean_optional_text(form_like.get("address")))
+        except Exception:  # Lookup unavailable: fall back to the list-only rule.
+            match = {}
+        for candidate in match.get("candidates") or []:
+            if str(candidate).lower() == chosen.lower():
+                return str(candidate)
+    raise ValueError("Choose your electric company from the list, or leave it blank to find it from your ZIP code.")
 
 
 def geocode_address(address: str, zip_code: str | None = None) -> dict[str, object] | None:
@@ -13849,11 +14047,46 @@ def parse_positive_int(value: str | None, default: int = 1) -> int:
         return default
 
 
+STAFF_LAST_ACCOUNT_SESSION_KEY = "staff_last_account"
+
+
+def busiest_account_number() -> str | None:
+    """The enabled account with the newest readings, so staff never land on an empty placeholder."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT accounts.account_number, MAX(interval_readings.start_epoch) AS latest
+            FROM accounts
+            JOIN interval_readings ON interval_readings.account_id = accounts.id
+            WHERE accounts.disabled_at IS NULL
+            GROUP BY accounts.account_number
+            ORDER BY latest DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
+
+
+def choose_staff_account_number(account_number: str | None) -> str | None:
+    """An explicit choice wins and is remembered; otherwise reopen the last one, then the busiest."""
+    requested = (account_number or "").strip()
+    if requested:
+        if has_request_context():
+            session[STAFF_LAST_ACCOUNT_SESSION_KEY] = normalize_account_number(requested)
+        return requested
+    if has_request_context():
+        remembered = session.get(STAFF_LAST_ACCOUNT_SESSION_KEY)
+        if remembered and find_account(str(remembered)):
+            return str(remembered)
+    return busiest_account_number() or account_number
+
+
 def build_account_scaffold(
     account_number: str | None,
     account_search: str | None = None,
     account_page_number: int = 1,
 ) -> dict[str, object]:
+    account_number = choose_staff_account_number(account_number)
     account = load_account(account_number)
     account_page = list_account_page(search=account_search, page=account_page_number, per_page=10)
     household_profile = load_household_profile(account["account_number"])
@@ -14842,8 +15075,18 @@ def create_web_app() -> Flask:
             ),
         }
 
+    def signed_in_customer_adding_account() -> dict[str, object] | None:
+        """A signed-in homeowner using sign-up to add (and pay for) another electric account."""
+        if current_staff_user() is not None:
+            return None
+        return current_customer_user()
+
     def render_customer_signup_page(form_like=None):
         signup_form = build_customer_signup_form_state(form_like)
+        adding_for = signed_in_customer_adding_account()
+        if adding_for is not None:
+            signup_form["email"] = str(adding_for["email"])
+            signup_form["full_name"] = str(adding_for.get("full_name") or "")
         jurisdiction = infer_jurisdiction_code(signup_form["address"], signup_form["energy_company"])
         commission_notice = (
             "For a North Carolina service account, the North Carolina Utilities Commission may review the account record for regulatory work."
@@ -14852,7 +15095,8 @@ def create_web_app() -> Flask:
         )
         return render_template(
             "customer_signup.html",
-            page_title="Create Your Account",
+            page_title="Add an Electric Account" if adding_for is not None else "Create Your Account",
+            adding_for=adding_for,
             selected_plan_id=signup_form["plan_id"],
             signup_form=signup_form,
             commission_notice=commission_notice,
@@ -14890,6 +15134,9 @@ def create_web_app() -> Flask:
                 return redirect(str(session_obj["url"]))
             except Exception as exc:
                 flash(user_facing_error_message(exc))
+        if account_number:
+            # Open the account they just added or confirmed, not the one they used last.
+            remember_customer_account(str(customer_user["email"]), account_number)
         return redirect(url_for("customer_dashboard"))
 
     @app.context_processor
@@ -15176,10 +15423,15 @@ def create_web_app() -> Flask:
             return render_verification_notice(str(customer_user["email"]))
         return continue_customer_after_verification(customer_user, str(account["account_number"]))
 
+    @app.get("/accounts/add")
+    def customer_add_account():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return redirect(url_for("customer_signup"))
+
     @app.get("/signup")
     def customer_signup():
-        if current_customer_user() is not None and current_staff_user() is None:
-            return redirect(url_for("customer_dashboard"))
         pending = load_pending_signup()
         if pending is None:
             return render_customer_signup_page(request.args)
@@ -15236,6 +15488,13 @@ def create_web_app() -> Flask:
 
     @app.post("/signup")
     def customer_signup_post():
+        adding_for = signed_in_customer_adding_account()
+        if adding_for is not None:
+            # A signed-in customer can only add accounts to their own login.
+            form = request.form.copy()
+            form["email"] = str(adding_for["email"])
+            form["full_name"] = str(adding_for.get("full_name") or form.get("full_name") or "")
+            request.form = form
         selected_plan_id = request.form.get("plan_id") or DEFAULT_BILLING_PLAN_ID
         try:
             accept_policies = form_checkbox_checked(request.form.get("accept_policies"))
@@ -18200,7 +18459,17 @@ def create_web_app() -> Flask:
                 target_id=access["id"],
                 metadata={"access_level": str(access["access_level"])},
             )
-            flash("Account access was added.")
+            try:
+                send_account_access_email(
+                    access,
+                    added_by=str(customer_user.get("full_name") or customer_user["email"]),
+                    account_number=str(account_number),
+                    base_url=build_public_base_url(request.url_root),
+                )
+                flash("Account access was added. We emailed them how to sign in.")
+            except Exception as exc:
+                log_handled_exception("account.access_email_failed", exc)
+                flash("Account access was added, but the email to them did not send. Let them know to sign in with that address.")
         except Exception as exc:
             flash(user_facing_error_message(exc))
         return redirect_back_or_account(account_number)

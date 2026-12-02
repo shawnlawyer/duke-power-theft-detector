@@ -11,8 +11,16 @@
         <p class="plain-note">Choose a subscription and create as many reports as you need while it is active.</p>
       {% endif %}
     </div>
-    <a class="button-link" href="{{ url_for('pricing_page') }}">See plans</a>
+    <div class="button-row">
+      <a class="button-link" href="{{ url_for('pricing_page') }}">See plans</a>
+      {% if customer_user is defined and customer_user and not staff_user %}
+        <a class="button-link" href="{{ url_for('customer_add_account') }}">Add another electric account</a>
+      {% endif %}
+    </div>
   </div>
+  {% if customer_user is defined and customer_user and not staff_user %}
+    <p class="plain-note">This plan covers this electric account. Each additional account has its own plan.</p>
+  {% endif %}
 
   {% if current_billing and current_billing.status in ["active", "trialing"] %}
     <form action="{{ url_for('billing_portal') }}" method="post">

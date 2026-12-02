@@ -6,9 +6,15 @@
     <section class="section-block auth-block">
       <div class="section-header">
         <div>
-          <p class="section-kicker">Home account</p>
-          <h2>Start watching your energy history.</h2>
-          <p class="plain-note">Create an account for one electric account, then add your first usage file when you are ready.</p>
+          {% if adding_for %}
+            <p class="section-kicker">Another electric account</p>
+            <h2>Add an electric account.</h2>
+            <p class="plain-note">Each electric account has its own plan. It joins your sign-in as {{ adding_for.email }}, and you can switch between accounts from the Account menu.</p>
+          {% else %}
+            <p class="section-kicker">Home account</p>
+            <h2>Start watching your energy history.</h2>
+            <p class="plain-note">Create an account for one electric account, then add your first usage file when you are ready.</p>
+          {% endif %}
         </div>
       </div>
 
@@ -37,6 +43,10 @@
         </div>
 
         <div class="field-grid">
+          {% if adding_for %}
+            <input type="hidden" name="full_name" value="{{ signup_form.full_name }}">
+            <input type="hidden" name="email" value="{{ signup_form.email }}">
+          {% else %}
           <label>
             <span>Name</span>
             <input type="text" name="full_name" value="{{ signup_form.full_name }}" autocomplete="name" maxlength="120" required>
@@ -45,6 +55,7 @@
             <span>Email</span>
             <input type="email" name="email" value="{{ signup_form.email }}" autocomplete="email" maxlength="254" required>
           </label>
+          {% endif %}
           <label>
             <span>Electric account number</span>
             <input type="text" name="account_number" value="{{ signup_form.account_number }}" maxlength="100" required>
@@ -69,9 +80,9 @@
           <label>
             <span>Matched electric company</span>
             <output class="utility-match" data-utility-match aria-live="polite">
-              Enter the service ZIP code and address to match the service territory.
+              Enter the ZIP code (and street address if you have it) and we will look up your electric company. Or choose it from the list.
             </output>
-            <small>We match it from the service address, not from a provider list.</small>
+            <small>Works for US addresses. If the match looks wrong, pick your company from the list.</small>
           </label>
           <div class="consent-row wide-field">
             <input
@@ -104,12 +115,14 @@
             </label>
           </div>
         </div>
-        <button type="submit">Create account and email me a sign-in link</button>
+        <button type="submit">{{ "Add account and continue to payment" if adding_for else "Create account and email me a sign-in link" }}</button>
       </form>
 
+      {% if not adding_for %}
       <p class="plain-note auth-note">
         Already started? <a class="inline-link" href="{{ url_for('login') }}">Sign in</a>.
       </p>
+      {% endif %}
     </section>
   </main>
 {% endblock %}

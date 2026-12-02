@@ -788,9 +788,79 @@ def test_energy_company_lookup_asks_for_address_when_zip_crosses_service_areas(m
     try:
         app.lookup_energy_company_by_zip("27587")
     except ValueError as exc:
-        assert "crosses electric service areas" in str(exc)
+        assert "More than one electric company serves that ZIP code" in str(exc)
     else:
         raise AssertionError("Expected an ambiguous ZIP code to require a street address.")
+
+
+def national_fetch(features, region="CO", address="80202, Denver, Colorado"):
+    requested = []
+
+    def fake_fetch_json(url):
+        requested.append(url)
+        if "findAddressCandidates" in url:
+            assert "North+Carolina" not in url
+            return {"candidates": [{"score": 100, "address": address, "attributes": {"Region": region, "Postal": address[:5], "Country": "USA"}, "location": {"x": -104.99, "y": 39.74}}]}
+        if "eedgis.pnnl.gov" in url:
+            return {"features": [{"attributes": attrs} for attrs in features]}
+        raise AssertionError(f"Unexpected lookup {url}")
+
+    return requested, fake_fetch_json
+
+
+def test_energy_company_lookup_works_outside_north_carolina(monkeypatch):
+    requested, fake = national_fetch([{"name": "PUBLIC SERVICE CO OF COLORADO", "id": "15466", "holding_co": "XCEL ENERGY", "type": "INVESTOR OWNED"}])
+    monkeypatch.setattr(app, "fetch_json", fake)
+
+    match = app.lookup_energy_company_by_zip("80202")
+
+    assert match["energy_company"] == "Xcel Energy"
+    assert match["eia_utility_id"] == "15466"
+    assert match["candidates"] == ["Xcel Energy"]
+    assert any("eedgis.pnnl.gov" in url for url in requested)
+    assert not any("NCDOT" in url or "FeatureServer/2" in url for url in requested)
+
+
+def test_national_lookup_picks_the_big_utility_and_offers_the_others(monkeypatch):
+    _, fake = national_fetch(
+        [
+            {"name": "CITY OF EAST POINT - (GA)", "id": "5582", "holding_co": "CITY OF EAST POINT - (GA)", "type": "MUNICIPAL"},
+            {"name": "GEORGIA POWER CO", "id": "7140", "holding_co": "SOUTHERN COMPANY", "type": "INVESTOR OWNED"},
+            {"name": "WAPA-- WESTERN AREA POWER ADMINISTRATION", "id": "27000", "holding_co": "", "type": "FEDERAL"},
+        ],
+        region="GA",
+        address="30303, Atlanta, Georgia",
+    )
+    monkeypatch.setattr(app, "fetch_json", fake)
+
+    match = app.lookup_energy_company_by_zip("30303")
+
+    assert match["energy_company"] == "Georgia Power Co"
+    assert match["candidates"] == ["Georgia Power Co", "City of East Point"]
+
+    # The customer can pick a company the lookup offered even though it is not on the dropdown list.
+    chosen = app.resolve_energy_company_for_form({"energy_company": "City of East Point", "zip_code": "30303"})
+    assert chosen == "City of East Point"
+    with pytest.raises(ValueError, match="Choose your electric company"):
+        app.resolve_energy_company_for_form({"energy_company": "Made Up Power", "zip_code": "30303"})
+
+
+def test_national_lookup_asks_when_no_company_stands_out(monkeypatch):
+    _, fake = national_fetch(
+        [
+            {"name": "BLUE PLAINS ELECTRIC COOP", "id": "1", "holding_co": "", "type": "COOPERATIVE"},
+            {"name": "CITY OF RIVERTON - (WY)", "id": "2", "holding_co": "", "type": "MUNICIPAL"},
+        ],
+        region="WY",
+        address="82501, Riverton, Wyoming",
+    )
+    monkeypatch.setattr(app, "fetch_json", fake)
+
+    match = app.lookup_energy_company_by_zip("82501")
+    assert match["energy_company"] == ""
+    assert match["candidates"] == ["Blue Plains Electric Coop", "City of Riverton"]
+    with pytest.raises(ValueError, match="Several electric companies serve that area"):
+        app.resolve_energy_company_for_form({"zip_code": "82501"})
 
 
 def test_energy_company_resolver_requires_zip_when_no_company_is_already_saved():
@@ -2140,6 +2210,63 @@ def test_account_page_filters_by_name_or_address_and_paginates(tmp_path, monkeyp
     assert search_page["accounts"][0]["address"] == "17 Pine Commission Road"
 
 
+def test_staff_land_on_an_account_with_readings_not_the_empty_placeholder(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.save_account_profile("acct-empty", display_name="Empty")
+    account = app.load_account("acct-busy")
+    with app.get_db_connection() as conn:
+        conn.execute(
+            "INSERT INTO interval_readings (account_id, start_epoch, duration_s, wh, source_path, imported_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (account["id"], 1_700_000_000, 900, 250.0, "test.csv", "2026-01-01T00:00:00Z"),
+        )
+        conn.commit()
+
+    assert app.choose_staff_account_number(None) == "acct-busy"
+    assert app.choose_staff_account_number("acct-empty") == "acct-empty"
+    with app.web_app.test_request_context("/"):
+        app.choose_staff_account_number("acct-empty")
+        assert app.choose_staff_account_number(None) == "acct-empty"
+
+
+def test_signed_in_customer_can_add_another_electric_account(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    stub_utility_lookup(monkeypatch)
+    app.web_app.config["TESTING"] = True
+    authorize_account("acct-first", email="owner@example.com")
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+
+    assert client.get("/accounts/add").headers["Location"].endswith("/signup")
+    page = client.get("/signup")
+    assert page.status_code == 200
+    assert b"Add an electric account." in page.data
+    assert b"Add account and continue to payment" in page.data
+    assert b'type="email"' not in page.data
+
+    response = client.post(
+        "/signup",
+        data={
+            "email": "someone-else@example.com",  # Ignored: the new account joins the signed-in login.
+            "full_name": "Someone Else",
+            "account_number": "acct-second",
+            "address": "9 Oak St Charlotte NC",
+            "zip_code": "28205",
+            "accept_policies": "yes",
+            "confirm_account_authority": "yes",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/customer")
+    assert app.get_customer_user_by_email("someone-else@example.com") is None
+    assert app.get_customer_account_access("owner@example.com", "acct-second")["access_level"] == "Manager"
+    assert app.choose_customer_account_number("owner@example.com") == "acct-second"
+    dashboard = client.get(response.headers["Location"])
+    assert dashboard.status_code == 200
+    assert b"Add account" in dashboard.data
+
+
 def test_customer_signup_creates_login_and_account_access(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     stub_utility_lookup(monkeypatch)
@@ -2719,6 +2846,8 @@ def test_customer_administration_manages_account_access(tmp_path, monkeypatch):
     client = app.web_app.test_client()
     customer_sign_in(client)
 
+    monkeypatch.setenv("POWER_EMAIL_BACKEND", "memory")
+    app.EMAIL_OUTBOX.clear()
     page = client.get("/customer/admin", query_string={"account_number": "acct-admin"})
     assert page.status_code == 200
     assert b"Administration" in page.data
@@ -2739,6 +2868,10 @@ def test_customer_administration_manages_account_access(tmp_path, monkeypatch):
     assert added.status_code == 302
     assert added.headers["Location"].endswith("/customer/admin?account_number=acct-admin")
     assert app.get_customer_account_access("jeff.thomas@psncuc.gov", "acct-admin")["access_level"] == "Viewer"
+    invite = [mail for mail in app.EMAIL_OUTBOX if mail["recipient"] == "jeff.thomas@psncuc.gov"][-1]
+    assert invite["subject"] == "You have access to a Home Energy Watch account"
+    assert "Home Owner gave you Viewer access to electric account acct-admin" in invite["text_body"]
+    assert "token=" not in invite["text_body"]
 
 
 def test_customer_viewer_cannot_manage_account_access(tmp_path, monkeypatch):
@@ -3456,7 +3589,7 @@ def test_new_public_pages_render(tmp_path, monkeypatch):
 
     expected = {
         "/features": b"Powerful insights. A clearer understanding.",
-        "/for-professionals": b"Energy intelligence for every account you manage.",
+        "/for-professionals": b"How sharing works.",
         "/about": b"Better energy understanding begins with better information.",
         "/contact": b"mailto:support@homeenergywatch.com",
         "/how-it-works": b"From energy data to everyday clarity.",
@@ -3845,6 +3978,9 @@ def test_unified_login_password_reset_sends_customer_link(tmp_path, monkeypatch)
 
     assert login_page.status_code == 200
     assert b"Email me a sign-in link" in login_page.data
+    # Passkeys are offered right on the sign-in page.
+    assert b"Sign in with a passkey" in login_page.data
+    assert b"data-passkey-login" in login_page.data
     assert response.status_code == 200
     assert b"If an account uses that address" in response.data
     assert len(app.EMAIL_OUTBOX) == 1
