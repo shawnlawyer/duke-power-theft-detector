@@ -1680,3 +1680,8 @@ body.hew-app {
 .utility-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .utility-choice { font: inherit; font-size: 0.875rem; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--hew-line-strong); background: var(--hew-surface); color: inherit; cursor: pointer; }
 .utility-choice:hover, .utility-choice:focus-visible { border-color: var(--hew-teal-500); }
+
+/* Signed-in "Add an electric account": the sign-up form inside the app shell gets the full
+   content width, not the 420px sign-in column with an empty 300px grid track. */
+.hew-app .signup-layout { display: block; width: 100%; max-width: 780px; margin: 0; padding: 0; }
+.hew-app .signup-layout .auth-block { width: 100%; max-width: none; }
