@@ -4023,11 +4023,25 @@ def get_passkey_user(kind: str, email: str | None) -> dict[str, object] | None:
     return user
 
 
+def has_active_passkey(kind: str, user: dict[str, object]) -> bool:
+    return any(row["active"] for row in list_passkey_credentials(kind, int(user["id"])))
+
+
 def resolve_passkey_login(email: str) -> tuple[str, dict[str, object]] | None:
+    """Which login a passkey sign-in for this email should use.
+
+    The same email can have a team login and a homeowner login, each with its own
+    passkeys. A team login with a passkey wins. A homeowner passkey still works when the
+    team login has none, but it only ever opens the homeowner side.
+    """
     staff_user = get_passkey_user("staff", email)
+    customer_user = get_passkey_user("customer", email)
+    if staff_user is not None and has_active_passkey("staff", staff_user):
+        return "staff", staff_user
+    if customer_user is not None and has_active_passkey("customer", customer_user):
+        return "customer", customer_user
     if staff_user is not None:
         return "staff", staff_user
-    customer_user = get_passkey_user("customer", email)
     if customer_user is not None:
         return "customer", customer_user
     return None
@@ -15028,7 +15042,7 @@ def create_web_app() -> Flask:
             "data_authorizations": scaffold["data_authorizations"],
             "customer_data_authorization": scaffold["customer_data_authorization"],
             "has_active_data_authorization": scaffold["has_active_data_authorization"],
-            "customer_passkeys": list_passkey_credentials("customer", int(customer_user["id"])),
+            "customer_passkeys": [row for row in list_passkey_credentials("customer", int(customer_user["id"])) if row["active"]],
             "account_notes": list_account_notes(
                 scaffold["account"]["account_number"],
                 {"kind": "customer", "user": customer_user},
@@ -15775,50 +15789,12 @@ def create_web_app() -> Flask:
 
     @app.post("/customer/login/passkey/start")
     def customer_passkey_start():
-        email = request.form.get("email", "")
-        customer_user = get_passkey_user("customer", email)
-        if customer_user is None:
-            return jsonify({"error": "That passkey sign in did not work."}), 400
-        try:
-            options = start_passkey_login(
-                "customer",
-                customer_user,
-                next_url=request.form.get("next", ""),
-                origin=build_public_base_url(request.url_root),
-            )
-        except Exception as exc:
-            return jsonify({"error": user_facing_error_message(exc)}), 400
-        record_audit_event(
-            "customer.passkey_challenge_started",
-            actor_type="anonymous",
-            target_type="customer_user",
-            target_id=customer_user["id"],
-        )
-        return jsonify({"publicKey": options})
+        # Old address: sign-in now has one passkey flow that knows about every kind of login.
+        return redirect(url_for("sign_in_passkey_start"), code=308)
 
     @app.post("/customer/login/passkey/finish")
     def customer_passkey_finish():
-        payload = request.get_json(silent=True) or {}
-        try:
-            customer_user, _, next_url = complete_passkey_login(
-                "customer",
-                payload if isinstance(payload, dict) else {},
-                origin=build_public_base_url(request.url_root),
-            )
-        except Exception as exc:
-            return jsonify({"error": user_facing_error_message(exc)}), 400
-        start_customer_session(customer_user)
-        record_audit_event(
-            "customer.login_succeeded",
-            actor_type="customer",
-            actor_id=int(customer_user["id"]),
-            account_number=choose_customer_account_number(str(customer_user["email"])),
-            target_type="customer_user",
-            target_id=customer_user["id"],
-            metadata={"method": "passkey"},
-        )
-        safe_next = next_url if is_safe_local_path(next_url) else url_for("customer_dashboard")
-        return jsonify({"redirect": safe_next})
+        return redirect(url_for("sign_in_passkey_finish"), code=308)
 
     @app.get("/pricing")
     def pricing_page():
@@ -16697,7 +16673,6 @@ def create_web_app() -> Flask:
         return render_template("login_link_notice.html", page_title="Check Your Email")
 
     @app.post("/login/passkey/start")
-    @app.post("/customer/login/passkey/start")
     def sign_in_passkey_start():
         email = request.form.get("email", "")
         resolved = resolve_passkey_login(email)
@@ -16725,7 +16700,6 @@ def create_web_app() -> Flask:
         return jsonify({"publicKey": options})
 
     @app.post("/login/passkey/finish")
-    @app.post("/customer/login/passkey/finish")
     def sign_in_passkey_finish():
         payload = request.get_json(silent=True) or {}
         try:
@@ -16841,7 +16815,7 @@ def create_web_app() -> Flask:
             enrollment=load_staff_mfa_enrollment(int(staff_user["id"])),
             recovery_code_count=count_staff_mfa_recovery_codes(int(staff_user["id"])),
             mfa_required=staff_mfa_required(),
-            passkeys=list_passkey_credentials("staff", int(staff_user["id"])),
+            passkeys=[row for row in list_passkey_credentials("staff", int(staff_user["id"])) if row["active"]],
         )
 
     @app.post("/staff/security/mfa/start")
