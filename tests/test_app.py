@@ -3980,7 +3980,7 @@ def test_unified_login_password_reset_sends_customer_link(tmp_path, monkeypatch)
     assert b"Email me a sign-in link" in login_page.data
     # Passkeys are offered right on the sign-in page.
     assert b"Sign in with a passkey" in login_page.data
-    assert b"data-passkey-login" in login_page.data
+    assert b'data-passkey-start-url="/login/passkey/start"' in login_page.data
     assert response.status_code == 200
     assert b"If an account uses that address" in response.data
     assert len(app.EMAIL_OUTBOX) == 1
@@ -4747,6 +4747,130 @@ def test_staff_passkey_enrollment_and_login_flow(tmp_path, monkeypatch):
     assert signed_in_auth_version == app.get_staff_user_by_id(int(staff_user["id"]))["auth_version"]
     assert server.begin_calls[0]["mode"] == "register"
     assert server.begin_calls[1]["mode"] == "authenticate"
+
+
+def passkey_sign_in(client, email):
+    start = client.post("/login/passkey/start", data={"email": email})
+    finish = client.post("/login/passkey/finish", json={"id": "ignored"})
+    with client.session_transaction() as browser_session:
+        return start, finish, browser_session.get("staff_user_id"), browser_session.get("customer_user_id")
+
+
+def add_passkey(server, kind, user_id, nickname="Phone"):
+    data = server.credential_data
+    return app.create_passkey_credential(kind, int(user_id), data.credential_id, data.public_key, nickname=nickname)
+
+
+def test_sign_in_page_passkey_button_reaches_the_unified_handler(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    client = app.web_app.test_client()
+
+    page = client.get("/login").data
+    assert b'data-passkey-start-url="/login/passkey/start"' in page
+    assert b'data-passkey-finish-url="/login/passkey/finish"' in page
+
+    # Check what actually answers those addresses, not just what the page links to.
+    adapter = app.web_app.url_map.bind("localhost")
+    assert adapter.match("/login/passkey/start", method="POST")[0] == "sign_in_passkey_start"
+    assert adapter.match("/login/passkey/finish", method="POST")[0] == "sign_in_passkey_finish"
+    for old, new in (("start", "/login/passkey/start"), ("finish", "/login/passkey/finish")):
+        response = client.post(f"/customer/login/passkey/{old}", data={"email": "x@example.com"})
+        assert response.status_code == 308
+        assert response.headers["Location"].endswith(new)
+
+
+def test_passkey_for_team_login_opens_admin_when_email_also_has_a_homeowner_login(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    staff_user = app.create_first_staff_user("both@example.com", "Both Roles", "test-password-123")
+    app.create_customer_user("both@example.com", "Both Roles")
+    server = install_fake_passkeys(monkeypatch)
+    add_passkey(server, "staff", staff_user["id"], "Work laptop")
+    client = app.web_app.test_client()
+
+    start, finish, staff_id, customer_id = passkey_sign_in(client, "both@example.com")
+
+    assert start.status_code == 200 and finish.status_code == 200
+    assert staff_id == int(staff_user["id"])
+    assert customer_id is None
+
+
+def test_homeowner_passkey_never_opens_admin_even_when_emails_match(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    app.create_first_staff_user("both@example.com", "Both Roles", "test-password-123")
+    customer = app.create_customer_user("both@example.com", "Both Roles")
+    server = install_fake_passkeys(monkeypatch)
+    add_passkey(server, "customer", customer["id"])
+    client = app.web_app.test_client()
+
+    _, finish, staff_id, customer_id = passkey_sign_in(client, "both@example.com")
+
+    assert finish.status_code == 200
+    assert finish.get_json()["redirect"] == "/customer"
+    assert staff_id is None
+    assert customer_id == int(customer["id"])
+
+
+def test_homeowner_only_passkey_and_pending_team_invite(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    customer = app.create_customer_user("owner@example.com", "Home Owner")
+    server = install_fake_passkeys(monkeypatch)
+    add_passkey(server, "customer", customer["id"])
+    client = app.web_app.test_client()
+
+    _, finish, staff_id, customer_id = passkey_sign_in(client, "owner@example.com")
+    assert finish.status_code == 200
+    assert (staff_id, customer_id) == (None, int(customer["id"]))
+
+    # A team invite that was never accepted does not take over the homeowner passkey.
+    monkeypatch.setattr(
+        app,
+        "get_staff_user_by_email",
+        lambda email: {"id": 999, "email": email, "is_active": True, "invite_pending": True},
+    )
+    assert app.resolve_passkey_login("owner@example.com")[0] == "customer"
+
+
+def test_removed_passkey_disappears_from_the_list_and_cannot_sign_in(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    customer = app.create_customer_user("owner@example.com", "Home Owner")
+    authorize_account("acct-1001", email="owner@example.com")
+    server = install_fake_passkeys(monkeypatch)
+    passkey = add_passkey(server, "customer", customer["id"], "Old phone")
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+    assert b"Old phone" in client.get("/customer/account").data
+
+    removed = client.post(f"/customer/passkeys/{passkey['id']}/delete", follow_redirects=True)
+
+    assert b"Passkey removed." in removed.data
+    assert b"Old phone" not in removed.data
+    assert b"No passkeys are saved for this account yet." in removed.data
+    client.post("/logout")
+    _, finish, _, customer_id = passkey_sign_in(client, "owner@example.com")
+    assert finish.status_code == 400
+    assert customer_id is None
+
+
+def test_removed_team_passkey_disappears_from_security_page(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    server = install_fake_passkeys(monkeypatch)
+    client = app.web_app.test_client()
+    bootstrap_staff()
+    staff_user = app.get_staff_user_by_email("commission@example.gov")
+    passkey = add_passkey(server, "staff", staff_user["id"], "Office desktop")
+    email_token_sign_in(client, "commission@example.gov")
+    assert b"Office desktop" in client.get("/staff/security").data
+
+    removed = client.post(f"/staff/security/passkeys/{passkey['id']}/delete", follow_redirects=True)
+
+    assert b"Passkey removed." in removed.data
+    assert b"Office desktop" not in removed.data
 
 
 def test_customer_passkey_enrollment_login_and_account_ui(tmp_path, monkeypatch):
