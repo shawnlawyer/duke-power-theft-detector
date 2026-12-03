@@ -14197,6 +14197,9 @@ def create_web_app() -> Flask:
         "privacy_page",
         "utility_data_authorization_page",
         "affiliate_page",
+        # The application form lives on the marketing site, so it must be answered there:
+        # bouncing the POST to the app host loses the form's session (and its CSRF token).
+        "affiliate_apply",
         "affiliate_share_kit",
         "robots_txt",
         "sitemap_xml",
