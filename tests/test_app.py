@@ -6314,6 +6314,29 @@ def test_press_page_social_tags_and_favicon(tmp_path, monkeypatch):
     assert b"/static/favicon.svg" in login.data
 
 
+def test_affiliate_application_submits_on_the_marketing_site_with_csrf(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    monkeypatch.setitem(app.web_app.config, "CSRF_ENFORCE_TESTS", True)
+    visitor = app.web_app.test_client()
+
+    page = visitor.get("/affiliate", base_url="https://homeenergywatch.com")
+    form = lxml_html.fromstring(page.data).xpath('//form[contains(@action, "/affiliate/apply")]')[0]
+    token = form.xpath('.//input[@name="_csrf_token"]/@value')[0]
+    applied = visitor.post(
+        form.get("action"),
+        base_url="https://homeenergywatch.com",
+        data={"_csrf_token": token, "name": "Robin Referrer", "email": "robin@example.com", "note": "Neighborhood group"},
+    )
+
+    assert applied.status_code == 302
+    assert applied.headers["Location"] == "/affiliate"
+    robin = next(item for item in app.list_affiliate_accounts() if item["email"] == "robin@example.com")
+    assert robin["status"] == "pending"
+    thanks = visitor.get("/affiliate", base_url="https://homeenergywatch.com")
+    assert b"Thanks for applying." in thanks.data
+
+
 def test_referral_share_kit_wraps_approved_art_in_the_partners_link(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
