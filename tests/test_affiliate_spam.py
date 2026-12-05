@@ -174,6 +174,7 @@ def test_application_lists_are_paginated_newest_first(env):
     assert f"1–{app.AFFILIATE_ADMIN_PAGE_SIZE} of {app.AFFILIATE_ADMIN_PAGE_SIZE + 5}" in first
     assert "Page 1 of 2" in first and "waiting_page=2" in first
     assert first.count('name="affiliate_id"') == app.AFFILIATE_ADMIN_PAGE_SIZE
+    assert 'data-select-all aria-label="Select all on this page"' in first
 
     second = admin.get("/admin/partners?waiting_page=2", base_url=APP).get_data(as_text=True)
     assert "Page 2 of 2" in second

@@ -20,7 +20,7 @@
         <form id="affiliate-review" action="{{ url_for('admin_reject_affiliates') }}" method="post">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
           <input type="hidden" name="waiting_page" value="{{ pending_page.page }}">
-          <div class="table-wrap compact-table"><table><thead><tr><th><span class="visually-hidden">Select</span></th><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
+          <div class="table-wrap compact-table"><table><thead><tr><th><input type="checkbox" data-select-all aria-label="Select all on this page"></th><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
             {% for affiliate in pending_page.rows %}
               <tr>
                 <td><input type="checkbox" name="affiliate_id" value="{{ affiliate.id }}" aria-label="Select {{ affiliate.name }}"></td>
@@ -68,7 +68,7 @@
           <form action="{{ url_for('admin_delete_affiliates') }}" method="post">
             <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="rejected_page" value="{{ rejected_page.page }}">
-            <div class="table-wrap compact-table"><table><thead><tr><th><span class="visually-hidden">Select</span></th><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
+            <div class="table-wrap compact-table"><table><thead><tr><th><input type="checkbox" data-select-all aria-label="Select all on this page"></th><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
               {% for affiliate in rejected_page.rows %}
                 <tr>
                   <td><input type="checkbox" name="affiliate_id" value="{{ affiliate.id }}" aria-label="Select {{ affiliate.name }}"></td>
