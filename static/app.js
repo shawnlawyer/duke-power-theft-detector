@@ -108,6 +108,29 @@
     });
   }
 
+  function setupSelectAll() {
+    document.querySelectorAll("[data-select-all]").forEach((master) => {
+      const form = master.closest("form");
+      if (!form) {
+        return;
+      }
+      const boxes = () => Array.from(form.querySelectorAll('input[type="checkbox"][name="affiliate_id"]'));
+      const sync = () => {
+        const checked = boxes().filter((box) => box.checked).length;
+        master.checked = checked > 0 && checked === boxes().length;
+        master.indeterminate = checked > 0 && checked < boxes().length;
+      };
+      master.addEventListener("change", () => {
+        boxes().forEach((box) => {
+          box.checked = master.checked;
+        });
+        sync();
+      });
+      boxes().forEach((box) => box.addEventListener("change", sync));
+      sync();
+    });
+  }
+
   function setupAccountSwitchers() {
     document.querySelectorAll(".account-switcher").forEach((form) => {
       const select = form.querySelector("select");
@@ -516,6 +539,7 @@
   setupUtilityLookups();
   setupNativeFormValidation();
   setupAccountSwitchers();
+  setupSelectAll();
   setupPasswordToggles();
   setupLoadAutocomplete();
   setupPasskeys();

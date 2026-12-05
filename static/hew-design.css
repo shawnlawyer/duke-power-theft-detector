@@ -1688,3 +1688,10 @@ body.hew-app {
 
 /* Spam trap on public forms: off-screen for people, still filled in by naive bots. */
 .hew-hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+
+/* Admin lists: pages and a separated permanent-delete row. */
+.table-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 10px 0 4px; font-size: 0.9rem; color: var(--hew-ink-3); }
+.danger-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--hew-line-strong); }
+.check-row { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
+.rejected-applications { margin-top: 20px; }
+.rejected-applications > summary { cursor: pointer; font-weight: 600; }
