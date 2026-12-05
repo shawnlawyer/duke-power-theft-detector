@@ -5,23 +5,33 @@
     <section class="section-block">
       <div class="section-header"><div><p class="section-kicker">Admin</p><h2>Affiliates</h2><p class="plain-note">Approve applications, send portal invites, and add affiliates yourself. The portal currently records qualifying initial-payment commissions. Renewal commissions and payouts are not available yet. Each affiliate signs in to their own portal with a username and password that are separate from customer and staff accounts.</p></div></div>
       {% set pending = affiliates|selectattr('status', 'equalto', 'pending')|list %}
+      {% set rejected = affiliates|selectattr('status', 'equalto', 'rejected')|list %}
       {% if pending %}
-        <h3>Waiting for approval</h3>
-        <div class="table-wrap compact-table"><table><thead><tr><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
-          {% for affiliate in pending %}
-            <tr>
-              <td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td>
-              <td>{{ affiliate.application_note or "Not given" }}</td>
-              <td>{{ (affiliate.created_at or "")[:10] }}</td>
-              <td><form action="{{ url_for('admin_approve_affiliate', affiliate_id=affiliate.id) }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit">Approve and send invite</button></form></td>
-            </tr>
-          {% endfor %}
-        </tbody></table></div>
+        <h3>Waiting for approval ({{ pending|length }})</h3>
+        <form id="affiliate-review" action="{{ url_for('admin_reject_affiliates') }}" method="post">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <div class="table-wrap compact-table"><table><thead><tr><th><span class="visually-hidden">Select</span></th><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
+            {% for affiliate in pending %}
+              <tr>
+                <td><input type="checkbox" name="affiliate_id" value="{{ affiliate.id }}" aria-label="Select {{ affiliate.name }}"></td>
+                <td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td>
+                <td>{{ affiliate.application_note or "Not given" }}</td>
+                <td>{{ (affiliate.created_at or "")[:10] }}</td>
+                <td><button type="submit" formaction="{{ url_for('admin_approve_affiliate', affiliate_id=affiliate.id) }}">Approve and send invite</button></td>
+              </tr>
+            {% endfor %}
+          </tbody></table></div>
+          <div class="button-row">
+            <button type="submit" class="button-secondary">Reject selected</button>
+            <button type="submit" class="button-secondary" name="scope" value="all_pending">Reject all {{ pending|length }} waiting</button>
+          </div>
+          <p class="plain-note">Rejected applications are kept below, not deleted. No email is sent.</p>
+        </form>
       {% endif %}
 
       <h3>Active affiliates</h3>
       <div class="table-wrap compact-table"><table><thead><tr><th>Affiliate</th><th>Link</th><th>Rate</th><th>Portal</th><th>Commissions</th><th></th></tr></thead><tbody>
-        {% for affiliate in affiliates if affiliate.status != 'pending' %}
+        {% for affiliate in affiliates if affiliate.status not in ('pending', 'rejected') %}
           <tr>
             <td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td>
             <td><code>{{ request.url_root.rstrip('/') }}/r/{{ affiliate.slug }}</code></td>
@@ -34,6 +44,17 @@
           <tr><td colspan="6">No affiliates yet.</td></tr>
         {% endfor %}
       </tbody></table></div>
+      {% if rejected %}
+        <details class="rejected-applications">
+          <summary>Rejected applications ({{ rejected|length }})</summary>
+          <div class="table-wrap compact-table"><table><thead><tr><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
+            {% for affiliate in rejected %}
+              <tr><td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td><td>{{ affiliate.application_note or "Not given" }}</td><td>{{ (affiliate.created_at or "")[:10] }}</td>
+                <td><form action="{{ url_for('admin_restore_affiliate', affiliate_id=affiliate.id) }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button-secondary">Move back to waiting</button></form></td></tr>
+            {% endfor %}
+          </tbody></table></div>
+        </details>
+      {% endif %}
     </section>
 
     <section class="section-block">

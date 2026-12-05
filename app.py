@@ -1215,6 +1215,83 @@ def list_affiliates_for_admin() -> list[dict[str, object]]:
     return [dict(row) for row in rows]
 
 
+AFFILIATE_FORM_SALT = "hew-affiliate-apply-form-v1"
+AFFILIATE_FORM_MIN_SECONDS = 3
+AFFILIATE_FORM_MAX_SECONDS = 24 * 60 * 60
+AFFILIATE_APPLY_LIMIT_PER_HOUR = 3
+AFFILIATE_APPLY_LIMIT_PER_DAY = 10
+LINK_PATTERN = re.compile(r"https?://|www\.|\[url|<a\s", re.IGNORECASE)
+
+
+def affiliate_form_serializer():
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(get_app_secret(), salt=AFFILIATE_FORM_SALT)
+
+
+def issue_affiliate_form_stamp() -> str:
+    """A signed 'this form was shown at' stamp. Bots that post without loading the page, or
+    post the instant it loads, fail it."""
+    return affiliate_form_serializer().dumps({"shown": int(time.time())})
+
+
+def affiliate_application_spam_reason(form, now_epoch: int | None = None) -> str | None:
+    """Why an application looks automated, or None. The reason is logged, never shown."""
+    now = int(time.time()) if now_epoch is None else int(now_epoch)
+    if (form.get("website") or "").strip():
+        return "honeypot"
+    try:
+        stamp = affiliate_form_serializer().loads(form.get("form_stamp") or "", max_age=AFFILIATE_FORM_MAX_SECONDS)
+        shown = int(stamp["shown"])
+    except Exception:
+        return "missing_or_expired_stamp"
+    if now - shown < AFFILIATE_FORM_MIN_SECONDS:
+        return "too_fast"
+    name = form.get("name") or ""
+    note = form.get("note") or ""
+    if LINK_PATTERN.search(name) or "@" in name:
+        return "link_in_name"
+    if len(LINK_PATTERN.findall(note)) > 2:
+        return "many_links"
+    return None
+
+
+def has_open_affiliate_application(email: str) -> bool:
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM affiliate_accounts WHERE LOWER(email) = ? AND status IN ('pending', 'active')",
+            (email.strip().lower(),),
+        ).fetchone()
+    return row is not None
+
+
+def reject_affiliate_applications(affiliate_ids: list[int], staff_user_id: int) -> int:
+    """Mark pending applications rejected. Nothing is deleted; rejected rows stay for the record."""
+    ids = sorted({int(item) for item in affiliate_ids})
+    if not ids:
+        return 0
+    timestamp = timestamp_now()
+    rejected = 0
+    with get_db_connection() as conn:
+        for affiliate_id in ids:
+            cursor = conn.execute(
+                "UPDATE affiliate_accounts SET status = 'rejected', updated_at = ? WHERE id = ? AND status = 'pending'",
+                (timestamp, affiliate_id),
+            )
+            rejected += max(0, int(cursor.rowcount or 0))
+        conn.commit()
+    return rejected
+
+
+def restore_affiliate_application(affiliate_id: int) -> bool:
+    with get_db_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE affiliate_accounts SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'rejected'",
+            (timestamp_now(), int(affiliate_id)),
+        )
+        conn.commit()
+    return bool(cursor.rowcount)
+
+
 def approve_affiliate(affiliate_id: int, staff_user_id: int) -> dict[str, object]:
     timestamp = timestamp_now()
     with get_db_connection() as conn:
@@ -14669,14 +14746,37 @@ def create_web_app() -> Flask:
                 page_description="Share Home Energy Watch with people who need a clearer record of their household energy use.",
                 active_page="affiliate",
             ),
+            affiliate_form_stamp=issue_affiliate_form_stamp(),
         )
 
     @app.post("/affiliate/apply")
     def affiliate_apply():
+        thanks = "Thanks for applying. We review every application and will email your portal invite once you're approved."
         name = (request.form.get("name") or "").strip()
         email = (request.form.get("email") or "").strip()
         if not name or not email:
             flash("Please add your name and email.")
+            return redirect(url_for("affiliate_page"))
+        spam_reason = affiliate_application_spam_reason(request.form)
+        if spam_reason:
+            # Look the same as a real submission so bots learn nothing.
+            emit_application_log("affiliate.apply_blocked", reason=spam_reason)
+            flash(thanks)
+            return redirect(url_for("affiliate_page"))
+        client = request.remote_addr or "unknown"
+        hourly = consume_rate_limit("affiliate_apply_hour", client, AFFILIATE_APPLY_LIMIT_PER_HOUR, 60 * 60)
+        daily = consume_rate_limit("affiliate_apply_day", client, AFFILIATE_APPLY_LIMIT_PER_DAY, 24 * 60 * 60)
+        if not (hourly["allowed"] and daily["allowed"]):
+            emit_application_log("affiliate.apply_blocked", reason="rate_limited")
+            flash("We've received several applications from your network. Please try again later.")
+            return redirect(url_for("affiliate_page"))
+        try:
+            if has_open_affiliate_application(clean_email(email)):
+                emit_application_log("affiliate.apply_blocked", reason="duplicate_email")
+                flash(thanks)
+                return redirect(url_for("affiliate_page"))
+        except Exception as exc:
+            flash(user_facing_error_message(exc))
             return redirect(url_for("affiliate_page"))
         slug_base = re.sub(r"[^a-z0-9]+", "-", name.lower())[:40].strip("-") or "partner"
         slug = f"{slug_base}-{secrets.token_hex(3)}"
@@ -14691,7 +14791,7 @@ def create_web_app() -> Flask:
             flash(user_facing_error_message(exc))
             return redirect(url_for("affiliate_page"))
         record_audit_event("affiliate.applied", actor_type="system", target_type="affiliate_account", target_id=affiliate["id"])
-        flash("Thanks for applying. We review every application and will email your portal invite once you're approved.")
+        flash(thanks)
         return redirect(url_for("affiliate_page"))
 
     def referral_share_items(slug: str) -> list[dict[str, object]]:
@@ -17551,6 +17651,41 @@ def create_web_app() -> Flask:
             flash(f"{affiliate['name']} is approved and their portal invite was emailed.")
         except Exception as exc:
             flash(user_facing_error_message(exc))
+        return redirect(url_for("admin_partners_page"))
+
+    @app.post("/admin/affiliates/reject")
+    def admin_reject_affiliates():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        selected = []
+        for value in request.form.getlist("affiliate_id"):
+            try:
+                selected.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        if request.form.get("scope") == "all_pending":
+            selected = [int(item["id"]) for item in list_affiliates_for_admin() if item["status"] == "pending"]
+        if not selected:
+            flash("Choose at least one application to reject.")
+            return redirect(url_for("admin_partners_page"))
+        rejected = reject_affiliate_applications(selected, int(staff_user["id"]))
+        record_audit_event("affiliate.rejected", actor_type="staff", actor_id=int(staff_user["id"]),
+                           target_type="affiliate_account", metadata={"count": rejected})
+        flash(f"Rejected {rejected} application{'s' if rejected != 1 else ''}. They're kept under Rejected, not deleted.")
+        return redirect(url_for("admin_partners_page"))
+
+    @app.post("/admin/affiliates/<int:affiliate_id>/restore")
+    def admin_restore_affiliate(affiliate_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        if restore_affiliate_application(affiliate_id):
+            record_audit_event("affiliate.restored", actor_type="staff", actor_id=int(staff_user["id"]),
+                               target_type="affiliate_account", target_id=affiliate_id)
+            flash("Moved back to Waiting for approval.")
+        else:
+            flash("Only a rejected application can be moved back.")
         return redirect(url_for("admin_partners_page"))
 
     @app.post("/admin/affiliates/<int:affiliate_id>/invite")

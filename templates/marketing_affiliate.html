@@ -17,7 +17,9 @@
       </div>
       <form class="hew-card hew-form" action="{{ url_for('affiliate_apply') }}" method="post">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="form_stamp" value="{{ affiliate_form_stamp }}">
         <h3>Apply to be an affiliate</h3>
+        <div class="hew-hp" aria-hidden="true"><label>Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
         <label><span>Your name</span><input name="name" required autocomplete="name" maxlength="120"></label>
         <label><span>Email address</span><input name="email" type="email" required autocomplete="email" maxlength="254"></label>
         <label><span>Where will you share it? <small>(optional)</small></span><textarea name="note" rows="3" maxlength="500" placeholder="Your website, social accounts, or community"></textarea></label>
