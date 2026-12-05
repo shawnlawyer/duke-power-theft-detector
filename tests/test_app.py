@@ -6318,15 +6318,17 @@ def test_affiliate_application_submits_on_the_marketing_site_with_csrf(tmp_path,
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
     monkeypatch.setitem(app.web_app.config, "CSRF_ENFORCE_TESTS", True)
+    monkeypatch.setattr(app, "AFFILIATE_FORM_MIN_SECONDS", 0)  # A person takes longer than a test to fill it in.
     visitor = app.web_app.test_client()
 
     page = visitor.get("/affiliate", base_url="https://homeenergywatch.com")
     form = lxml_html.fromstring(page.data).xpath('//form[contains(@action, "/affiliate/apply")]')[0]
     token = form.xpath('.//input[@name="_csrf_token"]/@value')[0]
+    stamp = form.xpath('.//input[@name="form_stamp"]/@value')[0]
     applied = visitor.post(
         form.get("action"),
         base_url="https://homeenergywatch.com",
-        data={"_csrf_token": token, "name": "Robin Referrer", "email": "robin@example.com", "note": "Neighborhood group"},
+        data={"_csrf_token": token, "form_stamp": stamp, "website": "", "name": "Robin Referrer", "email": "robin@example.com", "note": "Neighborhood group"},
     )
 
     assert applied.status_code == 302
@@ -6343,8 +6345,9 @@ def test_referral_share_kit_wraps_approved_art_in_the_partners_link(tmp_path, mo
     affiliate = app.create_affiliate_account("Pat Partner", "pat@example.com", "pat-abc123", "10", "paypal", "pat@example.com")
     marketing = app.web_app.test_client()
 
+    stamp = app.affiliate_form_serializer().dumps({"shown": int(time.time()) - 30})
     applied = marketing.post("/affiliate/apply", base_url="https://app.homeenergywatch.com", data={
-        "name": "Sam Sharer", "email": "sam@example.com", "note": "My blog"})
+        "name": "Sam Sharer", "email": "sam@example.com", "note": "My blog", "form_stamp": stamp})
     assert applied.status_code == 302 and applied.headers["Location"].endswith("/affiliate")
     sam = next(item for item in app.list_affiliate_accounts() if item["email"] == "sam@example.com")
     assert sam["status"] == "pending" and sam["application_note"] == "My blog"

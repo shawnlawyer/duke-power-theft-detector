@@ -1685,3 +1685,6 @@ body.hew-app {
    content width, not the 420px sign-in column with an empty 300px grid track. */
 .hew-app .signup-layout { display: block; width: 100%; max-width: 780px; margin: 0; padding: 0; }
 .hew-app .signup-layout .auth-block { width: 100%; max-width: none; }
+
+/* Spam trap on public forms: off-screen for people, still filled in by naive bots. */
+.hew-hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
