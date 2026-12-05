@@ -130,3 +130,53 @@ def test_only_admins_can_reject(env):
     assert response.status_code == 302 and "/login" in response.headers["Location"]
     assert applications()["someone@example.com"]["status"] == "pending"
     assert affiliate["id"]
+
+
+def test_admin_can_permanently_delete_applications_but_never_real_partners(env):
+    waiting = [app.create_affiliate_account(f"Bot {n}", f"bot{n}@example.com", f"bot-{n}", "10", status="pending") for n in range(3)]
+    junk = app.create_affiliate_account("Old Spam", "old@example.com", "old-spam", "10", status="pending")
+    app.reject_affiliate_applications([junk["id"]], 1)
+    partner = app.create_affiliate_account("Paid Partner", "paid@example.com", "paid-partner", "10", status="active")
+    admin = app.web_app.test_client()
+    sign_in(admin)
+
+    # Without the confirmation tick nothing is deleted.
+    refused = admin.post("/admin/affiliates/delete", base_url=APP, data={"affiliate_id": [waiting[0]["id"]]}, follow_redirects=True)
+    assert b"Delete permanently" in refused.data
+    assert len(applications()) == 5
+
+    one = admin.post("/admin/affiliates/delete", base_url=APP, data={"affiliate_id": [waiting[0]["id"]], "confirm_delete": "yes"}, follow_redirects=True)
+    assert b"Deleted 1 application." in one.data
+    assert "bot0@example.com" not in applications()
+
+    rejected = admin.post("/admin/affiliates/delete", base_url=APP, data={"scope": "all_rejected", "confirm_delete": "yes"}, follow_redirects=True)
+    assert b"Deleted 1 application." in rejected.data
+    assert "old@example.com" not in applications()
+
+    # A hand-picked id of an active partner is refused, even if someone tampers with the form.
+    tampered = admin.post("/admin/affiliates/delete", base_url=APP, data={"affiliate_id": [partner["id"], waiting[1]["id"]], "confirm_delete": "yes"}, follow_redirects=True)
+    assert b"Deleted 1 application. Kept 1 that already have a portal login or commissions." in tampered.data
+    assert applications()["paid@example.com"]["status"] == "active"
+
+    rest = admin.post("/admin/affiliates/delete", base_url=APP, data={"scope": "all_pending", "confirm_delete": "yes"}, follow_redirects=True)
+    assert b"Deleted 1 application." in rest.data
+    assert set(applications()) == {"paid@example.com"}
+
+
+def test_application_lists_are_paginated_newest_first(env):
+    for n in range(app.AFFILIATE_ADMIN_PAGE_SIZE + 5):
+        app.create_affiliate_account(f"Applicant {n:02d}", f"applicant{n:02d}@example.com", f"applicant-{n:02d}", "10", status="pending")
+    admin = app.web_app.test_client()
+    sign_in(admin)
+
+    first = admin.get("/admin/partners", base_url=APP).get_data(as_text=True)
+    assert f"Waiting for approval ({app.AFFILIATE_ADMIN_PAGE_SIZE + 5})" in first
+    assert f"1–{app.AFFILIATE_ADMIN_PAGE_SIZE} of {app.AFFILIATE_ADMIN_PAGE_SIZE + 5}" in first
+    assert "Page 1 of 2" in first and "waiting_page=2" in first
+    assert first.count('name="affiliate_id"') == app.AFFILIATE_ADMIN_PAGE_SIZE
+
+    second = admin.get("/admin/partners?waiting_page=2", base_url=APP).get_data(as_text=True)
+    assert "Page 2 of 2" in second
+    assert second.count('name="affiliate_id"') == 5
+    # Out-of-range pages land on the last real page instead of an empty list.
+    assert "Page 2 of 2" in admin.get("/admin/partners?waiting_page=99", base_url=APP).get_data(as_text=True)

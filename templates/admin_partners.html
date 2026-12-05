@@ -4,14 +4,24 @@
   <main class="app-layout section-page">
     <section class="section-block">
       <div class="section-header"><div><p class="section-kicker">Admin</p><h2>Affiliates</h2><p class="plain-note">Approve applications, send portal invites, and add affiliates yourself. The portal currently records qualifying initial-payment commissions. Renewal commissions and payouts are not available yet. Each affiliate signs in to their own portal with a username and password that are separate from customer and staff accounts.</p></div></div>
-      {% set pending = affiliates|selectattr('status', 'equalto', 'pending')|list %}
-      {% set rejected = affiliates|selectattr('status', 'equalto', 'rejected')|list %}
-      {% if pending %}
-        <h3>Waiting for approval ({{ pending|length }})</h3>
+      {% macro pager(info, param, label) %}
+        {% if info.pages > 1 %}
+          <nav class="table-pager" aria-label="{{ label }} pages">
+            <span>{{ info.first }}–{{ info.last }} of {{ info.total }}</span>
+            {% if info.page > 1 %}<a class="button-link" href="{{ url_for('admin_partners_page', **{param: info.page - 1}) }}">Previous</a>{% endif %}
+            <span>Page {{ info.page }} of {{ info.pages }}</span>
+            {% if info.page < info.pages %}<a class="button-link" href="{{ url_for('admin_partners_page', **{param: info.page + 1}) }}">Next</a>{% endif %}
+          </nav>
+        {% endif %}
+      {% endmacro %}
+
+      {% if pending_page.total %}
+        <h3>Waiting for approval ({{ pending_page.total }})</h3>
         <form id="affiliate-review" action="{{ url_for('admin_reject_affiliates') }}" method="post">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="waiting_page" value="{{ pending_page.page }}">
           <div class="table-wrap compact-table"><table><thead><tr><th><span class="visually-hidden">Select</span></th><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
-            {% for affiliate in pending %}
+            {% for affiliate in pending_page.rows %}
               <tr>
                 <td><input type="checkbox" name="affiliate_id" value="{{ affiliate.id }}" aria-label="Select {{ affiliate.name }}"></td>
                 <td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td>
@@ -21,17 +31,23 @@
               </tr>
             {% endfor %}
           </tbody></table></div>
+          {{ pager(pending_page, 'waiting_page', 'Waiting applications') }}
           <div class="button-row">
             <button type="submit" class="button-secondary">Reject selected</button>
-            <button type="submit" class="button-secondary" name="scope" value="all_pending">Reject all {{ pending|length }} waiting</button>
+            <button type="submit" class="button-secondary" name="scope" value="all_pending">Reject all {{ pending_page.total }} waiting</button>
           </div>
-          <p class="plain-note">Rejected applications are kept below, not deleted. No email is sent.</p>
+          <div class="danger-row">
+            <label class="check-row"><input type="checkbox" name="confirm_delete" value="yes"> Delete permanently (can't be undone)</label>
+            <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_delete_affiliates') }}">Delete selected</button>
+            <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_delete_affiliates') }}" name="scope" value="all_pending">Delete all {{ pending_page.total }} waiting</button>
+          </div>
+          <p class="plain-note">Reject keeps them in the Rejected list below. Delete removes them for good. No email is sent either way.</p>
         </form>
       {% endif %}
 
-      <h3>Active affiliates</h3>
+      <h3>Active affiliates{% if partner_page.total %} ({{ partner_page.total }}){% endif %}</h3>
       <div class="table-wrap compact-table"><table><thead><tr><th>Affiliate</th><th>Link</th><th>Rate</th><th>Portal</th><th>Commissions</th><th></th></tr></thead><tbody>
-        {% for affiliate in affiliates if affiliate.status not in ('pending', 'rejected') %}
+        {% for affiliate in partner_page.rows %}
           <tr>
             <td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td>
             <td><code>{{ request.url_root.rstrip('/') }}/r/{{ affiliate.slug }}</code></td>
@@ -44,15 +60,32 @@
           <tr><td colspan="6">No affiliates yet.</td></tr>
         {% endfor %}
       </tbody></table></div>
-      {% if rejected %}
-        <details class="rejected-applications">
-          <summary>Rejected applications ({{ rejected|length }})</summary>
-          <div class="table-wrap compact-table"><table><thead><tr><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
-            {% for affiliate in rejected %}
-              <tr><td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td><td>{{ affiliate.application_note or "Not given" }}</td><td>{{ (affiliate.created_at or "")[:10] }}</td>
-                <td><form action="{{ url_for('admin_restore_affiliate', affiliate_id=affiliate.id) }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button-secondary">Move back to waiting</button></form></td></tr>
-            {% endfor %}
-          </tbody></table></div>
+      {{ pager(partner_page, 'partner_page', 'Active affiliates') }}
+
+      {% if rejected_page.total %}
+        <details class="rejected-applications"{% if request.args.get('rejected_page') %} open{% endif %}>
+          <summary>Rejected applications ({{ rejected_page.total }})</summary>
+          <form action="{{ url_for('admin_delete_affiliates') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="rejected_page" value="{{ rejected_page.page }}">
+            <div class="table-wrap compact-table"><table><thead><tr><th><span class="visually-hidden">Select</span></th><th>Applicant</th><th>Where they'll share</th><th>Applied</th><th></th></tr></thead><tbody>
+              {% for affiliate in rejected_page.rows %}
+                <tr>
+                  <td><input type="checkbox" name="affiliate_id" value="{{ affiliate.id }}" aria-label="Select {{ affiliate.name }}"></td>
+                  <td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td>
+                  <td>{{ affiliate.application_note or "Not given" }}</td>
+                  <td>{{ (affiliate.created_at or "")[:10] }}</td>
+                  <td><button type="submit" class="button-secondary" formaction="{{ url_for('admin_restore_affiliate', affiliate_id=affiliate.id) }}">Move back to waiting</button></td>
+                </tr>
+              {% endfor %}
+            </tbody></table></div>
+            {{ pager(rejected_page, 'rejected_page', 'Rejected applications') }}
+            <div class="danger-row">
+              <label class="check-row"><input type="checkbox" name="confirm_delete" value="yes"> Delete permanently (can't be undone)</label>
+              <button type="submit" class="button-secondary danger">Delete selected</button>
+              <button type="submit" class="button-secondary danger" name="scope" value="all_rejected">Delete all {{ rejected_page.total }} rejected</button>
+            </div>
+          </form>
         </details>
       {% endif %}
     </section>

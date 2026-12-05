@@ -1282,6 +1282,55 @@ def reject_affiliate_applications(affiliate_ids: list[int], staff_user_id: int) 
     return rejected
 
 
+AFFILIATE_ADMIN_PAGE_SIZE = 25
+
+
+def paginate_list(items: list, page: int, per_page: int = AFFILIATE_ADMIN_PAGE_SIZE) -> dict[str, object]:
+    total = len(items)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(max(1, int(page or 1)), pages)
+    start = (page - 1) * per_page
+    return {
+        "rows": items[start:start + per_page],
+        "page": page,
+        "pages": pages,
+        "total": total,
+        "first": start + 1 if total else 0,
+        "last": min(start + per_page, total),
+    }
+
+
+def delete_affiliate_applications(affiliate_ids: list[int]) -> dict[str, int]:
+    """Permanently delete applications that never became partners.
+
+    Only waiting or rejected applications with no portal login and no commissions can go;
+    anything else is skipped so payout history and active partners are never lost.
+    """
+    ids = sorted({int(item) for item in affiliate_ids})
+    deleted = skipped = 0
+    with get_db_connection() as conn:
+        for affiliate_id in ids:
+            row = conn.execute(
+                """
+                SELECT affiliate_accounts.status,
+                       (SELECT COUNT(*) FROM affiliate_commissions WHERE affiliate_id = affiliate_accounts.id) AS commissions,
+                       (SELECT COUNT(*) FROM affiliate_users WHERE affiliate_id = affiliate_accounts.id) AS logins
+                FROM affiliate_accounts WHERE affiliate_accounts.id = ?
+                """,
+                (affiliate_id,),
+            ).fetchone()
+            if row is None:
+                continue
+            if row["status"] not in ("pending", "rejected") or int(row["commissions"] or 0) or int(row["logins"] or 0):
+                skipped += 1
+                continue
+            conn.execute("DELETE FROM affiliate_tokens WHERE affiliate_id = ?", (affiliate_id,))
+            conn.execute("DELETE FROM affiliate_accounts WHERE id = ?", (affiliate_id,))
+            deleted += 1
+        conn.commit()
+    return {"deleted": deleted, "skipped": skipped}
+
+
 def restore_affiliate_application(affiliate_id: int) -> bool:
     with get_db_connection() as conn:
         cursor = conn.execute(
@@ -17631,10 +17680,17 @@ def create_web_app() -> Flask:
         staff_user = require_admin_area()
         if not isinstance(staff_user, dict):
             return staff_user
+        affiliates = list_affiliates_for_admin()
+        newest_first = lambda items: sorted(items, key=lambda item: (str(item.get("created_at") or ""), int(item["id"])), reverse=True)
+        pending = newest_first([item for item in affiliates if item["status"] == "pending"])
+        rejected = newest_first([item for item in affiliates if item["status"] == "rejected"])
+        partners = [item for item in affiliates if item["status"] not in ("pending", "rejected")]
         return render_template(
             "admin_partners.html",
             staff_user=staff_user,
-            affiliates=list_affiliates_for_admin(),
+            pending_page=paginate_list(pending, parse_positive_int(request.args.get("waiting_page"), default=1)),
+            rejected_page=paginate_list(rejected, parse_positive_int(request.args.get("rejected_page"), default=1)),
+            partner_page=paginate_list(partners, parse_positive_int(request.args.get("partner_page"), default=1)),
             page_title="Affiliates",
         )
 
@@ -17673,6 +17729,39 @@ def create_web_app() -> Flask:
         record_audit_event("affiliate.rejected", actor_type="staff", actor_id=int(staff_user["id"]),
                            target_type="affiliate_account", metadata={"count": rejected})
         flash(f"Rejected {rejected} application{'s' if rejected != 1 else ''}. They're kept under Rejected, not deleted.")
+        return redirect(url_for("admin_partners_page"))
+
+    @app.post("/admin/affiliates/delete")
+    def admin_delete_affiliates():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        back = redirect(url_for("admin_partners_page", rejected_page=request.form.get("rejected_page") or None,
+                                waiting_page=request.form.get("waiting_page") or None))
+        if request.form.get("confirm_delete") != "yes":
+            flash("Tick \"Delete permanently\" first. Deleted applications can't be brought back.")
+            return back
+        scope = request.form.get("scope")
+        if scope in ("all_rejected", "all_pending"):
+            status = "rejected" if scope == "all_rejected" else "pending"
+            selected = [int(item["id"]) for item in list_affiliates_for_admin() if item["status"] == status]
+        else:
+            selected = []
+            for value in request.form.getlist("affiliate_id"):
+                try:
+                    selected.append(int(value))
+                except (TypeError, ValueError):
+                    continue
+        if not selected:
+            flash("Choose at least one application to delete.")
+            return back
+        result = delete_affiliate_applications(selected)
+        record_audit_event("affiliate.applications_deleted", actor_type="staff", actor_id=int(staff_user["id"]),
+                           target_type="affiliate_account", metadata=result)
+        message = f"Deleted {result['deleted']} application{'s' if result['deleted'] != 1 else ''}."
+        if result["skipped"]:
+            message += f" Kept {result['skipped']} that already have a portal login or commissions."
+        flash(message)
         return redirect(url_for("admin_partners_page"))
 
     @app.post("/admin/affiliates/<int:affiliate_id>/restore")
