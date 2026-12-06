@@ -282,6 +282,31 @@
 </section>
 {% endif %}
 
+{% if is_customer and current_section in ["all", "account"] and usage_alert_emails is defined and usage_alert_emails.enabled %}
+<section class="section-block" id="email-alerts">
+  <div class="section-header">
+    <div>
+      <p class="section-kicker">Email alerts</p>
+      <h2>Tell me when something needs a look</h2>
+      <p class="plain-note">These are off unless you turn them on. They go to {{ usage_alert_emails.email }} and apply to this electric account only. Each email has a link to stop it.</p>
+    </div>
+  </div>
+  <form class="account-form" action="{{ url_for('customer_alert_preferences') }}" method="post">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="account_number" value="{{ current_account.account_number }}">
+    <label class="checkbox-field">
+      <input type="checkbox" name="unusual_usage" value="yes" {% if usage_alert_emails.preferences.unusual_usage %}checked{% endif %}>
+      <span><strong>Unusual overnight use.</strong> When a night's readings are well above this home's usual pattern. At most one email a day. It is a prompt to look, not proof of theft, a meter fault or a billing error.</span>
+    </label>
+    <label class="checkbox-field">
+      <input type="checkbox" name="stale_data" value="yes" {% if usage_alert_emails.preferences.stale_data %}checked{% endif %}>
+      <span><strong>Data has stopped arriving.</strong> When no new readings have come in for {{ usage_alert_emails.stale_days }} days. One email each time it happens.</span>
+    </label>
+    <button type="submit" class="button-secondary">Save email alerts</button>
+  </form>
+</section>
+{% endif %}
+
 {% if not is_customer and current_section in ["all", "people"] %}
 <section class="section-block">
   <div class="section-header">

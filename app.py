@@ -75,6 +75,7 @@ import billing_support
 import ops_queue
 import signup_recovery
 import submit_guard
+import usage_alerts
 import audit_repair
 import coned_oru
 import national_grid
@@ -774,6 +775,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--send-affiliate-statements", action="store_true",
                         help="Email each affiliate last month's statement once (safe to run again) and exit")
     parser.add_argument("--statement-month", metavar="YYYY-MM", help="Month for --send-affiliate-statements (default: last month)")
+    parser.add_argument("--send-usage-alerts", action="store_true",
+                        help="Email the usage and missing-data alerts customers asked for (safe to run again) and exit")
     parser.add_argument("--finish-paid-signups", action="store_true",
                         help="Finish paid sign-ups whose account was never created (safe to run again) and exit")
     parser.add_argument("--audit-chain-report", action="store_true",
@@ -1175,6 +1178,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     submit_guard.ensure_tables(sys.modules[__name__], conn)
     billing_support.ensure_tables(sys.modules[__name__], conn)
     ops_queue.ensure_tables(sys.modules[__name__], conn)
+    usage_alerts.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -16087,6 +16091,12 @@ def create_web_app() -> Flask:
             "customer_data_authorization": scaffold["customer_data_authorization"],
             "has_active_data_authorization": scaffold["has_active_data_authorization"],
             "customer_passkeys": [row for row in list_passkey_credentials("customer", int(customer_user["id"])) if row["active"]],
+            "usage_alert_emails": {
+                "enabled": usage_alerts.enabled(sys.modules[__name__]),
+                "preferences": usage_alerts.preferences(sys.modules[__name__], int(customer_user["id"]), int(scaffold["account"]["id"])),
+                "stale_days": usage_alerts.stale_days(sys.modules[__name__]),
+                "email": str(customer_user["email"]),
+            },
             "account_notes": list_account_notes(
                 scaffold["account"]["account_number"],
                 {"kind": "customer", "user": customer_user},
@@ -17221,6 +17231,56 @@ def create_web_app() -> Flask:
         if not isinstance(customer_user, dict):
             return customer_user
         return render_customer_setup_page(customer_user, "Account", "account")
+
+    @app.post("/customer/alerts")
+    def customer_alert_preferences():
+        """Turn email alerts on or off for one electric account. Each login chooses for itself."""
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        api = sys.modules[__name__]
+        account_number = (request.form.get("account_number") or "").strip()
+        account = find_account(account_number) if customer_has_account_access(str(customer_user["email"]), account_number) else None
+        if account is None:
+            abort(404)
+        back = url_for("customer_account_page", account_number=account_number)
+        if not usage_alerts.enabled(api):
+            flash("Email alerts are not available yet.")
+            return redirect(back)
+        change = usage_alerts.save_preferences(
+            api, int(customer_user["id"]), int(account["id"]),
+            {kind: request.form.get(kind) == "yes" for kind in usage_alerts.KINDS},
+        )
+        record_audit_event(
+            "customer.alert_preferences_updated",
+            actor_type="customer",
+            actor_id=int(customer_user["id"]),
+            account_number=account_number,
+            target_type="customer_user",
+            target_id=customer_user["id"],
+            metadata=change["after"],
+        )
+        flash("Email alerts saved." if any(change["after"].values()) else "Email alerts are off for this account.")
+        return redirect(back)
+
+    @app.route("/alerts/unsubscribe", methods=["GET", "POST"])
+    def usage_alert_unsubscribe():
+        """The link at the bottom of an alert email. Works without signing in, for that one kind of email only."""
+        api = sys.modules[__name__]
+        token = (request.values.get("token") or "").strip()
+        target = usage_alerts.read_unsubscribe_token(api, token)
+        done = False
+        if request.method == "POST" and target is not None:
+            usage_alerts.unsubscribe(api, token)
+            record_audit_event(
+                "customer.alert_unsubscribed", actor_type="customer", actor_id=int(target["customer_user_id"]),
+                target_type="customer_user", target_id=int(target["customer_user_id"]), metadata={"kind": target["kind"]},
+            )
+            done = True
+        return render_template(
+            "alert_unsubscribe.html", page_title="Email alerts", token=token, valid=target is not None, done=done,
+            kind_label={"unusual_usage": "unusual overnight use", "stale_data": "missing data"}.get((target or {}).get("kind", ""), ""),
+        ), (200 if target is not None else 400)
 
     @app.get("/customer/admin")
     def customer_admin_page():
@@ -20536,6 +20596,18 @@ def main() -> None:
 
     if args.xcel_process_queue:
         print(json.dumps(xcel.process_fetch_queue(sys.modules[__name__])))
+        return
+
+    if args.send_usage_alerts:
+        try:
+            ensure_data_dirs()
+            alert_result = usage_alerts.run(sys.modules[__name__])
+        except Exception as exc:
+            print(f"Error sending usage alerts: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(alert_result, sort_keys=True))
+        if alert_result["failed"]:
+            sys.exit(1)
         return
 
     if args.finish_paid_signups:
