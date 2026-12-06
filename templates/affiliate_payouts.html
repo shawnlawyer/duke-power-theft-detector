@@ -36,7 +36,8 @@
       <div class="hew-table-wrap"><table><thead><tr><th>Date</th><th>Amount</th><th>Status</th></tr></thead><tbody>
         {% for item in payouts %}
           <tr><td>{{ item.date }}</td><td>{{ format_cents(item.amount, item.currency) }}</td>
-              <td>{% if item.status == 'sent' %}Sent to your Stripe balance{% elif item.status == 'processing' %}Sending{% else %}Approved, not sent yet{% endif %}</td></tr>
+              <td>{% if item.status == 'sent' %}Sent to your Stripe balance{% elif item.status == 'processing' %}Sending{% else %}Approved, not sent yet{% endif %}
+                {% if item.reversed_amount %}<div class="hew-muted">{{ format_cents(item.reversed_amount, item.currency) }} of this was later taken back out of your Stripe balance. Contact us if you were not expecting that.</div>{% endif %}</td></tr>
         {% endfor %}
       </tbody></table></div>
       <p class="hew-muted">"Sent" means the money reached your Stripe balance. When it reaches your bank depends on Stripe's payout schedule for your account.</p>
@@ -44,4 +45,16 @@
       <p class="hew-muted">Nothing has been paid out yet.</p>
     {% endif %}
   </section>
+  {% if bank_payouts %}
+    <section class="hew-card hew-affiliate-table">
+      <h2>From Stripe to your bank</h2>
+      <div class="hew-table-wrap"><table><thead><tr><th>Expected at your bank</th><th>Amount</th><th>Status</th></tr></thead><tbody>
+        {% for item in bank_payouts %}
+          <tr><td>{{ item.arrival_date or "Not given" }}</td><td>{{ format_cents(item.amount, item.currency) }}</td>
+              <td>{{ item.status_label }}{% if item.status == 'failed' %}<div class="hew-muted">{{ item.failure_message or "Stripe could not pay your bank." }} Check your bank details in your Stripe payout setup.</div>{% endif %}</td></tr>
+        {% endfor %}
+      </tbody></table></div>
+      <p class="hew-muted">Stripe makes these payments, not us. The dates are Stripe's estimates.</p>
+    </section>
+  {% endif %}
 {% endblock %}

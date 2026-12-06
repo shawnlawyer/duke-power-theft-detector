@@ -86,7 +86,24 @@
             <tr>
               <td>{{ payout.approved_at[:10] }}</td>
               <td>{{ format_cents(payout.amount, payout.currency) }}{% if not payout.livemode %} <span class="pill">Test</span>{% endif %}</td>
-              <td>{{ payout.status_label }}{% if payout.failure_message %}<div class="table-note">{{ payout.failure_message }}</div>{% endif %}</td>
+              <td>{{ payout.status_label }}{% if payout.failure_message %}<div class="table-note">{{ payout.failure_message }}</div>{% endif %}
+                {% for reversal in payout.reversals %}
+                  <div class="table-note">
+                    <strong>Stripe took back {{ format_cents(reversal.amount, reversal.currency) }} of this transfer.</strong>
+                    {% if reversal.decision == 'payable_again' %}You marked it as owed again; it is in their next payout.
+                    {% elif reversal.decision == 'kept' %}You marked it as an intended take-back.
+                    {% elif is_owner %}
+                      Reversals are made by hand in Stripe, so this page cannot tell why. Choose one:
+                      <form action="{{ url_for('admin_affiliate_reversal_decide') }}" method="post" class="inline-form">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="affiliate_id" value="{{ affiliate.id }}">
+                        <input type="hidden" name="reversal_id" value="{{ reversal.stripe_reversal_id }}">
+                        <button type="submit" name="decision" value="payable_again" class="button-secondary">It was a mistake: owe it again</button>
+                        <button type="submit" name="decision" value="kept" class="button-secondary">It was intended: nothing owed</button>
+                      </form>
+                    {% else %}The Owner needs to decide whether it is owed again.{% endif %}
+                  </div>
+                {% endfor %}</td>
               <td>{% if payout.stripe_transfer_id %}<code>{{ payout.stripe_transfer_id }}</code>{% endif %}</td>
               <td>
                 {% if is_owner and payout.status in ('approved', 'failed') %}
@@ -113,6 +130,16 @@
                 {% endif %}
               </td>
             </tr>
+          {% endfor %}
+        </tbody></table></div>
+      {% endif %}
+      {% if bank_payouts %}
+        <h3>Stripe's payments to their bank</h3>
+        <p class="plain-note">Stripe pays the partner's bank from their Stripe balance on its own schedule. This is what Stripe has reported; nothing here can be changed from this page.</p>
+        <div class="table-wrap compact-table"><table><thead><tr><th>Expected at bank</th><th>Amount</th><th>Status</th></tr></thead><tbody>
+          {% for item in bank_payouts %}
+            <tr><td>{{ item.arrival_date or "Not given" }}</td><td>{{ format_cents(item.amount, item.currency) }}</td>
+                <td>{{ item.status_label }}{% if item.failure_message %}<div class="table-note">{{ item.failure_message }}</div>{% endif %}</td></tr>
           {% endfor %}
         </tbody></table></div>
       {% endif %}
