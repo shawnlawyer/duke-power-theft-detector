@@ -13,6 +13,15 @@
     <p class="hew-muted">To change your name or email, contact {{ support_email }}.</p>
   </section>
   <section class="hew-card hew-affiliate-auth-inline">
+    <h2>Your link name</h2>
+    <p class="hew-muted">Your link is <code>/r/{{ affiliate_user.slug }}</code>. Pick a name people will recognize. Links you've already shared keep working.</p>
+    <form class="hew-form" method="post" action="{{ url_for('affiliate_link_name') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label><span>New link name</span><input name="link_name" required minlength="3" maxlength="40" pattern="[a-z0-9][a-z0-9-]+[a-z0-9]" value="{{ affiliate_user.slug }}" autocapitalize="none" spellcheck="false"></label>
+      <button class="hew-btn hew-btn-outline" type="submit">Save link name</button>
+    </form>
+  </section>
+  <section class="hew-card hew-affiliate-auth-inline">
     <h2>Change password</h2>
     <form class="hew-form" method="post">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">

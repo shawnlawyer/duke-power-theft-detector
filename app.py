@@ -1122,6 +1122,25 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
             FOREIGN KEY(affiliate_id) REFERENCES affiliate_accounts(id)
         )
     """)
+    commission_columns = table_columns(conn, "affiliate_commissions")
+    if "source_tag" not in commission_columns:
+        conn.execute("ALTER TABLE affiliate_commissions ADD COLUMN source_tag TEXT")
+    # Daily click totals per link. Counts only: no visitor details are kept.
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS affiliate_clicks (
+            id {id_type}, affiliate_id {numeric_type} NOT NULL, source_tag TEXT NOT NULL DEFAULT '',
+            click_date TEXT NOT NULL, clicks {numeric_type} NOT NULL DEFAULT 0,
+            UNIQUE(affiliate_id, source_tag, click_date),
+            FOREIGN KEY(affiliate_id) REFERENCES affiliate_accounts(id)
+        )
+    """)
+    # Earlier link names keep working after a partner renames their link.
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS affiliate_slug_aliases (
+            slug TEXT PRIMARY KEY, affiliate_id {numeric_type} NOT NULL, created_at TEXT NOT NULL,
+            FOREIGN KEY(affiliate_id) REFERENCES affiliate_accounts(id)
+        )
+    """)
     conn.execute(f"""
         CREATE TABLE IF NOT EXISTS affiliate_tokens (
             id {id_type}, affiliate_id {numeric_type} NOT NULL, purpose TEXT NOT NULL,
@@ -1143,7 +1162,143 @@ def get_affiliate_by_slug(slug: str | None) -> dict[str, object] | None:
         return None
     with get_db_connection() as conn:
         row = conn.execute("SELECT * FROM affiliate_accounts WHERE slug = ? AND status = 'active'", (normalized,)).fetchone()
+        if row is None:
+            row = conn.execute(
+                """SELECT affiliate_accounts.* FROM affiliate_slug_aliases
+                   JOIN affiliate_accounts ON affiliate_accounts.id = affiliate_slug_aliases.affiliate_id
+                   WHERE affiliate_slug_aliases.slug = ? AND affiliate_accounts.status = 'active'""",
+                (normalized,),
+            ).fetchone()
     return dict(row) if row else None
+
+
+REFERRAL_COOKIE = "hew_ref"
+REFERRAL_COOKIE_DAYS = 60
+REFERRAL_COOKIE_SALT = "hew-referral-attribution-v1"
+REFERRAL_LANDINGS = (("home", "Home page"), ("pricing", "Pricing"), ("signup", "Sign-up form"))
+REFERRAL_BOT_PATTERN = re.compile(r"bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|monitor|curl|wget|python-requests|headless", re.IGNORECASE)
+AFFILIATE_SLUG_RESERVED = {"admin", "api", "app", "apply", "affiliate", "affiliates", "help", "home", "kit", "login", "pricing", "signup", "support", "staff", "www"}
+AFFILIATE_SLUG_ALIAS_LIMIT = 5
+
+
+def clean_referral_tag(value: object) -> str:
+    """A partner's own label for where a link was posted, e.g. 'facebook' or 'flyer'."""
+    return re.sub(r"[^a-z0-9-]", "", str(value or "").strip().lower().replace(" ", "-").replace("_", "-"))[:30].strip("-")
+
+
+def referral_serializer():
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(get_app_secret(), salt=REFERRAL_COOKIE_SALT)
+
+
+def referral_cookie_domain(host: str | None) -> str | None:
+    """Share the referral cookie between the marketing site and the app when they are sibling hosts."""
+    normalized = normalize_host(host)
+    for marketing_host in get_marketing_hosts():
+        parent = marketing_host[4:] if marketing_host.startswith("www.") else marketing_host
+        if "." in parent and (normalized == parent or normalized.endswith("." + parent)):
+            return "." + parent
+    return None
+
+
+def set_referral_cookie(response, affiliate: dict[str, object], tag: str = ""):
+    """Remember the most recent partner link a visitor clicked, for 60 days."""
+    response.set_cookie(
+        REFERRAL_COOKIE,
+        referral_serializer().dumps({"s": str(affiliate["slug"]), "t": tag}),
+        max_age=REFERRAL_COOKIE_DAYS * 24 * 60 * 60,
+        secure=request.is_secure, httponly=True, samesite="Lax",
+        domain=referral_cookie_domain(request.host), path="/",
+    )
+    return response
+
+
+def current_referral() -> tuple[str, str]:
+    """(partner link name, source label) credited for this visitor, or ('', '')."""
+    if not has_request_context():
+        return "", ""
+    raw = request.cookies.get(REFERRAL_COOKIE)
+    if raw:
+        try:
+            claims = referral_serializer().loads(raw, max_age=REFERRAL_COOKIE_DAYS * 24 * 60 * 60)
+            slug = str(claims.get("s") or "")
+            if slug:
+                return slug, clean_referral_tag(claims.get("t"))
+        except Exception:
+            pass
+    return str(session.get("affiliate_slug") or ""), clean_referral_tag(session.get("affiliate_tag"))
+
+
+def record_affiliate_click(affiliate_id: int, tag: str = "") -> None:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with get_db_connection() as conn:
+        conn.execute(
+            """INSERT INTO affiliate_clicks (affiliate_id, source_tag, click_date, clicks) VALUES (?, ?, ?, 1)
+               ON CONFLICT(affiliate_id, source_tag, click_date) DO UPDATE SET clicks = affiliate_clicks.clicks + 1""",
+            (int(affiliate_id), tag, today),
+        )
+        conn.commit()
+
+
+def affiliate_click_summary(affiliate_id: int, days: int = 30) -> dict[str, object]:
+    since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """SELECT source_tag, SUM(clicks) AS total, SUM(CASE WHEN click_date >= ? THEN clicks ELSE 0 END) AS recent
+               FROM affiliate_clicks WHERE affiliate_id = ? GROUP BY source_tag ORDER BY total DESC, source_tag""",
+            (since, int(affiliate_id)),
+        ).fetchall()
+        signups = conn.execute(
+            "SELECT COALESCE(source_tag, '') AS source_tag, COUNT(DISTINCT customer_user_id) AS customers FROM affiliate_commissions WHERE affiliate_id = ? GROUP BY COALESCE(source_tag, '')",
+            (int(affiliate_id),),
+        ).fetchall()
+    customers = {str(row["source_tag"] or ""): int(row["customers"] or 0) for row in signups}
+    sources = [
+        {"tag": str(row["source_tag"] or ""), "label": str(row["source_tag"] or "") or "Main link",
+         "total": int(row["total"] or 0), "recent": int(row["recent"] or 0), "customers": customers.pop(str(row["source_tag"] or ""), 0)}
+        for row in rows
+    ]
+    sources += [{"tag": tag, "label": tag or "Main link", "total": 0, "recent": 0, "customers": count} for tag, count in sorted(customers.items())]
+    return {"days": days, "total": sum(item["total"] for item in sources), "recent": sum(item["recent"] for item in sources), "sources": sources}
+
+
+def build_referral_link(base_url: str, slug: str, landing: str = "home", tag: str = "") -> str:
+    params = {}
+    if landing in ("pricing", "signup"):
+        params["to"] = landing
+    if tag:
+        params["src"] = tag
+    return build_absolute_url(base_url, f"/r/{slug}") + (f"?{urlencode(params)}" if params else "")
+
+
+def rename_affiliate_slug(affiliate_id: int, new_slug: str) -> str:
+    """Give a partner the link name they chose. Their earlier names keep working."""
+    slug = (new_slug or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])", slug):
+        raise ValueError("Use 3 to 40 lowercase letters, numbers or hyphens, starting and ending with a letter or number.")
+    if slug in AFFILIATE_SLUG_RESERVED:
+        raise ValueError("That name is reserved. Please choose another.")
+    timestamp = timestamp_now()
+    with get_db_connection() as conn:
+        current = conn.execute("SELECT slug FROM affiliate_accounts WHERE id = ?", (int(affiliate_id),)).fetchone()
+        if current is None:
+            raise ValueError("That affiliate no longer exists.")
+        old_slug = str(current["slug"])
+        if slug == old_slug:
+            return slug
+        taken = conn.execute("SELECT id FROM affiliate_accounts WHERE slug = ? AND id <> ?", (slug, int(affiliate_id))).fetchone()
+        alias = conn.execute("SELECT affiliate_id FROM affiliate_slug_aliases WHERE slug = ?", (slug,)).fetchone()
+        if taken is not None or (alias is not None and int(alias["affiliate_id"]) != int(affiliate_id)):
+            raise ValueError("That link name is already taken. Please choose another.")
+        used = conn.execute("SELECT COUNT(*) AS total FROM affiliate_slug_aliases WHERE affiliate_id = ?", (int(affiliate_id),)).fetchone()
+        if alias is None and int(used["total"] or 0) >= AFFILIATE_SLUG_ALIAS_LIMIT:
+            raise ValueError(f"You've changed your link name {AFFILIATE_SLUG_ALIAS_LIMIT} times. Contact {SUPPORT_EMAIL} to change it again.")
+        # Going back to an earlier name of your own frees that alias; the name you leave becomes one.
+        conn.execute("DELETE FROM affiliate_slug_aliases WHERE slug = ?", (slug,))
+        conn.execute("INSERT INTO affiliate_slug_aliases (slug, affiliate_id, created_at) VALUES (?, ?, ?)", (old_slug, int(affiliate_id), timestamp))
+        conn.execute("UPDATE affiliate_accounts SET slug = ?, updated_at = ? WHERE id = ?", (slug, timestamp, int(affiliate_id)))
+        conn.commit()
+    return slug
 
 
 AFFILIATE_PAYOUT_METHODS = ("", "paypal", "venmo", "other")
@@ -1160,13 +1315,15 @@ def create_affiliate_account(name: str, email: str, slug: str, commission_percen
     timestamp = timestamp_now()
     with get_db_connection() as conn:
         status = clean_choice(status, "status", ("active", "pending"))
+        if conn.execute("SELECT 1 FROM affiliate_slug_aliases WHERE slug = ?", (normalized_slug,)).fetchone() is not None:
+            raise ValueError("That referral code is already in use.")
         conn.execute("INSERT INTO affiliate_accounts (slug, name, email, commission_percent, status, payout_method, payout_destination, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (normalized_slug, name.strip(), clean_email(email), percent, status, payout_method.strip().lower(), payout_destination.strip(), timestamp, timestamp))
         conn.commit()
         row = conn.execute("SELECT * FROM affiliate_accounts WHERE slug = ?", (normalized_slug,)).fetchone()
     return dict(row)
 
 
-def record_affiliate_commission(affiliate: dict[str, object], event_id: str, customer_user_id: int | None, gross_amount: int, currency: str, reference: str | None = None) -> None:
+def record_affiliate_commission(affiliate: dict[str, object], event_id: str, customer_user_id: int | None, gross_amount: int, currency: str, reference: str | None = None, source_tag: str = "") -> None:
     if int(gross_amount or 0) <= 0:
         return  # No commission on $0 payments.
     percent = float(affiliate.get("commission_percent") or 0)
@@ -1177,7 +1334,7 @@ def record_affiliate_commission(affiliate: dict[str, object], event_id: str, cus
             customer = conn.execute("SELECT email FROM customer_users WHERE id = ?", (customer_user_id,)).fetchone()
             if customer is not None and clean_email(str(customer["email"])) == clean_email(str(affiliate.get("email") or "")):
                 return  # No self-referrals.
-        conn.execute("INSERT INTO affiliate_commissions (affiliate_id, customer_user_id, stripe_event_id, stripe_reference, gross_amount, commission_percent, commission_amount, currency, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(stripe_event_id) DO NOTHING", (affiliate["id"], customer_user_id, event_id, reference, gross_amount, percent, amount, currency.upper(), timestamp, timestamp))
+        conn.execute("INSERT INTO affiliate_commissions (affiliate_id, customer_user_id, stripe_event_id, stripe_reference, gross_amount, commission_percent, commission_amount, currency, status, source_tag, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) ON CONFLICT(stripe_event_id) DO NOTHING", (affiliate["id"], customer_user_id, event_id, reference, gross_amount, percent, amount, currency.upper(), clean_referral_tag(source_tag) or None, timestamp, timestamp))
         conn.commit()
 
 
@@ -6688,9 +6845,12 @@ def build_stripe_metadata(customer_user: dict[str, object], plan: dict[str, obje
         "billing_interval": str(plan["billing_interval"]),
         "reference": f"customer_billing:{customer_user_id}:{plan['id']}",
     }
-    affiliate_slug = str(session.get("affiliate_slug") or "") if has_request_context() else ""
-    if affiliate_slug and get_affiliate_by_slug(affiliate_slug):
-        metadata["affiliate_slug"] = affiliate_slug
+    affiliate_slug, affiliate_tag = current_referral()
+    referring_affiliate = get_affiliate_by_slug(affiliate_slug) if affiliate_slug else None
+    if referring_affiliate:
+        metadata["affiliate_slug"] = str(referring_affiliate["slug"])
+        if affiliate_tag:
+            metadata["affiliate_tag"] = affiliate_tag
     return metadata
 
 
@@ -7033,6 +7193,7 @@ def handle_stripe_event(event: object) -> None:
                 amount,
                 extract_stripe_currency(event_object) or "usd",
                 resolve_stripe_payment_reference(event_object),
+                source_tag=str(metadata.get("affiliate_tag") or ""),
             )
         return
 
@@ -15032,7 +15193,9 @@ def create_web_app() -> Flask:
             dashboard=affiliate_dashboard(int(affiliate_user["affiliate_id"])),
             statuses=AFFILIATE_COMMISSION_STATUSES,
             referral_url=build_absolute_url(build_public_base_url(request.url_root), f"/r/{affiliate_user['slug']}"),
+            clicks=affiliate_click_summary(int(affiliate_user["affiliate_id"])),
             format_cents=format_cents,
+            referral_days=REFERRAL_COOKIE_DAYS,
         )
 
     @app.get("/affiliates/share")
@@ -15040,12 +15203,54 @@ def create_web_app() -> Flask:
         affiliate_user = require_affiliate_user()
         if not isinstance(affiliate_user, dict):
             return affiliate_user
+        link_landing = request.args.get("to") if request.args.get("to") in ("pricing", "signup") else "home"
+        link_label = clean_referral_tag(request.args.get("label"))
         return render_affiliate(
             "affiliate_share.html",
             page_title="Share kit",
             referral_url=build_absolute_url(build_public_base_url(request.url_root), f"/r/{affiliate_user['slug']}"),
             share_items=referral_share_items(str(affiliate_user["slug"])),
+            landings=REFERRAL_LANDINGS,
+            link_landing=link_landing,
+            link_label=link_label,
+            built_link=build_referral_link(build_public_base_url(request.url_root), str(affiliate_user["slug"]), link_landing, link_label),
         )
+
+    @app.get("/affiliates/qr.svg")
+    def affiliate_qr_code():
+        """A printable QR code for the partner's own link (optionally labelled, e.g. 'flyer')."""
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        import qrcode.image.svg
+        landing = request.args.get("to") if request.args.get("to") in ("pricing", "signup") else "home"
+        link = build_referral_link(build_public_base_url(request.url_root), str(affiliate_user["slug"]), landing, clean_referral_tag(request.args.get("label")))
+        qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=12, border=4)
+        qr.add_data(link)
+        qr.make(fit=True)
+        buffer = io.BytesIO()
+        qr.make_image(image_factory=qrcode.image.svg.SvgPathImage).save(buffer)
+        response = make_response(buffer.getvalue())
+        response.headers["Content-Type"] = "image/svg+xml"
+        response.headers["Cache-Control"] = "no-store"
+        if request.args.get("download"):
+            response.headers["Content-Disposition"] = 'attachment; filename="home-energy-watch-referral-qr.svg"'
+        return response
+
+    @app.post("/affiliates/link-name")
+    def affiliate_link_name():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        try:
+            new_slug = rename_affiliate_slug(int(affiliate_user["affiliate_id"]), request.form.get("link_name") or "")
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for("affiliate_account_page"))
+        record_audit_event("affiliate.link_renamed", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                           target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
+        flash(f"Your link is now /r/{new_slug}. Your earlier link still works.")
+        return redirect(url_for("affiliate_account_page"))
 
     @app.get("/affiliates/payouts")
     def affiliate_payouts_page():
@@ -15099,6 +15304,18 @@ def create_web_app() -> Flask:
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
+    def note_referral_click(affiliate: dict[str, object]) -> str:
+        """Remember the partner for this visitor and count the click. Returns the link's source label."""
+        tag = clean_referral_tag(request.args.get("src"))
+        session["affiliate_slug"] = str(affiliate["slug"])
+        session["affiliate_tag"] = tag
+        if request.method == "GET" and not REFERRAL_BOT_PATTERN.search(request.headers.get("User-Agent") or "bot"):
+            try:
+                record_affiliate_click(int(affiliate["id"]), tag)
+            except Exception as exc:  # Counting must never break the link.
+                log_handled_exception("affiliate.click_count_failed", exc)
+        return tag
+
     @app.get("/r/<slug>/<art_slug>")
     def affiliate_referral_art(slug: str, art_slug: str):
         """A shared post: social sites read the image and wording; people continue to sign-up."""
@@ -15106,23 +15323,33 @@ def create_web_app() -> Flask:
         art = next((item for item in REFERRAL_ART if item["slug"] == art_slug), None)
         if affiliate is None or art is None:
             return redirect(url_for("customer_signup"))
-        session["affiliate_slug"] = str(affiliate["slug"])
+        tag = note_referral_click(affiliate)
         marketing_base_url = build_marketing_base_url(request.url_root)
-        return render_template(
+        response = make_response(render_template(
             "referral_landing.html",
             art=art,
             share_url=build_absolute_url(build_public_base_url(request.url_root), request.path),
             image_url=build_absolute_url(marketing_base_url, url_for("static", filename=art["image"])),
             continue_url=url_for("customer_signup"),
             post_description=f"{art['line']} {REFERRAL_POST_TAIL}",
-        )
+        ))
+        return set_referral_cookie(response, affiliate, tag)
 
     @app.get("/r/<slug>")
     def affiliate_referral(slug: str):
+        landing = request.args.get("to") if request.args.get("to") in ("pricing", "signup") else "home"
+        if landing == "signup":
+            target = url_for("customer_signup")
+        elif landing == "pricing":
+            target = build_absolute_url(build_marketing_base_url(request.url_root), url_for("pricing_page"))
+        else:
+            target = build_marketing_base_url(request.url_root) + "/"
+        response = redirect(target)
         affiliate = get_affiliate_by_slug(slug)
         if affiliate is not None:
-            session["affiliate_slug"] = str(affiliate["slug"])
-        return redirect(url_for("customer_signup"))
+            set_referral_cookie(response, affiliate, note_referral_click(affiliate))
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     def build_staff_account_context(page_title: str, setup_section: str | None = None) -> dict[str, object]:
         ensure_data_dirs()
@@ -15633,7 +15860,8 @@ def create_web_app() -> Flask:
             "evidence_remote_hash": request_remote_hash(),
             "evidence_user_agent_hash": request_user_agent_hash(),
             "authenticated_customer_user_id": authenticated_customer_user_id,
-            "affiliate_slug": str(session.get("affiliate_slug") or ""),
+            "affiliate_slug": current_referral()[0],
+            "affiliate_tag": current_referral()[1],
             "checkout_session_id": "cs_" + "x" * 64,
         }
         save_pending_signup(pending)  # Size check before anything reaches Stripe.
@@ -15761,6 +15989,7 @@ def create_web_app() -> Flask:
                 amount,
                 extract_stripe_currency(session_obj) or "usd",
                 resolve_stripe_payment_reference(session_obj),
+                source_tag=str(pending.get("affiliate_tag") or ""),
             )
         record_signup_events(customer_user, account, billing)
         record_audit_event(

@@ -1695,3 +1695,11 @@ body.hew-app {
 .check-row { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
 .rejected-applications { margin-top: 20px; }
 .rejected-applications > summary { cursor: pointer; font-weight: 600; }
+
+/* Affiliate portal: tracked-link builder and QR code. */
+.hew-link-builder { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 14px; align-items: end; margin: 14px 0 18px; }
+.hew-built-link { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: space-between; padding-top: 16px; border-top: 1px solid var(--hew-line-strong); }
+.hew-built-link code { overflow-wrap: anywhere; }
+.hew-qr { margin: 0; display: flex; align-items: center; gap: 14px; font-size: 0.9rem; color: var(--hew-ink-2); }
+.hew-qr img { background: #fff; border: 1px solid var(--hew-line-strong); border-radius: 8px; }
+@media (max-width: 640px) { .hew-link-builder { grid-template-columns: 1fr; } }

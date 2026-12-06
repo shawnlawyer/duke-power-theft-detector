@@ -6395,7 +6395,8 @@ def test_plain_referral_link_sets_credit_and_reaches_signup(tmp_path, monkeypatc
     app.create_affiliate_account("Pat Partner", "pat@example.com", "pat-abc123", "10")
     client = app.web_app.test_client()
     response = client.get("/r/pat-abc123", base_url="https://app.homeenergywatch.com")
-    assert response.status_code == 302 and response.headers["Location"].endswith("/signup")
+    assert response.status_code == 302 and response.headers["Location"] == "https://homeenergywatch.com/"
+    assert client.get("/r/pat-abc123?to=signup", base_url="https://app.homeenergywatch.com").headers["Location"].endswith("/signup")
     with client.session_transaction(base_url="https://app.homeenergywatch.com") as flask_session:
         assert flask_session["affiliate_slug"] == "pat-abc123"
 
