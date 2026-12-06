@@ -9,6 +9,9 @@
     </div>
   </div>
 
+  {% if affiliate_user.status == 'paused' %}
+    <div class="hew-flash" role="status">Your partnership is paused, so your link isn't earning commissions right now. Your history is still here. Questions? Contact {{ support_email }}.</div>
+  {% endif %}
   <section class="hew-card hew-kit-link">
     <div>
       <span class="hew-eyebrow">Your referral link</span>

@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <main class="app-layout section-page">
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker"><a class="inline-link" href="{{ url_for('admin_partners_page') }}">Affiliates</a></p>
+          <h2>{{ affiliate.name }} <span class="pill">{{ affiliate.status|capitalize }}</span></h2>
+          <p class="plain-note">{{ affiliate.email }}{% if affiliate.application_note %} · Shares on: {{ affiliate.application_note }}{% endif %}</p>
+        </div>
+      </div>
+
+      <dl class="detail-facts">
+        <div><dt>Link</dt><dd><code>{{ referral_url }}</code></dd></div>
+        <div><dt>Portal sign-in</dt><dd>{% if affiliate.username %}{{ affiliate.username }} (last sign-in {{ (affiliate.last_login_at or "never")[:10] }}){% else %}Not set up{% endif %}</dd></div>
+        <div><dt>Joined</dt><dd>{{ (affiliate.approved_at or affiliate.created_at or "")[:10] }}</dd></div>
+        <div><dt>Clicks</dt><dd>{{ clicks.recent }} in the last {{ clicks.days }} days, {{ clicks.total }} in all</dd></div>
+        <div><dt>Customers referred</dt><dd>{{ dashboard.referred_customers }}</dd></div>
+      </dl>
+
+      {% if affiliate.status in ('active', 'paused', 'ended') %}
+        <div class="detail-actions">
+          <form action="{{ url_for('admin_affiliate_rate', affiliate_id=affiliate.id) }}" method="post" class="inline-form">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <label><span>Commission rate (%)</span><input name="commission_percent" type="number" min="0" max="100" step="0.5" value="{{ '%g' % affiliate.commission_percent|float }}" required></label>
+            <button type="submit" class="button-secondary">Save rate</button>
+          </form>
+          <form action="{{ url_for('admin_affiliate_status', affiliate_id=affiliate.id) }}" method="post" class="inline-form">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            {% if affiliate.status == 'active' %}
+              <button type="submit" class="button-secondary" name="move" value="pause">Pause</button>
+              <button type="submit" class="button-secondary danger" name="move" value="end">End partnership</button>
+            {% elif affiliate.status == 'paused' %}
+              <button type="submit" name="move" value="resume">Resume</button>
+              <button type="submit" class="button-secondary danger" name="move" value="end">End partnership</button>
+            {% else %}
+              <button type="submit" name="move" value="resume">Make active again</button>
+            {% endif %}
+          </form>
+        </div>
+        <p class="plain-note">A new rate applies to future payments only. Paused: the link earns nothing, but they can still sign in and see their history. Ended: the link earns nothing and they are signed out. Commissions already recorded are always kept.</p>
+      {% else %}
+        <p class="plain-note">This is an application, not a partner yet. Approve or reject it from the <a class="inline-link" href="{{ url_for('admin_partners_page') }}">Affiliates list</a>.</p>
+      {% endif %}
+    </section>
+
+    {% if clicks.sources %}
+      <section class="section-block">
+        <div class="section-header"><div><p class="section-kicker">Links</p><h2>Where clicks come from</h2></div></div>
+        <div class="table-wrap compact-table"><table><thead><tr><th>Link</th><th>Clicks, last {{ clicks.days }} days</th><th>All clicks</th><th>Customers</th></tr></thead><tbody>
+          {% for source in clicks.sources %}<tr><td>{{ source.label }}</td><td>{{ source.recent }}</td><td>{{ source.total }}</td><td>{{ source.customers }}</td></tr>{% endfor %}
+        </tbody></table></div>
+      </section>
+    {% endif %}
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Money</p><h2>Commissions</h2></div></div>
+      {% for currency, amounts in dashboard.totals.items() %}
+        <p class="plain-note">{% for key, label, help in statuses %}{{ label }}: <strong>{{ format_cents(amounts[key], currency) }}</strong>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+      {% endfor %}
+      <div class="table-wrap compact-table"><table><thead><tr><th>Date</th><th>Customer</th><th>Payment</th><th>Rate</th><th>Commission</th><th>Status</th></tr></thead><tbody>
+        {% for item in dashboard.commissions %}
+          <tr><td>{{ item.date }}</td><td>{{ item.customer_label }}</td><td>{{ format_cents(item.gross_amount, item.currency) }}</td><td>{{ '%g' % item.commission_percent|float }}%</td><td>{{ format_cents(item.commission_amount, item.currency) }}</td><td>{{ item.status|capitalize }}</td></tr>
+        {% else %}
+          <tr><td colspan="6">No commissions yet.</td></tr>
+        {% endfor %}
+      </tbody></table></div>
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Record</p><h2>History</h2></div></div>
+      <div class="table-wrap compact-table"><table><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>
+        {% for entry in history %}
+          <tr><td>{{ entry.date }}</td><td>{{ entry.who }}</td><td>{{ entry.what }}</td></tr>
+        {% else %}
+          <tr><td colspan="3">Nothing recorded yet.</td></tr>
+        {% endfor %}
+      </tbody></table></div>
+    </section>
+  </main>
+{% endblock %}
