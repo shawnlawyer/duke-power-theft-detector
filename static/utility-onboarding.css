@@ -59,3 +59,10 @@
   .register-history dl { grid-template-columns: 1fr; gap: 6px; }
   .register-history dd { margin-bottom: 12px; }
 }
+
+/* Requirements report: give the requirement text and evidence room. */
+.register-table.requirements-table th:nth-child(1) { width: 38%; }
+.register-table.requirements-table th:nth-child(2) { width: 18%; }
+.register-table.requirements-table th:nth-child(3) { width: 24%; }
+.register-table.requirements-table th:nth-child(4) { width: 20%; }
+.register-table.requirements-table.is-even th { width: 25%; }

@@ -3,6 +3,17 @@
 {% block content %}
 <main class="utility-register">
   <p><a href="{{ url_for('utility_onboarding_list') }}">← All utilities</a></p>
+  {% if record.id %}
+    <section class="panel">
+      <h2>Itemised requirements</h2>
+      {% if requirement_summary %}
+        <p>{{ requirement_summary.accepted }} of {{ requirement_summary.mandatory }} mandatory requirements accepted by this utility. {{ requirement_summary.outstanding }} outstanding{% if requirement_summary.undetermined %}, {{ requirement_summary.undetermined }} not yet determined{% endif %}.</p>
+      {% else %}
+        <p class="muted">No individual requirements are recorded for this utility yet.</p>
+      {% endif %}
+      <p><a href="{{ url_for('utility_requirements_page', utility_id=record.id) }}">Open this utility's requirements and evidence →</a></p>
+    </section>
+  {% endif %}
   <section class="panel">
     <h2>{{ 'Keep the next step clear.' if record.id else 'Bring another utility into the list.' }}</h2>
     <p>Record what we know, what remains and who will follow up. Changing a status does not send an application, accept terms or enable collection.</p>
