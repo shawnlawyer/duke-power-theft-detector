@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <main class="app-layout section-page">
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Email alerts</p>
+        {% if done %}
+          <h2>Those emails are off</h2>
+          <p class="plain-note">You will not get any more emails about {{ kind_label }} for that electric account. You can turn them back on from your Account page.</p>
+        {% elif valid %}
+          <h2>Stop emails about {{ kind_label }}?</h2>
+          <p class="plain-note">This stops that one kind of email for that electric account. Nothing else about your account changes.</p>
+        {% else %}
+          <h2>That link is not valid</h2>
+          <p class="plain-note">It may be incomplete or too old. You can turn email alerts off from your Account page after signing in.</p>
+        {% endif %}
+      </div></div>
+      {% if valid and not done %}
+        <form method="post" action="{{ url_for('usage_alert_unsubscribe') }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="token" value="{{ token }}">
+          <button type="submit">Stop these emails</button>
+        </form>
+      {% endif %}
+    </section>
+  </main>
+{% endblock %}

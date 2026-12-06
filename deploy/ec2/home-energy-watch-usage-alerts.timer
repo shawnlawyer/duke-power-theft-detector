@@ -1,0 +1,11 @@
+[Unit]
+Description=Email Home Energy Watch usage and missing-data alerts each morning
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 America/New_York
+Persistent=true
+RandomizedDelaySec=10m
+Unit=home-energy-watch-usage-alerts.service
+
+[Install]
+WantedBy=timers.target
