@@ -1966,6 +1966,13 @@ def affiliate_dashboard(affiliate_id: int) -> dict[str, object]:
                FROM affiliate_commissions WHERE affiliate_id = ? ORDER BY created_at DESC, id DESC""",
             (int(affiliate_id),),
         ).fetchall()
+        after_payout = {
+            row["commission_id"]: -int(row["total"] or 0)
+            for row in conn.execute(
+                "SELECT commission_id, SUM(amount) AS total FROM affiliate_adjustments WHERE affiliate_id = ? AND after_payout = 1 GROUP BY commission_id",
+                (int(affiliate_id),),
+            ).fetchall()
+        }
     commissions = []
     totals: dict[str, dict[str, int]] = {}
     customers = set()
@@ -1974,14 +1981,26 @@ def affiliate_dashboard(affiliate_id: int) -> dict[str, object]:
         status = str(item["status"] or "pending")
         currency = str(item["currency"] or "USD").upper()
         totals.setdefault(currency, {key: 0 for key, _, _ in AFFILIATE_COMMISSION_STATUSES})
-        item["credited_amount"] = int(item["commission_amount"] or 0)
-        item["taken_back"] = item["credited_amount"] - affiliate_payments.net_amount(item)
-        # Rows show what the commission is worth now; the Reversed total is everything taken back.
-        item["commission_amount"] = affiliate_payments.net_amount(item) if status != "reversed" else item["credited_amount"]
+        # Work out each figure once, from the amounts as first credited, and reuse it for the row and the totals.
+        credited = int(item["commission_amount"] or 0)
+        net = affiliate_payments.net_amount(item)
+        taken_back = credited - net
+        taken_back_after = max(0, min(taken_back, int(after_payout.get(item["id"], 0)))) if status == "paid" else 0
+        if status == "reversed":
+            shown = credited                    # The row shows what was credited; it all sits in the Reversed total.
+        elif status == "paid":
+            shown = net + taken_back_after      # What was actually paid out for this commission.
+        else:
+            shown = net                         # Pending or approved: what it is worth now.
+        item["credited_amount"] = credited
+        item["taken_back"] = taken_back
+        item["taken_back_after_payout"] = taken_back_after
+        item["taken_back_before_payout"] = taken_back - taken_back_after
+        item["commission_amount"] = shown
         item["kind"] = "First payment" if item.get("billing_reason") in (None, "", "subscription_create") else "Renewal"
         if status in totals[currency] and status != "reversed":
-            totals[currency][status] += affiliate_payments.net_amount(item)
-        totals[currency]["reversed"] += item["taken_back"]
+            totals[currency][status] += shown
+        totals[currency]["reversed"] += taken_back
         if item["customer_user_id"] is not None:
             customers.add(item["customer_user_id"])
         item["customer_label"] = affiliate_customer_label(affiliate_id, item["customer_user_id"])

@@ -80,7 +80,7 @@
                 <td>{{ item.kind }}</td>
                 <td>{{ format_cents(item.gross_amount, item.currency) }}</td>
                 <td>{{ '%g' % item.commission_percent|float }}%</td>
-                <td><strong>{{ format_cents(item.commission_amount, item.currency) }}</strong>{% if item.taken_back and item.status != 'reversed' %}<div class="hew-muted">{{ format_cents(item.taken_back, item.currency) }} taken back{% if item.status == 'paid' %} after payout{% endif %}</div>{% endif %}</td>
+                <td><strong>{{ format_cents(item.commission_amount, item.currency) }}</strong>{% if item.status != 'reversed' %}{% if item.taken_back_before_payout %}<div class="hew-muted">after {{ format_cents(item.taken_back_before_payout, item.currency) }} taken back</div>{% endif %}{% if item.taken_back_after_payout %}<div class="hew-muted">{{ format_cents(item.taken_back_after_payout, item.currency) }} taken back after payout</div>{% endif %}{% endif %}</td>
                 <td><span class="hew-status is-{{ item.status }}">{{ item.status|capitalize }}</span></td>
               </tr>
             {% endfor %}
