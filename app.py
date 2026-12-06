@@ -18448,7 +18448,8 @@ def create_web_app() -> Flask:
         )
         flash(
             f"Checked with Stripe. Finished {counts['finished']}, still stuck {counts['failed']}, "
-            f"not paid {counts['unpaid']}, could not reach Stripe for {counts['unreachable']}."
+            f"not paid {counts['unpaid']}, could not reach Stripe for {counts['unreachable']}, "
+            f"confirmation emails sent {counts['emailed']}."
         )
         return redirect(url_for("admin_billing_page"))
 

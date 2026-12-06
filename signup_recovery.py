@@ -26,11 +26,15 @@ import json
 import time
 from datetime import datetime, timedelta
 
-CLAIM_STALE_SECONDS = 120          # A finalize that has held its claim this long has crashed.
+CLAIM_STALE_SECONDS = 300          # A finalize that has held its claim this long has crashed.
 RECONCILE_AFTER_SECONDS = 600      # Give the webhook and the return page a head start.
 UNPAID_KEEP_HOURS = 48             # Stripe checkout sessions expire after 24 hours.
 RECONCILE_BATCH = 50
 SIGNUP_EVENTS = ("checkout.session.completed", "checkout.session.async_payment_succeeded")
+
+
+class StillFinishing(RuntimeError):
+    """Raised from the webhook so Stripe redelivers an event whose sign-up another request holds."""
 
 
 def ensure_tables(api, conn) -> None:
@@ -128,7 +132,11 @@ def _release(api, row: dict, error: BaseException | None) -> None:
         # A ValueError here was written for people to read. Anything else is recorded by type only.
         message = str(error)[:300] if isinstance(error, (ValueError, PermissionError)) else f"Unexpected error ({type(error).__name__})"
     with api.get_db_connection() as conn:
-        conn.execute("UPDATE pending_signups SET claimed_at = NULL, last_error = ?, updated_at = ? WHERE id = ?", (message, api.timestamp_now(), int(row["id"])))
+        # Never touches a sign-up that another attempt has finished in the meantime.
+        conn.execute(
+            "UPDATE pending_signups SET claimed_at = NULL, last_error = ?, updated_at = ? WHERE id = ? AND status <> 'completed'",
+            (message, api.timestamp_now(), int(row["id"])),
+        )
         conn.commit()
 
 
@@ -179,7 +187,10 @@ def finalize(api, checkout_session_id: str, *, notify: bool = True, base_url: st
     if row is None:
         return result("missing")
     if row["status"] == "completed":
-        customer_user, account = _people(api, row)
+        try:
+            customer_user, account = _people(api, row)
+        except RuntimeError:
+            return result("missing")   # Finished long ago and the account has since been removed.
         return result("completed", row, customer_user, account)
     if not _claim(api, row):
         return result("busy", row)
@@ -330,6 +341,12 @@ def handle_event(api, event_type: str, event_object) -> bool:
             )
             conn.commit()
     outcome = finalize(api, checkout_session_id)
+    if outcome["status"] == "busy":
+        outcome = wait_for(api, checkout_session_id)
+    if outcome["status"] == "busy":
+        # Someone else holds it and has not finished. If they crashed, nothing else would pick this
+        # payment up, so ask Stripe to deliver the event again later.
+        raise StillFinishing(f"Sign-up {checkout_session_id} is still being finished by another request.")
     error = outcome["error"]
     if outcome["status"] == "failed" and not isinstance(error, (ValueError, PermissionError)):
         raise error   # Unexpected: let Stripe deliver the event again. Finishing is safe to repeat.
@@ -361,8 +378,9 @@ def reconcile(api, base_url: str | None = None) -> dict:
     - Paid sign-ups that are not finished are tried again.
     - Sign-ups Stripe was never heard from about are looked up: paid ones are finished; ones that
       can no longer be paid have their stored form erased.
+    - Finished sign-ups whose confirmation email never went out get it now.
     """
-    counts = {"finished": 0, "failed": 0, "unpaid": 0, "erased": 0, "unreachable": 0}
+    counts = {"finished": 0, "failed": 0, "unpaid": 0, "erased": 0, "unreachable": 0, "emailed": 0}
     with api.get_db_connection() as conn:
         rows = [dict(row) for row in conn.execute(
             """SELECT * FROM pending_signups WHERE (status = 'paid' OR (status = 'started' AND created_at < ?))
@@ -385,4 +403,18 @@ def reconcile(api, base_url: str | None = None) -> dict:
         elif outcome["status"] == "failed":
             paid = (get_by_id(api, int(row["id"])) or {}).get("status") == "paid"
             counts["failed" if paid else "unreachable"] += 1
+    # A finished sign-up whose confirmation email never went out (the request died first, or mail was down).
+    with api.get_db_connection() as conn:
+        unsent = [dict(row) for row in conn.execute(
+            """SELECT * FROM pending_signups WHERE status = 'completed' AND verification_sent_at IS NULL
+               AND completed_at < ? AND completed_at > ? ORDER BY id LIMIT ?""",
+            (_ago(RECONCILE_AFTER_SECONDS), _ago(7 * 24 * 3600), RECONCILE_BATCH),
+        ).fetchall()]
+    for row in unsent:
+        try:
+            customer_user, _account = _people(api, row)
+            if not customer_user.get("email_verified") and send_verification_once(api, row, customer_user, base_url):
+                counts["emailed"] += 1
+        except Exception as exc:
+            api.log_handled_exception("billing.signup_verification_email_failed", exc)
     return counts

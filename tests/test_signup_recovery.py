@@ -312,6 +312,38 @@ def test_a_crashed_attempt_is_picked_up_again(paid):
     assert count("customer_users") == 1
 
 
+def test_webhook_is_redelivered_while_another_request_holds_the_signup(paid, monkeypatch):
+    session_id = start(paid)
+    pay(session_id)
+    monkeypatch.setattr(signup_recovery, "wait_for", lambda api, sid, seconds=0: signup_recovery.result("busy"))
+    with app.get_db_connection() as conn:                     # Another request claimed it a moment ago, then crashed.
+        conn.execute("UPDATE pending_signups SET claimed_at = ?", (app.timestamp_now(),))
+        conn.commit()
+
+    assert webhook(session_id).status_code >= 400             # Not acknowledged, so Stripe tries again later.
+    assert count("processed_stripe_events", "event_id = 'evt_1'") == 0 and count("customer_users") == 0
+
+    with app.get_db_connection() as conn:                     # Later, the dead claim has gone stale.
+        conn.execute("UPDATE pending_signups SET claimed_at = '2026-01-01T00:00:00'")
+        conn.commit()
+    assert webhook(session_id).status_code == 200 and count("customer_users") == 1
+
+
+def test_reconcile_sends_a_confirmation_email_that_never_went_out(paid, monkeypatch):
+    session_id = start(paid)
+    pay(session_id)
+    assert signup_recovery.finalize(API, session_id, notify=False)["status"] == "completed"   # The request died before emailing.
+    assert verification_emails() == []
+    assert signup_recovery.reconcile(API, "https://app.homeenergywatch.com")["emailed"] == 0   # Too soon: it may still be on its way.
+    with app.get_db_connection() as conn:
+        conn.execute("UPDATE pending_signups SET completed_at = ?", (signup_recovery._ago(3600),))
+        conn.commit()
+
+    assert signup_recovery.reconcile(API, "https://app.homeenergywatch.com")["emailed"] == 1
+    assert signup_recovery.reconcile(API, "https://app.homeenergywatch.com")["emailed"] == 0
+    assert len(verification_emails()) == 1
+
+
 def test_reconcile_finds_missed_payments_and_erases_forms_that_can_never_be_paid(paid):
     missed = start(paid)
     abandoned = start(paid, email="gone@example.com", account_number="duke-456")
