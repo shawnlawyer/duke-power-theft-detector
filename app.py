@@ -70,6 +70,7 @@ from werkzeug.utils import secure_filename
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
 import affiliate_payments
+import affiliate_payouts
 import audit_repair
 import coned_oru
 import national_grid
@@ -1161,6 +1162,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
         )
     """)
     affiliate_payments.ensure_tables(sys.modules[__name__], conn)
+    affiliate_payouts.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -1450,7 +1452,8 @@ def affiliate_statement(affiliate_id: int, month: str) -> dict[str, object]:
             paid += amount
     return {
         "month": month, "month_label": start.strftime("%B %Y"), "currency": currency, "clicks": int(clicks["total"] or 0),
-        "earned": earned, "new_customers": len(customers), "pending": pending, "approved": approved, "paid": paid,
+        "earned": earned, "new_customers": len(customers), "pending": pending, "approved": approved,
+        "paid": affiliate_payouts.balance(sys.modules[__name__], int(affiliate_id), currency)["sent"],
         "has_activity": bool(earned or int(clicks["total"] or 0) or pending or approved),
     }
 
@@ -1485,19 +1488,30 @@ def send_affiliate_statements(month: str | None = None, portal_url: str | None =
             f"Where things stand today:\n"
             f"Pending (held while refunds are possible): {money(statement['pending'])}\n"
             f"Approved, waiting for payout: {money(statement['approved'])}\n"
-            f"Paid so far: {money(statement['paid'])}\n\n"
+            f"Sent to you so far: {money(statement['paid'])}\n\n"
             f"See every commission in your portal: {portal_url}\n\n"
             "You can turn these monthly emails off on the Account page of your portal.\n"
         )
+        previous = partner.get("last_statement_month")
+        with get_db_connection() as conn:
+            # Claim the month first: a second run (or a second server) finds it taken and skips.
+            claimed = conn.execute(
+                "UPDATE affiliate_accounts SET last_statement_month = ? WHERE id = ? AND (last_statement_month IS NULL OR last_statement_month < ?)",
+                (month, int(partner["id"]), month),
+            ).rowcount
+            conn.commit()
+        if not claimed:
+            result["skipped"] += 1
+            continue
         try:
             send_transactional_email(str(partner["email"]), f"Your affiliate statement for {statement['month_label']}", body)
         except Exception as exc:
             log_handled_exception("affiliate.statement_failed", exc)
+            with get_db_connection() as conn:  # The email did not go out: release the claim so it can be retried.
+                conn.execute("UPDATE affiliate_accounts SET last_statement_month = ? WHERE id = ? AND last_statement_month = ?", (previous, int(partner["id"]), month))
+                conn.commit()
             result["failed"] += 1
             continue
-        with get_db_connection() as conn:
-            conn.execute("UPDATE affiliate_accounts SET last_statement_month = ? WHERE id = ?", (month, int(partner["id"])))
-            conn.commit()
         result["sent"] += 1
     return result
 
@@ -7514,6 +7528,7 @@ def handle_stripe_event(event: object) -> None:
 
     # Renewals, refunds and disputes update the affiliate commission ledger.
     affiliate_payments.handle_event(sys.modules[__name__], event_type, event_object, event)
+    affiliate_payouts.handle_event(sys.modules[__name__], event_type, event_object)
 
 
 def stripe_event_created_epoch(event: object) -> int | None:
@@ -14881,6 +14896,8 @@ def create_web_app() -> Flask:
         )
         connect_src = "connect-src 'self'" + (f" {voice_inventory_settings()['origin']}" if voice_page else "")
         form_action = "form-action 'self' https://app.homeenergywatch.com"
+        if request.endpoint == "affiliate_payouts_page":
+            form_action += " https://connect.stripe.com"  # Payout setup continues on Stripe's hosted page.
         if request.endpoint == "customer_utility_page":
             form_action += " https://login.duke-energy.com https://greenbuttonconnect.nationalgrid.com https://xe.planetecosystems.com"
         response.headers.setdefault(
@@ -15632,11 +15649,68 @@ def create_web_app() -> Flask:
         affiliate_user = require_affiliate_user()
         if not isinstance(affiliate_user, dict):
             return affiliate_user
-        dashboard = affiliate_dashboard(int(affiliate_user["affiliate_id"]))
+        api = sys.modules[__name__]
+        affiliate_id = int(affiliate_user["affiliate_id"])
+        account = affiliate_payouts.connect_account(api, affiliate_id)
         return render_affiliate(
-            "affiliate_payouts.html", page_title="Payouts", dashboard=dashboard,
-            paid=[item for item in dashboard["commissions"] if item["status"] == "paid"], format_cents=format_cents,
+            "affiliate_payouts.html", page_title="Payouts",
+            balance=affiliate_payouts.balance(api, affiliate_id),
+            payouts=[item for item in affiliate_payouts.list_payouts(api, affiliate_id) if item["status"] != "canceled"],
+            connect_enabled=affiliate_payouts.connect_enabled(api),
+            connect_account=account, connect_ready=affiliate_payouts.connect_ready(account),
+            format_cents=format_cents,
         )
+
+    def affiliate_setup_link(affiliate_user: dict[str, object]):
+        base_url = build_public_base_url(request.url_root)
+        try:
+            url = affiliate_payouts.start_onboarding(
+                sys.modules[__name__], get_affiliate(int(affiliate_user["affiliate_id"])),
+                return_url=build_absolute_url(base_url, url_for("affiliate_payout_setup_return")),
+                refresh_url=build_absolute_url(base_url, url_for("affiliate_payout_setup_refresh")),
+            )
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for("affiliate_payouts_page"))
+        except Exception as exc:
+            log_handled_exception("affiliate.payout_setup_failed", exc)
+            flash("We couldn't reach Stripe to start payout setup. Please try again in a few minutes.")
+            return redirect(url_for("affiliate_payouts_page"))
+        record_audit_event("affiliate.payout_setup_started", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                           target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
+        return redirect(url, code=303)
+
+    @app.post("/affiliates/payouts/setup")
+    def affiliate_payout_setup():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        return affiliate_setup_link(affiliate_user)
+
+    @app.get("/affiliates/payouts/setup/refresh")
+    def affiliate_payout_setup_refresh():
+        """Stripe sends the partner here when a setup link expired; they get a fresh one."""
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        return affiliate_setup_link(affiliate_user)
+
+    @app.get("/affiliates/payouts/setup/return")
+    def affiliate_payout_setup_return():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        try:
+            # The Stripe account id always comes from our records for the signed-in partner, never from the URL.
+            account = affiliate_payouts.refresh_account(sys.modules[__name__], int(affiliate_user["affiliate_id"]))
+        except Exception as exc:
+            log_handled_exception("affiliate.payout_setup_refresh_failed", exc)
+            account = None
+        if affiliate_payouts.connect_ready(account):
+            flash("Payout setup is complete.")
+        else:
+            flash("Stripe still needs a few details before you can be paid. Use Continue setup to finish.")
+        return redirect(url_for("affiliate_payouts_page"))
 
     @app.route("/affiliates/account", methods=["GET", "POST"])
     def affiliate_account_page():
@@ -18372,10 +18446,87 @@ def create_web_app() -> Flask:
             clicks=affiliate_click_summary(int(affiliate_id)),
             dashboard=affiliate_dashboard(int(affiliate_id)),
             history=affiliate_history(int(affiliate_id)),
+            balance=affiliate_payouts.balance(sys.modules[__name__], int(affiliate_id)),
+            payouts=affiliate_payouts.list_payouts(sys.modules[__name__], int(affiliate_id)),
+            connect_account=affiliate_payouts.connect_account(sys.modules[__name__], int(affiliate_id)),
+            connect_ready=affiliate_payouts.connect_ready(affiliate_payouts.connect_account(sys.modules[__name__], int(affiliate_id))),
+            sending_enabled=affiliate_payouts.sending_enabled(sys.modules[__name__]),
+            is_owner=staff_user["role"] == "Owner",
             statuses=AFFILIATE_COMMISSION_STATUSES,
             format_cents=format_cents,
             page_title=str(affiliate["name"]),
         )
+
+    def require_owner_for_payouts():
+        """Only the Owner can approve or send money. Admins can look, not act."""
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        if staff_user["role"] != "Owner":
+            flash("Only the Owner can approve or send payouts.")
+            return redirect(url_for("admin_partners_page"))
+        return staff_user
+
+    @app.post("/admin/affiliates/<int:affiliate_id>/payouts/approve")
+    def admin_approve_affiliate_payout(affiliate_id: int):
+        owner = require_owner_for_payouts()
+        if not isinstance(owner, dict):
+            return owner
+        try:
+            payout = affiliate_payouts.approve_payout(sys.modules[__name__], affiliate_id, int(owner["id"]))
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for("admin_affiliate_detail", affiliate_id=affiliate_id))
+        record_audit_event("affiliate.payout_approved", actor_type="staff", actor_id=int(owner["id"]), target_type="affiliate_account",
+                           target_id=affiliate_id, metadata={"payout_id": payout["id"], "amount": payout["amount"], "currency": payout["currency"]})
+        flash(f"Approved a payout of {format_cents(payout['amount'], payout['currency'])}. Nothing has been sent yet.")
+        return redirect(url_for("admin_affiliate_detail", affiliate_id=affiliate_id))
+
+    @app.post("/admin/affiliates/payouts/<int:payout_id>/<action>")
+    def admin_affiliate_payout_action(payout_id: int, action: str):
+        owner = require_owner_for_payouts()
+        if not isinstance(owner, dict):
+            return owner
+        api = sys.modules[__name__]
+        payout = affiliate_payouts.get_payout(api, payout_id)
+        if payout is None or action not in ("send", "cancel", "check", "retry", "not-sent"):
+            abort(404)
+        back = redirect(url_for("admin_affiliate_detail", affiliate_id=payout["affiliate_id"]))
+        try:
+            if action == "send":
+                if request.form.get("confirm_send") != "yes":
+                    flash("Tick the box to confirm you want to send this money. Nothing was sent.")
+                    return back
+                payout = affiliate_payouts.send_payout(api, payout_id, int(owner["id"]))
+            elif action == "cancel":
+                payout = affiliate_payouts.cancel_payout(api, payout_id)
+            elif action == "retry":
+                if request.form.get("confirm_send") != "yes":
+                    flash("Tick the box to confirm you want to repeat the request to Stripe. Nothing was sent.")
+                    return back
+                payout = affiliate_payouts.retry_payout(api, payout_id, int(owner["id"]))
+            elif action == "not-sent":
+                payout = affiliate_payouts.confirm_not_sent(api, payout_id, int(owner["id"]), request.form.get("confirm_not_sent") == "yes")
+            else:
+                payout = affiliate_payouts.check_payout(api, payout_id, int(owner["id"]))
+        except ValueError as exc:
+            flash(str(exc))
+            return back
+        except Exception as exc:
+            log_handled_exception("affiliate.payout_action_failed", exc)
+            flash("We couldn't reach Stripe. The payout is unchanged and its money stays reserved. Check its status again shortly.")
+            return back
+        record_audit_event(f"affiliate.payout_{action.replace('-', '_')}", actor_type="staff", actor_id=int(owner["id"]), target_type="affiliate_account",
+                           target_id=payout["affiliate_id"], metadata={"payout_id": payout["id"], "status": payout["status"], "amount": payout["amount"]})
+        amount = format_cents(payout["amount"], payout["currency"])
+        flash({
+            "sent": f"{amount} was sent to the partner's Stripe balance. Stripe pays their bank on its own schedule.",
+            "processing": "Stripe hasn't confirmed this payout yet. Its money stays reserved. Check its status in a couple of minutes.",
+            "failed": f"Not sent. {payout.get('failure_message') or ''}".strip(),
+            "canceled": "Payout canceled. Its commissions are back in the partner's ready balance.",
+            "approved": "This payout is approved and has not been sent.",
+        }[payout["status"]])
+        return back
 
     @app.post("/admin/affiliates/<int:affiliate_id>/status")
     def admin_affiliate_status(affiliate_id: int):
