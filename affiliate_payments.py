@@ -206,13 +206,21 @@ def _invoice_payment_intent(invoice: object) -> str:
 
 
 def _commission_base(api, invoice: object) -> int:
-    """What the commission percentage applies to. Default: the amount the customer paid."""
+    """What the commission percentage applies to. Default: what the customer paid, less any sales tax
+    (tax is passed on to the state, so it is not revenue). POWER_AFFILIATE_COMMISSION_BASE=paid includes tax."""
     paid = _int(_get(invoice, "amount_paid"))
-    if (api.os.getenv("POWER_AFFILIATE_COMMISSION_BASE") or "paid").strip().lower() == "paid_less_tax":
+    if (api.os.getenv("POWER_AFFILIATE_COMMISSION_BASE") or "paid_less_tax").strip().lower() != "paid":
         taxes = _get(invoice, "total_taxes")
         tax = sum(_int(_get(item, "amount")) for item in taxes) if isinstance(taxes, list) else _int(_get(invoice, "tax"))
         return max(0, paid - tax)
     return paid
+
+
+def session_base(api, session: object, amount_total: int) -> int:
+    """The same base for a first payment recorded from its checkout session."""
+    if (api.os.getenv("POWER_AFFILIATE_COMMISSION_BASE") or "paid_less_tax").strip().lower() == "paid":
+        return int(amount_total)
+    return max(0, int(amount_total) - _int(_get(session, "total_details", "amount_tax")))
 
 
 def handle_invoice_paid(api, invoice: object) -> int | None:

@@ -153,15 +153,22 @@ def test_paused_ended_zero_dollar_self_referral_and_renamed_links(env):
     assert [c["stripe_invoice_id"] for c in commissions()] == ["in_1", "in_4"]
 
 
-def test_rounding_is_half_up_in_cents_and_base_can_exclude_tax(env, monkeypatch):
+def test_rounding_is_half_up_in_cents_and_base_excludes_tax_by_default(env, monkeypatch):
     assert affiliate_payments.commission_for(999, 10) == 100      # 99.9 -> 100
     assert affiliate_payments.commission_for(1005, 10) == 101     # 100.5 -> 101 (not banker's rounding)
     assert affiliate_payments.commission_for(1004, 12.5) == 126   # 125.5 -> 126
     assert affiliate_payments.proportional(100, 333, 999) == 33 and affiliate_payments.proportional(100, 5000, 999) == 100
     partner, buyer = setup_first_payment()
-    monkeypatch.setenv("POWER_AFFILIATE_COMMISSION_BASE", "paid_less_tax")
-    send("invoice.paid", invoice("in_2", "sub_1", amount=1070, total_taxes=[{"amount": 70}]))
+    send("invoice.paid", invoice("in_2", "sub_1", amount=1070, total_taxes=[{"amount": 70}]))   # Tax is left out by default.
     assert commissions()[-1]["gross_amount"] == 1000 and commissions()[-1]["commission_amount"] == 100
+    send("invoice.paid", invoice("in_3", "sub_1", amount=999))                                   # No tax charged: no difference.
+    assert commissions()[-1]["gross_amount"] == 999
+    taxed = app.create_customer_user("taxed@example.com", "Taxed")                            # First payment via checkout, with tax.
+    send("checkout.session.completed", {**checkout("cs_5", "sub_5", "in_5", taxed, "pat", amount=1070), "total_details": {"amount_tax": 70}})
+    assert commissions()[-1]["gross_amount"] == 1000
+    monkeypatch.setenv("POWER_AFFILIATE_COMMISSION_BASE", "paid")
+    send("invoice.paid", invoice("in_4", "sub_1", amount=1070, total_taxes=[{"amount": 70}]))
+    assert commissions()[-1]["gross_amount"] == 1070 and commissions()[-1]["commission_amount"] == 107
 
 
 # --- refunds --------------------------------------------------------------------------------
