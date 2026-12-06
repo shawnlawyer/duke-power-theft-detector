@@ -71,6 +71,7 @@ from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
 import affiliate_payments
 import affiliate_payouts
+import billing_support
 import signup_recovery
 import submit_guard
 import audit_repair
@@ -1169,6 +1170,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     affiliate_payouts.ensure_tables(sys.modules[__name__], conn)
     signup_recovery.ensure_tables(sys.modules[__name__], conn)
     submit_guard.ensure_tables(sys.modules[__name__], conn)
+    billing_support.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -18525,12 +18527,52 @@ def create_web_app() -> Flask:
         staff_user = require_admin_area()
         if not isinstance(staff_user, dict):
             return staff_user
+        search = (request.args.get("q") or "").strip()[:80]
+        show = (request.args.get("show") or "").strip()
+        try:
+            page_number = int(request.args.get("page") or 1)
+        except ValueError:
+            page_number = 1
         return render_template(
             "admin_billing.html",
             page_title="Billing",
             unfinished_signups=signup_recovery.unfinished(sys.modules[__name__]),
             plan_names={str(plan["id"]): str(plan["name"]) for plan in list_billing_plans()},
+            billing=billing_support.overview(sys.modules[__name__], search, show, page_number),
+            billing_statuses=billing_support.STATUS_LABELS,
+            search=search,
+            show=show,
         )
+
+    @app.post("/admin/billing/accounts/<int:account_id>/refresh")
+    def admin_billing_refresh(account_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        back = url_for("admin_billing_page", q=request.form.get("q") or None, show=request.form.get("show") or None, page=request.form.get("page") or None)
+        try:
+            change = billing_support.refresh(sys.modules[__name__], account_id)
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(back)
+        except Exception as exc:
+            log_handled_exception("billing.admin_refresh_failed", exc)
+            flash("We couldn't reach Stripe, so nothing was changed. Try again in a moment.")
+            return redirect(back)
+        record_audit_event(
+            "billing.admin_refresh",
+            actor_type="staff",
+            actor_id=int(staff_user["id"]),
+            target_type="customer_billing",
+            target_id=account_id,
+            metadata=change,
+        )
+        labels = billing_support.STATUS_LABELS
+        if change["before"] == change["after"]:
+            flash(f"Checked with Stripe. No change: {labels.get(change['after'], change['after'])}.")
+        else:
+            flash(f"Checked with Stripe. Changed from {labels.get(change['before'], change['before'])} to {labels.get(change['after'], change['after'])}.")
+        return redirect(back)
 
     @app.post("/admin/billing/signups/<int:signup_id>/retry")
     def admin_billing_signup_retry(signup_id: int):
