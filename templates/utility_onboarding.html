@@ -26,13 +26,14 @@
       <div class="register-actions"><button type="submit">Filter</button><a href="{{ url_for('utility_onboarding_list') }}">Clear</a></div>
     </form>
     <p class="muted">Showing {{ records|length }} of {{ totals.tracked }} utilities. Totals above cover the full list.</p>
+    <p><a href="{{ url_for('utility_requirements_report') }}">Requirements and evidence report</a> · <a href="{{ url_for('utility_requirements_export') }}">Download as a spreadsheet (CSV)</a></p>
     <div class="register-table-wrap">
       <table class="register-table">
         <thead><tr><th>Utility</th><th>Progress</th><th>Next action</th><th>Owner / follow-up</th></tr></thead>
         <tbody>{% for record in records %}
           <tr>
             <td data-label="Utility"><a class="utility-name" href="{{ url_for('utility_onboarding_detail', utility_id=record.id) }}">{{ record.name }}</a><p>{{ record.country }} · {{ record.territory }}</p></td>
-            <td data-label="Progress"><span class="register-status {{ 'is-blocked' if record.queue == 'blocked' else '' }}">{{ choices.queue[record.queue] }}</span><p>{{ choices.registration[record.registration] }}<br>{{ choices.connection[record.connection] }}</p><small>{{ choices.cost[record.cost] }}</small></td>
+            <td data-label="Progress"><span class="register-status {{ 'is-blocked' if record.queue == 'blocked' else '' }}">{{ choices.queue[record.queue] }}</span><p>{{ choices.registration[record.registration] }}<br>{{ choices.connection[record.connection] }}</p><small>{{ choices.cost[record.cost] }}</small>{% set req = requirement_summaries.get(record.id) if requirement_summaries is defined else none %}{% if req %}<p><a href="{{ url_for('utility_requirements_page', utility_id=record.id) }}">Requirements: {{ req.accepted }} of {{ req.mandatory }} accepted</a></p>{% endif %}</td>
             <td data-label="Next action"><p>{{ record.next_action }}</p>{% if record.blocker %}<details><summary>What’s blocking this?</summary><p>{{ record.blocker }}</p></details>{% endif %}</td>
             <td data-label="Owner / follow-up">{{ record.owner or 'Unassigned' }}<p class="{{ 'register-due' if record.due else '' }}">{{ record.follow_up or 'No follow-up date' }}</p><small>Reviewed {{ record.reviewed_on or 'not yet' }}</small></td>
           </tr>

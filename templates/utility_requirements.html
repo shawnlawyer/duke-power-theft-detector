@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='utility-onboarding.css') }}">{% endblock %}
+{% macro fields(item, new=false) %}
+  <div class="register-fields">
+    <label>Short name<input type="text" name="title" value="{{ item.title }}" maxlength="{{ text_limits.title }}" required></label>
+    <label>Status<select name="status">{% for value, label in statuses.items() %}<option value="{{ value }}" {% if (item.status or 'unverified') == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <label>Does it apply to this utility?<select name="applicability">{% for value, label in applicability.items() %}<option value="{{ value }}" {% if (item.applicability or 'undetermined') == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <label>Mandatory or optional<select name="mandatory"><option value="1" {% if item.mandatory|default(1) %}selected{% endif %}>Mandatory</option><option value="0" {% if not item.mandatory|default(1) %}selected{% endif %}>Optional</option></select></label>
+    <label>Person responsible<input type="text" name="owner" value="{{ item.owner }}" maxlength="{{ text_limits.owner }}"></label>
+    <label>Last reviewed<input type="date" name="reviewed_on" value="{{ item.reviewed_on }}"></label>
+  </div>
+  <label>What the utility requires, in its words<textarea name="requirement" rows="3" maxlength="{{ text_limits.requirement }}">{{ item.requirement }}</textarea></label>
+  <div class="register-fields">
+    <label>Where this comes from (document or message)<input type="text" name="source" value="{{ item.source }}" maxlength="{{ text_limits.source }}"></label>
+    <label>Document version<input type="text" name="source_version" value="{{ item.source_version }}" maxlength="{{ text_limits.source_version }}"></label>
+    <label>Document date<input type="date" name="source_date" value="{{ item.source_date }}"></label>
+  </div>
+  <label>Evidence: what shows this, and where it is kept<textarea name="evidence" rows="3" maxlength="{{ text_limits.evidence }}">{{ item.evidence }}</textarea></label>
+  <label>What still has to be done<textarea name="action" rows="2" maxlength="{{ text_limits.action }}">{{ item.action }}</textarea></label>
+{% endmacro %}
+{% block content %}
+<main class="utility-register">
+{% if report %}
+  <p><a href="{{ url_for('utility_onboarding_list') }}">← All utilities</a> · <a href="{{ url_for('utility_requirements_export') }}">Download as a spreadsheet (CSV)</a></p>
+  <section class="panel">
+    <h2>Utility requirements and evidence</h2>
+    <p>Generated {{ generated_at }}. This is a working record of what each utility has asked for and what we can show. It is not a certification, and it has not been sent to anyone.</p>
+    <p class="muted">A requirement counts as finished only when that utility has accepted it. Requirements are tracked for each utility separately, even where one set of paperwork covers more than one.</p>
+  </section>
+  <section class="panel">
+    <h2>What our own records show about automatic connections</h2>
+    <p class="muted">Counted from customers' connections in the database. A connector being set up, or a utility being listed on the website, does not show that data is arriving. Successful imports do.</p>
+    <div class="register-table-wrap"><table class="register-table requirements-table is-even">
+      <thead><tr><th>Connector</th><th>Set up on this server</th><th>Customer connections</th><th>Last successful import</th></tr></thead>
+      <tbody>{% for item in connectors %}
+        <tr><td>{{ item.name }}</td>
+            <td>{{ 'Yes' if item.configured else ('No' if item.configured is not none else 'Not checked here') }}</td>
+            <td>{{ item.connections }}{% if item.connections %} ({{ item.succeeded }} last succeeded, {{ item.failing }} failing){% endif %}</td>
+            <td>{{ item.last_success[:10] or 'None recorded' }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </section>
+  {% for record in utilities %}
+    <section class="panel">
+      <h2>{{ record.name }}</h2>
+      <p>{{ onboarding_choices.registration[record.registration] }} · {{ onboarding_choices.connection[record.connection] }} · {{ onboarding_choices.queue[record.queue] }}</p>
+      <p><strong>{{ record.summary.accepted }} of {{ record.summary.mandatory }}</strong> mandatory requirements accepted by this utility; {{ record.summary.outstanding }} outstanding{% if record.summary.undetermined %}; {{ record.summary.undetermined }} not yet determined{% endif %}.</p>
+      <div class="register-table-wrap"><table class="register-table requirements-table">
+        <thead><tr><th>Requirement</th><th>Status</th><th>Evidence</th><th>Still to do</th></tr></thead>
+        <tbody>{% for item in record.requirements %}
+          <tr>
+            <td><strong>{{ item.title }}</strong>{% if not item.mandatory %} (optional){% endif %}<p>{{ item.requirement }}</p><small>{{ item.source }}{% if item.source_version %}, {{ item.source_version }}{% endif %}{% if item.source_date %}, {{ item.source_date }}{% endif %}</small></td>
+            <td>{{ item.status_label }}<p>{{ item.applicability_label }}</p>{% if item.company_control_status is defined %}<small>Company-wide control: {{ item.company_control_status }}</small>{% endif %}</td>
+            <td>{{ item.evidence or 'None recorded' }}<p>{{ item.owner or 'No owner' }}{% if item.reviewed_on %} · reviewed {{ item.reviewed_on }}{% endif %}</p></td>
+            <td>{{ item.action or ('Nothing recorded' if not item.outstanding else 'Not yet set out') }}</td>
+          </tr>
+        {% endfor %}</tbody>
+      </table></div>
+    </section>
+  {% else %}
+    <section class="panel"><p>No individual requirements are recorded yet.</p></section>
+  {% endfor %}
+{% else %}
+  <p><a href="{{ url_for('utility_onboarding_detail', utility_id=utility.id) }}">← {{ utility.name }}</a> · <a href="{{ url_for('utility_requirements_report') }}">Report for all utilities</a></p>
+  <section class="panel">
+    <h2>What {{ utility.name }} requires of us</h2>
+    <p><strong>{{ summary.accepted }} of {{ summary.mandatory }}</strong> mandatory requirements accepted by this utility. {{ summary.outstanding }} outstanding{% if summary.undetermined %}, {{ summary.undetermined }} not yet determined{% endif %}.</p>
+    <p class="muted">Each requirement is recorded for this utility on its own. Saving here records what has been done and can be shown; it does not sign, submit or send anything, and it does not change any connection. Do not enter passwords, keys, customer records, tax IDs or private addresses.</p>
+    <p class="muted">Statuses that claim something (in place, tested, submitted, accepted) need an owner, evidence and a review date.</p>
+    {% if errors %}<div class="register-errors" role="alert"><h3>These details need attention.</h3><ul>{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul></div>{% endif %}
+  </section>
+  {% for item in requirements %}
+    {% set shown = draft if draft.id == item.id else item %}
+    <section class="panel" id="{{ item.id }}">
+      <details {% if draft.id == item.id %}open{% endif %}>
+        <summary><strong>{{ item.title }}</strong>{% if not item.mandatory %} (optional){% endif %} — {{ item.status_label }}{% if item.outstanding %} · outstanding{% endif %}{% if item.company_control_status is defined %} · company-wide control: {{ item.company_control_status }}{% endif %}</summary>
+        <form method="post" class="register-edit" action="{{ url_for('utility_requirement_save', utility_id=utility.id, requirement_id=item.id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="revision" value="{{ item.revision }}">
+          {{ fields(shown) }}
+          {% if item.shared_control %}<p class="muted">This statement is also on the company-wide <a href="{{ url_for('coned_security_checklist') }}#{{ item.shared_control }}">security evidence checklist</a>. The evidence there supports this entry, but each utility's acceptance is recorded here separately.</p>{% endif %}
+          <div class="register-actions"><button type="submit">Save requirement</button><span class="muted">Last changed {{ item.updated_at[:10] }}</span></div>
+        </form>
+      </details>
+    </section>
+  {% else %}
+    <section class="panel"><p>No requirements are recorded for this utility yet. Add the first one below, from the utility's current documents.</p></section>
+  {% endfor %}
+  <section class="panel">
+    <details {% if draft and not draft.id %}open{% endif %}>
+      <summary><strong>Add a requirement</strong></summary>
+      <form method="post" class="register-edit" action="{{ url_for('utility_requirement_add', utility_id=utility.id) }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        {{ fields(draft if draft and not draft.id else {}, new=true) }}
+        <div class="register-actions"><button type="submit">Add requirement</button></div>
+      </form>
+    </details>
+  </section>
+{% endif %}
+</main>
+{% endblock %}

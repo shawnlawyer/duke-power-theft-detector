@@ -153,9 +153,13 @@ def register_routes(app, host, require_staff):
                 ).fetchall()]
             for entry in history:
                 entry["values"] = json.loads(entry["snapshot"])
+        requirement_summary = None
+        if record.get("id"):
+            requirement_rows = host.utility_requirements.for_utility(host, record["id"])
+            requirement_summary = host.utility_requirements.summary(requirement_rows) if requirement_rows else None
         return render_template("utility_onboarding_detail.html", page_title=record.get("name") or "Add a utility",
                                record=record, errors=errors, history=history, choices=CHOICES,
-                               text_limits=TEXT_LIMITS), status
+                               text_limits=TEXT_LIMITS, requirement_summary=requirement_summary), status
 
     @app.route("/staff/utilities", methods=["GET"])
     def utility_onboarding_list():
@@ -184,7 +188,8 @@ def register_routes(app, host, require_staff):
                 continue
             visible.append(record)
         return render_template("utility_onboarding.html", page_title="Utility onboarding", records=visible,
-                               totals=totals, countries=countries, filters=filters, choices=CHOICES)
+                               totals=totals, countries=countries, filters=filters, choices=CHOICES,
+                               requirement_summaries=host.utility_requirements.summaries(host))
 
     @app.route("/staff/utilities/new", methods=["GET", "POST"])
     def utility_onboarding_new():
@@ -229,6 +234,14 @@ def register_routes(app, host, require_staff):
         display = {**original, **record, "revision": revision}
         if revision != original["revision"]:
             return render_detail(display, ["This record changed while you were editing. Your entries are below; reload the saved record before applying them."], 409)
+        if record["queue"] == "complete":
+            # "Complete" is a claim about the itemised requirements too. It cannot outrun them.
+            itemised = host.utility_requirements.for_utility(host, utility_id)
+            standing = host.utility_requirements.summary(itemised)
+            if itemised and not standing["complete"]:
+                errors = [*errors, f"This utility still has {standing['outstanding']} mandatory requirement(s) the utility has not accepted"
+                          + (f" and {standing['undetermined']} not yet determined" if standing["undetermined"] else "")
+                          + ". Work status cannot be Complete until they are."]
         if errors:
             return render_detail(display, errors, 400)
         stamp = now()
