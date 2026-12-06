@@ -98,7 +98,13 @@
                   </form>
                   {% if not sending_enabled %}<div class="table-note">Sending is switched off.</div>{% elif not connect_ready %}<div class="table-note">The partner hasn't finished Stripe setup.</div>{% endif %}
                 {% elif is_owner and payout.status == 'processing' %}
-                  <form action="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='check') }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button-secondary">Check status with Stripe</button></form>
+                  <form action="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='check') }}" method="post" class="inline-form">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="button-secondary">Check status with Stripe</button>
+                    <label class="check-row"><input type="checkbox" name="confirm_send" value="yes"> Repeat the same request</label>
+                    <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='retry') }}" {% if not sending_enabled %}disabled{% endif %}>Retry with Stripe</button>
+                  </form>
+                  <div class="table-note">Checking only looks. Retry repeats the original request; Stripe will not pay it twice. This payout can't be canceled until Stripe confirms what happened.</div>
                 {% endif %}
               </td>
             </tr>

@@ -16,15 +16,27 @@ class FakeInvalidRequest(Exception):
     user_message = "No such destination."
 
 
+class FakeIdempotencyConflict(Exception):
+    """Stripe's 409: a request with this idempotency key is still being processed."""
+
+
 class FakeStripe:
-    """Records every call. Transfers honour idempotency keys and transfer groups like Stripe does."""
+    """Records every call. Transfers honour idempotency keys and transfer groups like Stripe does.
+
+    - A second request with a key whose first request is still running gets a conflict, not a transfer.
+    - `pause` holds Transfer.create open so a test can act while the request is in flight.
+    - `visible = False` models a transfer that exists but is not yet returned by a listing.
+    """
 
     class error:
         InvalidRequestError = FakeInvalidRequest
+        IdempotencyError = FakeIdempotencyConflict
 
     def __init__(self):
         self.accounts, self.transfers, self.calls, self.by_key = {}, [], [], {}
         self.fail_next = None        # "refuse" or "timeout" (after creating) or "timeout_before"
+        self.in_flight, self.visible = set(), True
+        self.pause, self.entered, self.lock = None, threading.Event(), threading.Lock()
         outer = self
 
         class Account:
@@ -61,18 +73,31 @@ class FakeStripe:
                 if mode == "timeout_before":
                     raise TimeoutError("no answer, nothing created")
                 key = kwargs["idempotency_key"]
-                if key not in outer.by_key:
-                    transfer = {"id": f"tr_{len(outer.transfers) + 1}", "amount": kwargs["amount"], "destination": kwargs["destination"],
-                                "transfer_group": kwargs["transfer_group"], "reversed": False}
-                    outer.transfers.append(transfer)
-                    outer.by_key[key] = transfer
-                if mode == "timeout":
-                    raise TimeoutError("no answer, but the transfer exists")
-                return outer.by_key[key]
+                with outer.lock:
+                    if key in outer.in_flight:
+                        raise FakeIdempotencyConflict("a request with this key is in progress")
+                    outer.in_flight.add(key)
+                try:
+                    if outer.pause is not None:
+                        outer.entered.set()
+                        assert outer.pause.wait(10), "test never released the paused transfer"
+                    with outer.lock:
+                        if key not in outer.by_key:
+                            transfer = {"id": f"tr_{len(outer.transfers) + 1}", "amount": kwargs["amount"], "destination": kwargs["destination"],
+                                        "transfer_group": kwargs["transfer_group"], "reversed": False}
+                            outer.transfers.append(transfer)
+                            outer.by_key[key] = transfer
+                    if mode == "timeout":
+                        raise TimeoutError("no answer, but the transfer exists")
+                    return outer.by_key[key]
+                finally:
+                    outer.in_flight.discard(key)
 
             @staticmethod
             def list(**kwargs):
                 outer.calls.append(("Transfer.list", kwargs))
+                if not outer.visible:
+                    return {"data": []}
                 return {"data": [t for t in outer.transfers if t["transfer_group"] == kwargs["transfer_group"]]}
 
         self.Account, self.AccountLink, self.Transfer = Account, AccountLink, Transfer
@@ -286,30 +311,172 @@ def test_refused_transfer_fails_cleanly_and_can_be_retried(env, monkeypatch):
     assert len(env.transfers) == 1
 
 
-@pytest.mark.parametrize("mode, transfer_exists", [("timeout", True), ("timeout_before", False)])
-def test_unknown_outcome_never_pays_twice(env, monkeypatch, mode, transfer_exists):
+def age_payout(payout_id, **delta):
+    """Pretend the payout was sent to Stripe that long ago."""
+    when = (datetime.now() - timedelta(**delta)).isoformat(timespec="seconds")
+    with app.get_db_connection() as conn:
+        conn.execute("UPDATE affiliate_payouts SET claimed_at = ? WHERE id = ?", (when, payout_id))
+        conn.commit()
+
+
+def create_keys(fake):
+    return [kwargs["idempotency_key"] for name, kwargs in fake.calls if name == "Transfer.create"]
+
+
+def stuck_payout(env, monkeypatch, mode):
     monkeypatch.setenv("POWER_AFFILIATE_PAYOUTS_ENABLED", "1")
     partner = ready_partner(env)
     earn(partner, 3000)
     payout = affiliate_payouts.approve_payout(API, partner["id"], 1)
-
     env.fail_next = mode
-    unknown = affiliate_payouts.send_payout(API, payout["id"], 1)
-    assert unknown["status"] == "processing" and statuses() == ["approved"]
+    assert affiliate_payouts.send_payout(API, payout["id"], 1)["status"] == "processing"
+    return partner, payout["id"]
+
+
+def assert_still_reserved(partner, payout_id):
+    """Nothing may be released or re-approved while the outcome is unknown."""
+    assert affiliate_payouts.get_payout(API, payout_id)["status"] == "processing" and statuses() == ["approved"]
     with pytest.raises(ValueError, match="still sending"):
-        affiliate_payouts.cancel_payout(API, payout["id"])          # Can't release money that may have moved.
+        affiliate_payouts.cancel_payout(API, payout_id)
     with pytest.raises(ValueError, match="already has a payout in progress"):
         affiliate_payouts.approve_payout(API, partner["id"], 1)
+    balance = affiliate_payouts.balance(API, partner["id"])
+    assert (balance["in_payout"], balance["ready"]) == (3000, 0)
 
-    checked = affiliate_payouts.check_payout(API, payout["id"], 1)   # Asks Stripe; never creates a transfer itself.
-    if transfer_exists:
-        assert checked["status"] == "sent" and statuses() == ["paid"]
-    else:
-        assert checked["status"] == "failed" and "Nothing was sent" in checked["failure_message"]
-        assert affiliate_payouts.send_payout(API, payout["id"], 1)["status"] == "sent"
-    assert len(env.transfers) == 1 and env.transfers[0]["amount"] == 3000
-    keys = [kwargs["idempotency_key"] for name, kwargs in env.calls if name == "Transfer.create"]
-    assert len(set(keys)) == 1     # A retry after an unknown outcome reuses the same key.
+
+def test_in_flight_transfer_cannot_be_canceled_or_paid_again(env, monkeypatch):
+    """The reported defect: a second request acted while Transfer.create was still running."""
+    monkeypatch.setenv("POWER_AFFILIATE_PAYOUTS_ENABLED", "1")
+    partner = ready_partner(env)
+    earn(partner, 3000)
+    payout_id = affiliate_payouts.approve_payout(API, partner["id"], 1)["id"]
+    env.pause = threading.Event()
+    result = {}
+    first = threading.Thread(target=lambda: result.update(sent=affiliate_payouts.send_payout(API, payout_id, 1)))
+    first.start()
+    assert env.entered.wait(5)                                              # The first request is now inside Stripe.
+
+    # Meanwhile, on another request: a second Send click, a status check, a cancel, a new approval, a retry.
+    assert affiliate_payouts.send_payout(API, payout_id, 1)["status"] == "processing"
+    assert affiliate_payouts.check_payout(API, payout_id, 1)["status"] == "processing"   # No transfer listed yet: proves nothing.
+    assert_still_reserved(partner, payout_id)
+    with pytest.raises(ValueError, match="may still be running"):
+        affiliate_payouts.retry_payout(API, payout_id, 1)
+    age_payout(payout_id, minutes=11)                                       # Even an impatient retry cannot double up:
+    assert affiliate_payouts.retry_payout(API, payout_id, 1)["status"] == "processing"   # Stripe answers "in progress".
+    assert_still_reserved(partner, payout_id)
+    assert env.transfers == []
+
+    env.pause.set()                                                         # The original request now succeeds.
+    first.join(5)
+
+    assert result["sent"]["status"] == "sent" and result["sent"]["stripe_transfer_id"] == "tr_1"
+    assert [(t["amount"], t["destination"]) for t in env.transfers] == [(3000, "acct_pat")]
+    assert statuses() == ["paid"] and len(set(create_keys(env))) == 1
+    with app.get_db_connection() as conn:
+        assert [row["amount"] for row in conn.execute("SELECT amount FROM affiliate_payout_items").fetchall()] == [3000]
+        assert conn.execute("SELECT COUNT(*) AS n FROM affiliate_payouts").fetchone()["n"] == 1
+    balance = affiliate_payouts.balance(API, partner["id"])
+    assert (balance["sent"], balance["in_payout"], balance["ready"]) == (3000, 0, 0)
+    with pytest.raises(ValueError, match="Nothing is ready"):
+        affiliate_payouts.approve_payout(API, partner["id"], 1)             # The same commissions cannot be paid again.
+
+
+def test_timeout_after_stripe_made_the_transfer_is_found_by_checking(env, monkeypatch):
+    partner, payout_id = stuck_payout(env, monkeypatch, "timeout")
+    assert_still_reserved(partner, payout_id)
+    assert affiliate_payouts.check_payout(API, payout_id, 1)["status"] == "sent"
+    assert statuses() == ["paid"] and len(env.transfers) == 1
+
+
+def test_transfer_that_is_not_listed_yet_is_never_treated_as_a_failure(env, monkeypatch):
+    partner, payout_id = stuck_payout(env, monkeypatch, "timeout")          # The transfer exists at Stripe...
+    env.visible = False                                                     # ...but listings don't show it yet.
+    for _ in range(3):
+        assert affiliate_payouts.check_payout(API, payout_id, 1)["status"] == "processing"
+    assert_still_reserved(partner, payout_id)
+
+    age_payout(payout_id, minutes=11)
+    retried = affiliate_payouts.retry_payout(API, payout_id, 1)             # Same key: Stripe replays the first transfer.
+    assert retried["status"] == "sent" and retried["stripe_transfer_id"] == "tr_1"
+    assert len(env.transfers) == 1 and len(set(create_keys(env))) == 1 and statuses() == ["paid"]
+
+
+def test_request_that_never_reached_stripe_is_finished_by_a_same_key_retry(env, monkeypatch):
+    partner, payout_id = stuck_payout(env, monkeypatch, "timeout_before")
+    assert affiliate_payouts.check_payout(API, payout_id, 1)["status"] == "processing"   # Absence is not proof.
+    assert_still_reserved(partner, payout_id)
+    with pytest.raises(ValueError, match="may still be running"):
+        affiliate_payouts.retry_payout(API, payout_id, 1)
+
+    age_payout(payout_id, minutes=11)
+    assert affiliate_payouts.retry_payout(API, payout_id, 1)["status"] == "sent"
+    assert len(env.transfers) == 1 and len(set(create_keys(env))) == 1 and statuses() == ["paid"]
+
+
+def test_after_stripe_forgets_the_key_a_retry_is_refused_and_only_a_day_old_absence_counts(env, monkeypatch):
+    partner, payout_id = stuck_payout(env, monkeypatch, "timeout_before")
+
+    age_payout(payout_id, hours=24)                                         # Past the key's safe life, before the cut-off.
+    with pytest.raises(ValueError, match="too long after the first request"):
+        affiliate_payouts.retry_payout(API, payout_id, 1)
+    assert affiliate_payouts.check_payout(API, payout_id, 1)["status"] == "processing"
+    assert_still_reserved(partner, payout_id)
+    assert len(create_keys(env)) == 1                                       # No second request was made.
+
+    age_payout(payout_id, hours=26)                                         # Now no request can still be outstanding.
+    resolved = affiliate_payouts.check_payout(API, payout_id, 1)
+    assert resolved["status"] == "failed" and "Nothing was sent" in resolved["failure_message"]
+    assert affiliate_payouts.send_payout(API, payout_id, 1)["status"] == "sent"
+    assert len(env.transfers) == 1 and len(set(create_keys(env))) == 2      # A fresh key, used only once the old one is dead.
+
+
+def test_day_old_check_still_finds_a_transfer_that_was_made(env, monkeypatch):
+    partner, payout_id = stuck_payout(env, monkeypatch, "timeout")
+    age_payout(payout_id, hours=30)
+    assert affiliate_payouts.check_payout(API, payout_id, 1)["status"] == "sent"
+    assert len(env.transfers) == 1 and len(create_keys(env)) == 1
+
+
+def test_cancel_looks_for_a_transfer_first_and_never_releases_paid_money(env, monkeypatch):
+    monkeypatch.setenv("POWER_AFFILIATE_PAYOUTS_ENABLED", "1")
+    partner = ready_partner(env)
+    earn(partner, 3000)
+    payout = affiliate_payouts.approve_payout(API, partner["id"], 1)
+    env.fail_next = "refuse"
+    assert affiliate_payouts.send_payout(API, payout["id"], 1)["status"] == "failed"
+    # Suppose a transfer for this payout exists at Stripe after all.
+    env.transfers.append({"id": "tr_surprise", "amount": 3000, "destination": "acct_pat", "transfer_group": payout["transfer_group"], "reversed": False})
+
+    with pytest.raises(ValueError, match="Stripe shows this payout was sent"):
+        affiliate_payouts.cancel_payout(API, payout["id"])
+
+    current = affiliate_payouts.get_payout(API, payout["id"])
+    assert (current["status"], current["stripe_transfer_id"]) == ("sent", "tr_surprise") and statuses() == ["paid"]
+    with pytest.raises(ValueError, match="Nothing is ready"):
+        affiliate_payouts.approve_payout(API, partner["id"], 1)
+
+
+def test_owner_retry_needs_the_tick_and_a_second_send_click_does_nothing(env, monkeypatch):
+    monkeypatch.setenv("POWER_AFFILIATE_PAYOUTS_ENABLED", "1")
+    owner = admin_client()
+    partner = ready_partner(env)
+    earn(partner, 3000)
+    payout_id = affiliate_payouts.approve_payout(API, partner["id"], 1)["id"]
+    env.fail_next = "timeout_before"
+    stuck = owner.post(f"/admin/affiliates/payouts/{payout_id}/send", base_url=APP, data={"confirm_send": "yes"}, follow_redirects=True).get_data(as_text=True)
+    assert "hasn&#39;t confirmed this payout yet" in stuck or "hasn't confirmed this payout yet" in stuck
+    assert "Retry with Stripe" in stuck and "Cancel payout" not in stuck
+
+    owner.post(f"/admin/affiliates/payouts/{payout_id}/send", base_url=APP, data={"confirm_send": "yes"})   # Second click.
+    owner.post(f"/admin/affiliates/payouts/{payout_id}/cancel", base_url=APP)
+    assert affiliate_payouts.get_payout(API, payout_id)["status"] == "processing" and len(create_keys(env)) == 1
+
+    age_payout(payout_id, minutes=11)
+    no_tick = owner.post(f"/admin/affiliates/payouts/{payout_id}/retry", base_url=APP, follow_redirects=True)
+    assert b"Tick the box to confirm you want to repeat the request" in no_tick.data and env.transfers == []
+    owner.post(f"/admin/affiliates/payouts/{payout_id}/retry", base_url=APP, data={"confirm_send": "yes"})
+    assert affiliate_payouts.get_payout(API, payout_id)["status"] == "sent" and len(env.transfers) == 1
 
 
 def test_refund_after_payout_is_carried_into_the_next_payout(env, monkeypatch):

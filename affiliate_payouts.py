@@ -8,9 +8,12 @@ Safety rules this module enforces
   same transaction that creates the payout, so double clicks or two browsers cannot pay twice.
 - The amount is recomputed from the ledger right before sending. If a refund or dispute changed it
   since approval, the payout is refused and must be approved again.
-- Every transfer carries a transfer group unique to the payout. When Stripe's answer is unknown
-  (timeout), the payout stays "processing"; before any retry we ask Stripe whether a transfer with
-  that group already exists.
+- A payout leaves "processing" only on proof: Stripe returned the transfer (sent), Stripe refused
+  the request (failed), a transfer for the payout's transfer group was found (sent), or more than a
+  day has passed with no transfer at Stripe (failed). Not finding a transfer while a request could
+  still be outstanding proves nothing, so the money stays reserved: no cancel, no new payout.
+- A stuck payout is retried only with its original idempotency key, and only while Stripe still
+  remembers that key, so a retry replays the first answer instead of paying again.
 - A transfer puts money in the partner's Stripe balance. Stripe then pays their bank on its own
   schedule. The two are described separately everywhere.
 - Bank details and tax IDs are collected only on Stripe's hosted pages. We store Stripe's account
@@ -23,11 +26,14 @@ from datetime import datetime, timedelta
 import affiliate_payments
 
 OPEN_STATUSES = ("approved", "processing", "failed")
+RETRY_AFTER_SECONDS = 600     # Longer than a request to Stripe can run, including the SDK's own retries (3 x 80s).
+RETRY_UNTIL_HOURS = 23        # Stripe remembers idempotency keys for at least 24 hours; stay inside that.
+RESOLVE_AFTER_HOURS = 25      # Past this, no request can be outstanding and a missing transfer means none was made.
 STATUS_LABELS = {
     "approved": "Approved, not sent yet",
-    "processing": "Sending (waiting for Stripe to confirm)",
+    "processing": "Sending: not confirmed by Stripe yet, money stays reserved",
     "sent": "Sent to the partner's Stripe balance",
-    "failed": "Failed, nothing was sent",
+    "failed": "Not sent: Stripe refused it or has no transfer",
     "canceled": "Canceled",
 }
 
@@ -50,6 +56,7 @@ def ensure_tables(api, conn) -> None:
             id {id_type}, affiliate_id {numeric_type} NOT NULL, livemode INTEGER NOT NULL, currency TEXT NOT NULL,
             amount {numeric_type} NOT NULL, status TEXT NOT NULL, transfer_group TEXT NOT NULL UNIQUE,
             destination_account TEXT, stripe_transfer_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, failure_message TEXT,
+            claimed_at TEXT,
             approved_by {numeric_type} NOT NULL, approved_at TEXT NOT NULL, sent_by {numeric_type}, sent_at TEXT,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             FOREIGN KEY(affiliate_id) REFERENCES affiliate_accounts(id)
@@ -299,8 +306,44 @@ def approve_payout(api, affiliate_id: int, owner_id: int, currency: str = "USD")
     return get_payout(api, payout_id)
 
 
+def _transfer_exists(api, payout: dict) -> str:
+    """The id of a Stripe transfer made for this payout, or ''. Finding one is proof; finding none is not."""
+    listing = api.stripe.Transfer.list(transfer_group=str(payout["transfer_group"]), limit=5)
+    for transfer in _g(listing, "data") or []:
+        if not _g(transfer, "reversed"):
+            return str(_g(transfer, "id") or "")
+    return ""
+
+
+def _age_seconds(payout: dict) -> float:
+    claimed = str(payout.get("claimed_at") or "")
+    if not claimed:
+        return 0.0
+    return (datetime.now() - datetime.fromisoformat(claimed)).total_seconds()
+
+
 def cancel_payout(api, payout_id: int) -> dict:
-    """Release an unsent payout's commissions back to the partner's ready balance."""
+    """Release an unsent payout's commissions back to the partner's ready balance.
+
+    Only a payout Stripe has conclusively not paid can be canceled: one that was never sent to
+    Stripe, or one Stripe refused. A payout whose outcome is unknown stays reserved.
+    """
+    payout = get_payout(api, payout_id)
+    if payout is None:
+        raise ValueError("That payout no longer exists.")
+    if payout["status"] == "processing":
+        raise ValueError("This payout is still sending, so its money stays reserved. Check its status with Stripe first.")
+    if payout["status"] not in ("approved", "failed"):
+        raise ValueError("Only a payout that has not been sent can be canceled.")
+    if payout.get("claimed_at"):
+        # It was sent to Stripe at least once. Look for a transfer one more time before letting the money go.
+        if int(payout["livemode"]) != livemode(api):
+            raise ValueError("This payout was requested in a different Stripe mode (test or live). Switch back to that mode to cancel it.")
+        api.configure_stripe()
+        found = _transfer_exists(api, payout)
+        if found:
+            _mark_sent(api, payout, found, None)
+            raise ValueError("Stripe shows this payout was sent, so it can't be canceled. It is now marked as sent.")
     with api.get_db_connection() as conn:
         updated = conn.execute(
             "UPDATE affiliate_payouts SET status = 'canceled', updated_at = ? WHERE id = ? AND status IN ('approved', 'failed')",
@@ -308,7 +351,7 @@ def cancel_payout(api, payout_id: int) -> dict:
         ).rowcount
         if not updated:
             conn.rollback()
-            raise ValueError("Only a payout that has not been sent can be canceled. If it is still sending, check its status first.")
+            raise ValueError("This payout changed while you were canceling it. Reload the page and check its status.")
         conn.execute("UPDATE affiliate_commissions SET payout_id = NULL WHERE payout_id = ?", (int(payout_id),))
         conn.execute("UPDATE affiliate_adjustments SET payout_id = NULL WHERE payout_id = ?", (int(payout_id),))
         conn.commit()
@@ -316,14 +359,26 @@ def cancel_payout(api, payout_id: int) -> dict:
 
 
 def _mark_sent(api, payout: dict, transfer_id: str, owner_id: int | None) -> dict:
+    """Record that Stripe made the transfer. A transfer that exists is the truth, whatever we believed before."""
     timestamp = api.timestamp_now()
     with api.get_db_connection() as conn:
         updated = conn.execute(
-            "UPDATE affiliate_payouts SET status = 'sent', stripe_transfer_id = ?, sent_by = COALESCE(sent_by, ?), sent_at = ?, failure_message = NULL, updated_at = ? WHERE id = ? AND status = 'processing'",
+            """UPDATE affiliate_payouts SET status = 'sent', stripe_transfer_id = ?, sent_by = COALESCE(sent_by, ?), sent_at = ?,
+                   failure_message = NULL, updated_at = ? WHERE id = ? AND status IN ('processing', 'failed')""",
             (transfer_id, owner_id, timestamp, timestamp, int(payout["id"])),
         ).rowcount
         if not updated:
-            conn.rollback()
+            current = conn.execute("SELECT status, stripe_transfer_id FROM affiliate_payouts WHERE id = ?", (int(payout["id"]),)).fetchone()
+            if current is not None and current["status"] == "canceled" and not current["stripe_transfer_id"]:
+                # Should be impossible; if it ever happens, keep the evidence where the Owner will see it.
+                conn.execute(
+                    "UPDATE affiliate_payouts SET stripe_transfer_id = ?, failure_message = ?, updated_at = ? WHERE id = ?",
+                    (transfer_id, "Stripe made this transfer after the payout was canceled. Review before paying this partner again.", timestamp, int(payout["id"])),
+                )
+                conn.commit()
+                api.emit_application_log("affiliate.payout_transfer_after_cancel", payout_id=int(payout["id"]), transfer_id=transfer_id)
+            else:
+                conn.rollback()
             return get_payout(api, int(payout["id"]))
         paid_for = 0
         for row in conn.execute("SELECT * FROM affiliate_commissions WHERE payout_id = ?", (int(payout["id"]),)).fetchall():
@@ -337,7 +392,7 @@ def _mark_sent(api, payout: dict, transfer_id: str, owner_id: int | None) -> dic
             conn.execute("INSERT INTO affiliate_payout_items (payout_id, adjustment_id, amount, created_at) VALUES (?, ?, ?, ?)", (int(payout["id"]), row["id"], int(row["amount"]), timestamp))
             paid_for += int(row["amount"])
         if paid_for != int(payout["amount"]):
-            # A refund landed in the instant between the final check and Stripe's answer: carry the difference forward.
+            # A refund landed while Stripe was answering: carry the difference into the next payout.
             first = conn.execute("SELECT id FROM affiliate_commissions WHERE payout_id = ? ORDER BY id LIMIT 1", (int(payout["id"]),)).fetchone()
             if first is not None:
                 conn.execute(
@@ -349,12 +404,51 @@ def _mark_sent(api, payout: dict, transfer_id: str, owner_id: int | None) -> dic
     return get_payout(api, int(payout["id"]))
 
 
-def _find_transfer(api, payout: dict) -> str:
-    listing = api.stripe.Transfer.list(transfer_group=str(payout["transfer_group"]), limit=5)
-    for transfer in _g(listing, "data") or []:
-        if not _g(transfer, "reversed"):
-            return str(_g(transfer, "id") or "")
-    return ""
+def _mark_refused(api, payout: dict, message: str) -> dict:
+    """Stripe answered this payout's request with a refusal, so no money moved. The next try gets a new key."""
+    with api.get_db_connection() as conn:
+        conn.execute(
+            "UPDATE affiliate_payouts SET status = 'failed', attempts = attempts + 1, failure_message = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
+            (message[:300], api.timestamp_now(), int(payout["id"])),
+        )
+        conn.commit()
+    return get_payout(api, int(payout["id"]))
+
+
+def _note(api, payout: dict, message: str) -> dict:
+    with api.get_db_connection() as conn:
+        conn.execute("UPDATE affiliate_payouts SET failure_message = ?, updated_at = ? WHERE id = ? AND status = 'processing'", (message[:300], api.timestamp_now(), int(payout["id"])))
+        conn.commit()
+    return get_payout(api, int(payout["id"]))
+
+
+def _request_transfer(api, payout: dict, owner_id: int | None) -> dict:
+    """Ask Stripe to make this payout's transfer, with the payout's own idempotency key.
+
+    Outcomes:
+    - Stripe returns the transfer            -> sent.
+    - Stripe refuses the request (4xx body)  -> failed. Conclusive: this key made no transfer.
+    - anything else (timeout, 5xx, "a request with this key is still in progress", bad credentials)
+                                             -> stays processing. We do not know, so nothing is released.
+    Repeating the request with the same key is safe while Stripe remembers the key: it replays the
+    first answer instead of paying again.
+    """
+    stripe = api.stripe
+    refusal = getattr(getattr(stripe, "error", stripe), "InvalidRequestError", None)
+    try:
+        transfer = stripe.Transfer.create(
+            amount=int(payout["amount"]), currency=str(payout["currency"]).lower(), destination=str(payout["destination_account"]),
+            transfer_group=str(payout["transfer_group"]),
+            description="Home Energy Watch affiliate commissions",
+            metadata={"project": "home-energy-watch", "affiliate_payout_id": str(payout["id"]), "affiliate_id": str(payout["affiliate_id"])},
+            idempotency_key=f"{payout['transfer_group']}-{payout['attempts']}",
+        )
+    except Exception as exc:
+        if refusal is not None and isinstance(exc, refusal):
+            return _mark_refused(api, payout, str(getattr(exc, "user_message", None) or exc))
+        api.log_handled_exception("affiliate.payout_unknown_outcome", exc)
+        return _note(api, payout, "Stripe has not confirmed this payout. The money stays reserved until it does.")
+    return _mark_sent(api, payout, str(_g(transfer, "id") or ""), owner_id)
 
 
 def send_payout(api, payout_id: int, owner_id: int) -> dict:
@@ -364,6 +458,10 @@ def send_payout(api, payout_id: int, owner_id: int) -> dict:
     payout = get_payout(api, payout_id)
     if payout is None:
         raise ValueError("That payout no longer exists.")
+    if payout["status"] == "processing":
+        return payout  # Already with Stripe. A second click changes nothing; the Owner uses Check or Retry.
+    if payout["status"] not in ("approved", "failed"):
+        raise ValueError("This payout was already sent or canceled.")
     if int(payout["livemode"]) != livemode(api):
         raise ValueError("This payout was approved in a different Stripe mode (test or live). Cancel it and approve again.")
     # Paused or ended partners are still owed what they already earned, so status is not checked here.
@@ -372,76 +470,76 @@ def send_payout(api, payout_id: int, owner_id: int) -> dict:
         raise ValueError("This partner has not finished payout setup with Stripe yet.")
     api.configure_stripe()
     with api.get_db_connection() as conn:
-        if payout["status"] in ("approved", "failed"):
-            current = _reserved_amount(conn, int(payout_id))
-            if current != int(payout["amount"]):
-                raise ValueError(
-                    f"The amount owed changed from {api.format_cents(payout['amount'], payout['currency'])} to "
-                    f"{api.format_cents(current, payout['currency'])} since approval (a refund or dispute). Cancel this payout and approve a new one."
-                )
+        current = _reserved_amount(conn, int(payout_id))
+        if current != int(payout["amount"]):
+            raise ValueError(
+                f"The amount owed changed from {api.format_cents(payout['amount'], payout['currency'])} to "
+                f"{api.format_cents(current, payout['currency'])} since approval (a refund or dispute). Cancel this payout and approve a new one."
+            )
         # Claim the payout so two clicks cannot both send it.
+        timestamp = api.timestamp_now()
         claimed = conn.execute(
-            "UPDATE affiliate_payouts SET status = 'processing', destination_account = ?, sent_by = ?, updated_at = ? WHERE id = ? AND status IN ('approved', 'failed')",
-            (account["stripe_account_id"], int(owner_id), api.timestamp_now(), int(payout_id)),
+            """UPDATE affiliate_payouts SET status = 'processing', destination_account = ?, sent_by = ?, claimed_at = ?, failure_message = NULL, updated_at = ?
+               WHERE id = ? AND status IN ('approved', 'failed')""",
+            (account["stripe_account_id"], int(owner_id), timestamp, timestamp, int(payout_id)),
         ).rowcount
         conn.commit()
     if not claimed:
-        if payout["status"] == "processing":
-            return check_payout(api, payout_id, owner_id)
-        raise ValueError("This payout was already sent or canceled.")
-    payout = get_payout(api, payout_id)
-    return _transfer(api, payout, owner_id)
-
-
-def _transfer(api, payout: dict, owner_id: int | None) -> dict:
-    stripe = api.stripe
-    try:
-        existing = _find_transfer(api, payout)
-        if existing:
-            return _mark_sent(api, payout, existing, owner_id)
-        transfer = stripe.Transfer.create(
-            amount=int(payout["amount"]), currency=str(payout["currency"]).lower(), destination=str(payout["destination_account"]),
-            transfer_group=str(payout["transfer_group"]),
-            description="Home Energy Watch affiliate commissions",
-            metadata={"project": "home-energy-watch", "affiliate_payout_id": str(payout["id"]), "affiliate_id": str(payout["affiliate_id"])},
-            idempotency_key=f"{payout['transfer_group']}-{payout['attempts']}",
-        )
-        return _mark_sent(api, payout, str(_g(transfer, "id") or ""), owner_id)
-    except Exception as exc:
-        error = getattr(stripe, "error", None)
-        definite = tuple(cls for cls in (getattr(error, name, None) for name in ("InvalidRequestError", "AuthenticationError", "PermissionError", "CardError")) if cls)
-        if definite and isinstance(exc, definite):
-            # Stripe refused the request, so no money moved. Only then does the next try get a fresh
-            # idempotency key; after an unknown outcome the same key is reused so Stripe cannot pay twice.
-            with api.get_db_connection() as conn:
-                conn.execute(
-                    "UPDATE affiliate_payouts SET status = 'failed', attempts = attempts + 1, failure_message = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
-                    (str(getattr(exc, "user_message", None) or exc)[:300], api.timestamp_now(), int(payout["id"])),
-                )
-                conn.commit()
-        else:
-            # Timeout or server error: we do not know. Leave it processing until Stripe is checked.
-            api.log_handled_exception("affiliate.payout_unknown_outcome", exc)
-        return get_payout(api, int(payout["id"]))
+        return get_payout(api, payout_id)  # Another request claimed it a moment ago.
+    return _request_transfer(api, get_payout(api, payout_id), owner_id)
 
 
 def check_payout(api, payout_id: int, owner_id: int | None = None) -> dict:
-    """For a payout stuck in 'processing': ask Stripe whether the transfer exists. Never sends a new one."""
+    """Look for this payout's transfer at Stripe. Read-only at Stripe: it never creates a transfer.
+
+    A transfer that exists settles it: sent. Not finding one proves nothing while a request could
+    still be on its way or the transfer not yet listed, so the payout stays processing and reserved.
+    Only once the last request is older than RESOLVE_AFTER_HOURS, when no request can still be
+    outstanding, does "Stripe has no transfer" mean nothing was sent.
+    """
+    payout = get_payout(api, payout_id)
+    if payout is None or payout["status"] not in ("processing", "failed"):
+        return payout
+    if int(payout["livemode"]) != livemode(api):
+        raise ValueError("This payout was requested in a different Stripe mode (test or live). Switch back to that mode to check it.")
+    api.configure_stripe()
+    found = _transfer_exists(api, payout)
+    if found:
+        return _mark_sent(api, payout, found, owner_id)
+    if payout["status"] == "failed":
+        return payout
+    if _age_seconds(payout) >= RESOLVE_AFTER_HOURS * 3600:
+        return _mark_refused(api, payout, f"Stripe has no transfer for this payout {RESOLVE_AFTER_HOURS} hours after it was requested. Nothing was sent.")
+    return _note(api, payout, "Stripe has not confirmed this payout yet. The money stays reserved.")
+
+
+def retry_payout(api, payout_id: int, owner_id: int) -> dict:
+    """For a payout stuck in processing: repeat the same request to Stripe with the same idempotency key.
+
+    Stripe replays its first answer for a key it has seen, so this cannot pay twice. It is refused
+    while the first request could still be running, and once Stripe may have forgotten the key.
+    """
+    if not sending_enabled(api):
+        raise ValueError("Sending payouts is switched off. Nothing was sent.")
     payout = get_payout(api, payout_id)
     if payout is None or payout["status"] != "processing":
-        return payout
+        raise ValueError("Only a payout that is still sending can be retried.")
+    if int(payout["livemode"]) != livemode(api):
+        raise ValueError("This payout was requested in a different Stripe mode (test or live). Switch back to that mode to resolve it.")
+    age = _age_seconds(payout)
+    if age < RETRY_AFTER_SECONDS:
+        raise ValueError("The first request may still be running. Wait ten minutes from the send, then check again.")
     api.configure_stripe()
-    transfer_id = _find_transfer(api, payout)
-    if transfer_id:
-        return _mark_sent(api, payout, transfer_id, owner_id)
-    # Stripe has no transfer for it: nothing was sent, so it can safely be sent again.
-    with api.get_db_connection() as conn:
-        conn.execute(
-            "UPDATE affiliate_payouts SET status = 'failed', failure_message = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
-            ("Stripe has no transfer for this payout. Nothing was sent.", api.timestamp_now(), int(payout_id)),
+    found = _transfer_exists(api, payout)
+    if found:
+        return _mark_sent(api, payout, found, owner_id)
+    if age >= RETRY_UNTIL_HOURS * 3600:
+        # Stripe keeps idempotency keys for about a day. Past that, repeating the request could pay twice.
+        raise ValueError(
+            f"It is too long after the first request to repeat it safely. Use Check status: after {RESOLVE_AFTER_HOURS} hours "
+            "with no transfer at Stripe, the payout is confirmed as not sent and can be sent again."
         )
-        conn.commit()
-    return get_payout(api, payout_id)
+    return _request_transfer(api, payout, owner_id)
 
 
 def handle_event(api, event_type: str, event_object: object) -> None:

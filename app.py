@@ -18489,7 +18489,7 @@ def create_web_app() -> Flask:
             return owner
         api = sys.modules[__name__]
         payout = affiliate_payouts.get_payout(api, payout_id)
-        if payout is None or action not in ("send", "cancel", "check"):
+        if payout is None or action not in ("send", "cancel", "check", "retry"):
             abort(404)
         back = redirect(url_for("admin_affiliate_detail", affiliate_id=payout["affiliate_id"]))
         try:
@@ -18500,6 +18500,11 @@ def create_web_app() -> Flask:
                 payout = affiliate_payouts.send_payout(api, payout_id, int(owner["id"]))
             elif action == "cancel":
                 payout = affiliate_payouts.cancel_payout(api, payout_id)
+            elif action == "retry":
+                if request.form.get("confirm_send") != "yes":
+                    flash("Tick the box to confirm you want to repeat the request to Stripe. Nothing was sent.")
+                    return back
+                payout = affiliate_payouts.retry_payout(api, payout_id, int(owner["id"]))
             else:
                 payout = affiliate_payouts.check_payout(api, payout_id, int(owner["id"]))
         except ValueError as exc:
@@ -18507,15 +18512,15 @@ def create_web_app() -> Flask:
             return back
         except Exception as exc:
             log_handled_exception("affiliate.payout_action_failed", exc)
-            flash("That didn't work. Nothing new was sent. Check the payout's status before trying again.")
+            flash("We couldn't reach Stripe. The payout is unchanged and its money stays reserved. Check its status again shortly.")
             return back
         record_audit_event(f"affiliate.payout_{action}", actor_type="staff", actor_id=int(owner["id"]), target_type="affiliate_account",
                            target_id=payout["affiliate_id"], metadata={"payout_id": payout["id"], "status": payout["status"], "amount": payout["amount"]})
         amount = format_cents(payout["amount"], payout["currency"])
         flash({
             "sent": f"{amount} was sent to the partner's Stripe balance. Stripe pays their bank on its own schedule.",
-            "processing": "Stripe hasn't confirmed this payout yet. Use Check status in a minute. Do not approve another payout meanwhile.",
-            "failed": f"Nothing was sent. {payout.get('failure_message') or ''}".strip(),
+            "processing": "Stripe hasn't confirmed this payout yet. Its money stays reserved. Check its status in a couple of minutes.",
+            "failed": f"Not sent. {payout.get('failure_message') or ''}".strip(),
             "canceled": "Payout canceled. Its commissions are back in the partner's ready balance.",
             "approved": "This payout is approved and has not been sent.",
         }[payout["status"]])
