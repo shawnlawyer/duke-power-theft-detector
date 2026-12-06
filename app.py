@@ -71,6 +71,9 @@ from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
 import affiliate_payments
 import affiliate_payouts
+import billing_support
+import signup_recovery
+import submit_guard
 import audit_repair
 import coned_oru
 import national_grid
@@ -768,6 +771,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--send-affiliate-statements", action="store_true",
                         help="Email each affiliate last month's statement once (safe to run again) and exit")
     parser.add_argument("--statement-month", metavar="YYYY-MM", help="Month for --send-affiliate-statements (default: last month)")
+    parser.add_argument("--finish-paid-signups", action="store_true",
+                        help="Finish paid sign-ups whose account was never created (safe to run again) and exit")
     parser.add_argument("--audit-chain-report", action="store_true",
                         help="Print a read-only audit integrity evidence report (JSON) and exit")
     parser.add_argument("--audit-mark-removals", metavar="REASON",
@@ -1163,6 +1168,9 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     """)
     affiliate_payments.ensure_tables(sys.modules[__name__], conn)
     affiliate_payouts.ensure_tables(sys.modules[__name__], conn)
+    signup_recovery.ensure_tables(sys.modules[__name__], conn)
+    submit_guard.ensure_tables(sys.modules[__name__], conn)
+    billing_support.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -7293,6 +7301,39 @@ def link_signup_subscription(customer_user: dict[str, object], plan_id: str, acc
     stripe.Subscription.modify(subscription_id, metadata=metadata)
 
 
+def open_checkout_for_billing(customer_user: dict[str, object], plan_id: str, account_id: int) -> dict[str, object] | None:
+    """Stop one electric account being charged twice.
+
+    - An account whose plan is already active is refused: a second checkout would be a second subscription.
+    - A checkout already started for the same plan and still open at Stripe is reused, so clicking
+      twice, or coming back in another tab, leads to the same payment page instead of a second one.
+    - A started checkout that Stripe says is already paid is applied, and no new one is opened.
+    """
+    billing = load_customer_billing(int(customer_user["id"]), account_id=account_id)
+    if str(billing.get("status") or "") in {"active", "trialing"} and billing.get("stripe_subscription_id"):
+        raise ValueError("This electric account already has an active plan. Use Manage billing to change or cancel it.")
+    previous_id = str(billing.get("checkout_session_id") or "")
+    if str(billing.get("status") or "") != "checkout_started" or not previous_id or str(billing.get("plan_id") or "") != plan_id:
+        return None
+    try:
+        previous = stripe.checkout.Session.retrieve(previous_id)
+    except Exception as exc:
+        log_handled_exception("billing.previous_checkout_lookup_failed", exc)
+        return None
+    if str(extract_mapping_value(previous, "client_reference_id") or "") != str(customer_user["id"]):
+        return None
+    if str(extract_mapping_value(previous, "payment_status") or "") in PAID_CHECKOUT_PAYMENT_STATUSES:
+        try:
+            refresh_customer_billing_from_stripe(customer_user, previous_id)
+        except Exception as exc:
+            log_handled_exception("billing.status_refresh_failed", exc)
+        raise ValueError("Your payment already went through and is being confirmed. Reload this page in a moment.")
+    previous_url = str(extract_mapping_value(previous, "url") or "")
+    if str(extract_mapping_value(previous, "status") or "") == "open" and previous_url:
+        return {"id": previous_id, "url": previous_url}
+    return None
+
+
 def create_customer_checkout_session(
     customer_user: dict[str, object],
     plan_id: str | None,
@@ -7309,6 +7350,9 @@ def create_customer_checkout_session(
     if account_id is None:
         raise ValueError("Choose an electric account before starting billing.")
     price_id = validated_stripe_price_id(plan)
+    existing = open_checkout_for_billing(customer_user, str(plan["id"]), int(account_id))
+    if existing is not None:
+        return existing
     metadata = build_stripe_metadata(customer_user, plan)
     metadata["account_id"] = str(account_id)
     session_obj = stripe.checkout.Session.create(
@@ -7489,18 +7533,14 @@ def handle_stripe_event(event: object) -> None:
     if event_object is None:
         return
 
+    # A paid sign-up: create the account now, whether or not the customer's browser comes back.
+    if signup_recovery.handle_event(sys.modules[__name__], event_type, event_object):
+        return
+
     if event_type == "checkout.session.completed":
         metadata = read_checkout_metadata(event_object)
         customer_user_id = metadata.get("customer_user_id")
         if not customer_user_id:
-            if str(extract_mapping_value(event_object, "client_reference_id") or "").startswith(SIGNUP_CHECKOUT_REFERENCE_PREFIX):
-                # The account is created when the customer returns from Stripe.
-                # Log only the Stripe id so an unfinished paid sign-up can be found.
-                emit_application_log(
-                    "billing.signup_checkout_completed",
-                    checkout_session_id=normalize_stripe_id(event_object),
-                    payment_status=str(extract_mapping_value(event_object, "payment_status") or ""),
-                )
             return
         plan_id = str(metadata.get("plan_id") or "home")
         account_id = int(metadata["account_id"]) if str(metadata.get("account_id") or "").isdigit() else None
@@ -7621,9 +7661,17 @@ def process_stripe_event(event: object) -> str:
             conn.commit()
         if not claimed:
             return "duplicate"
-    if outcome == "processed":
+    if outcome in ("processed", "stale"):
         try:
-            handle_stripe_event(event)
+            if outcome == "processed":
+                handle_stripe_event(event)
+            else:
+                # Out of order for its subscription, so billing state is left alone. A paid sign-up still
+                # has to be finished: that asks Stripe for the current truth and does not use this event's data.
+                stale_data = extract_mapping_value(event, "data") or {}
+                stale_object = stale_data.get("object") if isinstance(stale_data, dict) else extract_mapping_value(stale_data, "object")
+                if stale_object is not None:
+                    signup_recovery.handle_event(sys.modules[__name__], event_type, stale_object)
         except Exception:
             if event_id:
                 # Release the claim so Stripe's retry can apply the event.
@@ -10959,6 +11007,53 @@ def save_household_profile(account_number: str | None, form_like) -> dict[str, o
     return load_household_profile(account_number)
 
 
+def record_signup_events(customer_user: dict[str, object], account: dict[str, object], billing: dict[str, object]) -> None:
+    record_audit_event(
+        "customer.signup",
+        actor_type="customer",
+        actor_id=int(customer_user["id"]),
+        account_number=str(account["account_number"]),
+        target_type="customer_user",
+        target_id=customer_user["id"],
+        metadata={
+            "plan_id": str(billing["plan_id"]),
+            "terms_version": CURRENT_TERMS_VERSION,
+            "privacy_version": CURRENT_PRIVACY_VERSION,
+            "utility_authorization_version": CURRENT_UTILITY_AUTHORIZATION_VERSION,
+        },
+    )
+    record_audit_event(
+        "customer.policy_accepted",
+        actor_type="customer",
+        actor_id=int(customer_user["id"]),
+        account_number=str(account["account_number"]),
+        target_type="policy_acceptance",
+        target_id=f"{CURRENT_TERMS_VERSION}:{CURRENT_PRIVACY_VERSION}",
+        metadata={
+            "terms_version": CURRENT_TERMS_VERSION,
+            "privacy_version": CURRENT_PRIVACY_VERSION,
+        },
+    )
+    signup_authorization = get_customer_account_data_authorization(
+        str(account["account_number"]),
+        int(customer_user["id"]),
+    )
+    if signup_authorization is None:
+        raise RuntimeError("The utility data permission record could not be confirmed.")
+    record_audit_event(
+        "utility.authorization_granted",
+        actor_type="customer",
+        actor_id=int(customer_user["id"]),
+        account_number=str(account["account_number"]),
+        target_type="account_data_authorization",
+        target_id=signup_authorization["id"],
+        metadata={
+            "authorization_version": CURRENT_UTILITY_AUTHORIZATION_VERSION,
+            "authorization_scope": UTILITY_AUTHORIZATION_SCOPE,
+        },
+    )
+
+
 def check_customer_signup(
     *,
     email: str,
@@ -11010,6 +11105,7 @@ def create_customer_signup(
     meter_value: str | None = None,
     authenticated_customer_user_id: int | None = None,
     accepted_at: str | None = None,
+    pending_signup_reference: str | None = None,
 ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
     normalized_email = clean_email(email)
     normalized_name = clean_form_text(full_name, "name", max_length=120, required=True)
@@ -11143,6 +11239,12 @@ def create_customer_signup(
             "SELECT * FROM customer_billing WHERE account_id = ?",
             (account["id"],),
         ).fetchone()
+        if pending_signup_reference:
+            # Same transaction as the account itself, so a paid sign-up can never create two accounts.
+            conn.execute(
+                "UPDATE pending_signups SET customer_user_id = ?, account_id = ?, updated_at = ? WHERE reference = ?",
+                (customer_user["id"], account["id"], timestamp, pending_signup_reference),
+            )
 
     return customer_user, account, serialize_customer_billing_row(billing_row, int(customer_user["id"]), int(account["id"]))
 
@@ -14915,6 +15017,70 @@ def create_web_app() -> Flask:
             return jsonify({"error": message}), 400
         return message, 400
 
+    def submission_session_snapshot() -> str:
+        return json.dumps({name: session[name] for name in session if name != "_flashes"}, sort_keys=True, default=str)
+
+    @app.before_request
+    def answer_repeated_submissions():
+        """A form submitted twice (double click, Enter twice, a re-sent request) is done once."""
+        api = sys.modules[__name__]
+        key = submit_guard.key_for(api, request, session)
+        if key is None:
+            return None
+        state, result = submit_guard.begin(api, key, request.endpoint or "")
+        if state == "running":
+            state, result = submit_guard.wait(api, key)
+            if state in ("gone", "expired"):
+                # The first request ended without a result to replay (a validation error or a failure).
+                state, result = submit_guard.begin(api, key, request.endpoint or "")
+        if state == "new":
+            g.submit_guard_key = key
+            g.submit_guard_session = submission_session_snapshot()
+            return None
+        if state == "done" and result:
+            # Answer exactly as the first request did: same destination, same messages.
+            already_shown = [list(item) for item in session.get("_flashes", [])]
+            for category, message in result.get("flashes") or []:
+                if [category, message] not in already_shown:
+                    flash(message, category)
+            emit_application_log("request.repeat_submission_replayed", endpoint=request.endpoint or "")
+            return redirect(str(result["location"]), code=303)
+        message = "We are still working on your first click. Wait a moment, then reload the page to see the result. Nothing was done twice."
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"error": message}), 409
+        return message, 409
+
+    @app.after_request
+    def remember_submission_result(response):
+        key = g.pop("submit_guard_key", None)
+        if key:
+            api = sys.modules[__name__]
+            location = response.headers.get("Location")
+            # A result can be replayed only if a redirect and its messages are all of it. A request that
+            # signed someone in, or otherwise changed the session or set a cookie, is not replayed: the
+            # repeat would arrive without that state, so it is simply allowed to run.
+            changed_state = (
+                g.pop("submit_guard_session", None) != submission_session_snapshot()
+                or any(not value.startswith(f"{app.config.get('SESSION_COOKIE_NAME', 'session')}=") for value in response.headers.getlist("Set-Cookie"))
+            )
+            try:
+                if 300 <= response.status_code < 400 and location and not changed_state:
+                    submit_guard.finish(api, key, location, [list(item) for item in session.get("_flashes", [])])
+                else:
+                    submit_guard.release(api, key)
+            except Exception as exc:
+                log_handled_exception("request.submit_guard_failed", exc)
+        return response
+
+    @app.teardown_request
+    def forget_unfinished_submission(exc):
+        key = g.pop("submit_guard_key", None)
+        if key:
+            try:
+                submit_guard.release(sys.modules[__name__], key)
+            except Exception as release_exc:
+                log_handled_exception("request.submit_guard_failed", release_exc)
+
     @app.after_request
     def add_security_headers(response):
         response.headers["X-Request-ID"] = str(getattr(g, "request_id", "") or uuid4().hex)
@@ -16227,52 +16393,6 @@ def create_web_app() -> Flask:
         session.permanent = True
         session[PENDING_SIGNUP_SESSION_KEY] = sealed
 
-    def record_signup_events(customer_user: dict[str, object], account: dict[str, object], billing: dict[str, object]) -> None:
-        record_audit_event(
-            "customer.signup",
-            actor_type="customer",
-            actor_id=int(customer_user["id"]),
-            account_number=str(account["account_number"]),
-            target_type="customer_user",
-            target_id=customer_user["id"],
-            metadata={
-                "plan_id": str(billing["plan_id"]),
-                "terms_version": CURRENT_TERMS_VERSION,
-                "privacy_version": CURRENT_PRIVACY_VERSION,
-                "utility_authorization_version": CURRENT_UTILITY_AUTHORIZATION_VERSION,
-            },
-        )
-        record_audit_event(
-            "customer.policy_accepted",
-            actor_type="customer",
-            actor_id=int(customer_user["id"]),
-            account_number=str(account["account_number"]),
-            target_type="policy_acceptance",
-            target_id=f"{CURRENT_TERMS_VERSION}:{CURRENT_PRIVACY_VERSION}",
-            metadata={
-                "terms_version": CURRENT_TERMS_VERSION,
-                "privacy_version": CURRENT_PRIVACY_VERSION,
-            },
-        )
-        signup_authorization = get_customer_account_data_authorization(
-            str(account["account_number"]),
-            int(customer_user["id"]),
-        )
-        if signup_authorization is None:
-            raise RuntimeError("The utility data permission record could not be confirmed.")
-        record_audit_event(
-            "utility.authorization_granted",
-            actor_type="customer",
-            actor_id=int(customer_user["id"]),
-            account_number=str(account["account_number"]),
-            target_type="account_data_authorization",
-            target_id=signup_authorization["id"],
-            metadata={
-                "authorization_version": CURRENT_UTILITY_AUTHORIZATION_VERSION,
-                "authorization_scope": UTILITY_AUTHORIZATION_SCOPE,
-            },
-        )
-
     def finish_signup_response(customer_user: dict[str, object], account: dict[str, object]):
         if not customer_user.get("email_verified"):
             session.clear()
@@ -16337,13 +16457,34 @@ def create_web_app() -> Flask:
             plan_id=plan_id,
             authenticated_customer_user_id=authenticated_customer_user_id,
         )
+        fields = {name: str(request.form.get(name) or "")[:1000] for name in SIGNUP_FORM_FIELDS}
+        previous = load_pending_signup()
+        if previous is not None and previous.get("fields") == fields and previous.get("plan_id") == plan_id and previous.get("energy_company") == energy_company:
+            # The same form again from this browser (a second click, another tab, or back from Stripe).
+            # Send them to the payment page they already have instead of opening a second one.
+            try:
+                configure_stripe()
+                earlier = stripe.checkout.Session.retrieve(str(previous.get("checkout_session_id") or ""))
+                if str(extract_mapping_value(earlier, "client_reference_id") or "") == SIGNUP_CHECKOUT_REFERENCE_PREFIX + str(previous["reference"]):
+                    if str(extract_mapping_value(earlier, "payment_status") or "") in PAID_CHECKOUT_PAYMENT_STATUSES:
+                        return redirect(url_for("customer_signup_complete", session_id=previous["checkout_session_id"]))
+                    earlier_url = str(extract_mapping_value(earlier, "url") or "")
+                    if str(extract_mapping_value(earlier, "status") or "") == "open" and earlier_url:
+                        return redirect(earlier_url)
+            except Exception as exc:
+                log_handled_exception("billing.previous_checkout_lookup_failed", exc)
+        if signup_recovery.paid_for_account(sys.modules[__name__], str(request.form.get("account_number") or "")):
+            raise ValueError(
+                "A payment for this electric account has already been received and the account is being set up. "
+                f"Check your email for a link to sign in, or contact {SUPPORT_EMAIL}."
+            )
         reference = secrets.token_urlsafe(24)
         pending = {
             "version": 1,
             "reference": reference,
             "created_at": int(time.time()),
             "accepted_at": timestamp_now(),
-            "fields": {name: str(request.form.get(name) or "")[:1000] for name in SIGNUP_FORM_FIELDS},
+            "fields": fields,
             "energy_company": energy_company,
             "plan_id": plan_id,
             "evidence_remote_hash": request_remote_hash(),
@@ -16367,6 +16508,11 @@ def create_web_app() -> Flask:
             raise
         pending["checkout_session_id"] = str(checkout["id"])
         save_pending_signup(pending)
+        try:
+            # Kept server-side too, encrypted, so the account can be finished if this browser never returns.
+            signup_recovery.remember(sys.modules[__name__], pending, str(checkout["id"]))
+        except Exception as exc:
+            log_handled_exception("billing.signup_remember_failed", exc)
         return redirect(str(checkout["url"]))
 
     @app.post("/signup")
@@ -16413,88 +16559,100 @@ def create_web_app() -> Flask:
         record_signup_events(customer_user, account, billing)
         return finish_signup_response(customer_user, account)
 
+    def finish_paid_signup_response(outcome: dict[str, object]):
+        """Respond to the browser that started a paid sign-up, once its account exists."""
+        customer_user, account = outcome["customer_user"], outcome["account"]
+        if customer_user.get("email_verified"):
+            return continue_customer_after_verification(customer_user, str(account["account_number"]))
+        session.clear()
+        session.permanent = True
+        session["pending_verification_email"] = str(customer_user["email"])
+        try:
+            signup_recovery.send_verification_once(
+                sys.modules[__name__], outcome["row"], customer_user, build_public_base_url(request.url_root)
+            )
+        except Exception as exc:
+            flash("We could not send the confirmation message. Try sending it again in a moment.")
+            record_audit_event(
+                "customer.email_verification_delivery_failed",
+                actor_type="customer",
+                actor_id=int(customer_user["id"]),
+                account_number=str(account["account_number"]),
+                target_type="customer_user",
+                target_id=customer_user["id"],
+                metadata={"error_type": type(exc).__name__},
+            )
+        return render_verification_notice(str(customer_user["email"]))
+
+    def finish_paid_signup(session_id: str, notify: bool) -> dict[str, object]:
+        outcome = signup_recovery.finalize(sys.modules[__name__], session_id, notify=notify, base_url=build_public_base_url(request.url_root))
+        if outcome["status"] == "busy":
+            # The webhook is creating the account at this moment. Give it a few seconds.
+            outcome = signup_recovery.wait_for(sys.modules[__name__], session_id)
+        return outcome
+
+    def paid_signup_problem_response(outcome: dict[str, object]):
+        """Shared answers for a sign-up that is not finished. Never reveals anything about the account."""
+        status = outcome["status"]
+        paid = status == "busy" or (outcome.get("row") or {}).get("status") == "paid"
+        if status == "unpaid":
+            flash("Payment has not finished yet. Please wait a moment and try again.")
+            return redirect(url_for("customer_signup", resume=1))
+        if status == "failed" and not paid:
+            flash(user_facing_error_message(outcome["error"]))
+            return redirect(url_for("customer_signup", resume=1))
+        if status == "busy":
+            flash("Your payment went through and we are finishing your account now. Check your email in a few minutes for a link to sign in.")
+        else:
+            flash(
+                "Your payment went through, but we could not finish setting up the account yet. "
+                f"We have a record of your payment and will finish it. Contact {SUPPORT_EMAIL} if you do not hear from us."
+            )
+        return redirect(url_for("login"))
+
     @app.get("/signup/complete")
     def customer_signup_complete():
         pending = load_pending_signup()
         session_id = (request.args.get("session_id") or "").strip()
         if pending is None:
+            # This browser no longer holds the sign-up (closed tab, another device, expired session).
+            # The stored copy lets the account be finished, but nobody is signed in from here: the new
+            # customer gets in through the link emailed to the address they typed.
+            outcome = finish_paid_signup(session_id, notify=True) if session_id else signup_recovery.result("missing")
             if current_customer_user() is not None:
                 return redirect(url_for("customer_dashboard"))
+            if outcome["status"] == "missing":
+                flash(
+                    "Your payment went through, but this browser no longer has your sign-up details. "
+                    f"Contact {SUPPORT_EMAIL} and we will finish setting up your account."
+                )
+                return redirect(url_for("login"))
+            if outcome["status"] != "completed":
+                return paid_signup_problem_response(outcome)
             flash(
-                "Your payment went through, but this browser no longer has your sign-up details. "
-                f"Contact {SUPPORT_EMAIL} and we will finish setting up your account."
+                "Your payment went through and your account is ready. "
+                "Use the link we emailed you to sign in, or ask for a new one below."
             )
             return redirect(url_for("login"))
         if not session_id or not secrets.compare_digest(session_id, str(pending.get("checkout_session_id") or "")):
             flash("That payment link does not match this sign-up. Please start again.")
             return redirect(url_for("customer_signup", resume=1))
+        stored = signup_recovery.get_by_session(sys.modules[__name__], session_id)
+        if stored is None:
+            # Storing the sign-up failed when it started. This browser still has it, so store it now.
+            signup_recovery.remember(sys.modules[__name__], pending, session_id)
+        elif not secrets.compare_digest(str(stored["reference"]), str(pending.get("reference") or "")):
+            flash("That payment link does not match this sign-up. Please start again.")
+            return redirect(url_for("customer_signup", resume=1))
+        outcome = finish_paid_signup(session_id, notify=False)
+        if outcome["status"] != "completed":
+            return paid_signup_problem_response(outcome)
+        session.pop(PENDING_SIGNUP_SESSION_KEY, None)
         authenticated_customer_user_id = pending.get("authenticated_customer_user_id")
         if authenticated_customer_user_id and (current_customer_user() or {}).get("id") != authenticated_customer_user_id:
-            flash("Sign in with the same account that started this payment.")
+            flash("Your new electric account is ready. Sign in with the account that started this payment to see it.")
             return redirect(url_for("login"))
-        try:
-            session_obj = retrieve_paid_signup_checkout(session_id, str(pending["reference"]))
-        except Exception as exc:
-            flash(user_facing_error_message(exc))
-            return redirect(url_for("customer_signup", resume=1))
-        fields = pending["fields"]
-        try:
-            customer_user, account, billing = create_customer_signup(
-                email=str(fields.get("email") or ""),
-                full_name=str(fields.get("full_name") or ""),
-                account_number=str(fields.get("account_number") or ""),
-                energy_company=str(pending["energy_company"]),
-                meter_value=str(fields.get("meter_value") or ""),
-                plan_id=str(pending["plan_id"]),
-                household_form=fields,
-                accept_policies=True,
-                confirm_account_authority=True,
-                evidence_remote_hash=pending.get("evidence_remote_hash"),
-                evidence_user_agent_hash=pending.get("evidence_user_agent_hash"),
-                authenticated_customer_user_id=authenticated_customer_user_id,
-                accepted_at=str(pending["accepted_at"]),
-            )
-        except Exception as exc:
-            log_handled_exception("billing.signup_finalize_failed", exc)
-            emit_application_log("billing.signup_finalize_failed", checkout_session_id=session_id)
-            flash(
-                f"Your payment went through, but we could not finish setting up the account ({user_facing_error_message(exc)}). "
-                f"Contact {SUPPORT_EMAIL} and we will sort it out."
-            )
-            return redirect(url_for("login"))
-        session.pop(PENDING_SIGNUP_SESSION_KEY, None)
-        billing = apply_checkout_session_to_billing(customer_user, session_obj, int(account["id"]), str(pending["plan_id"]))
-        try:
-            link_signup_subscription(customer_user, str(pending["plan_id"]), int(account["id"]), session_obj)
-        except Exception as exc:
-            log_handled_exception("billing.signup_subscription_link_failed", exc)
-        affiliate = get_affiliate_by_slug(str(pending.get("affiliate_slug") or ""))
-        amount = extract_stripe_amount_total(session_obj)
-        if affiliate is not None and amount is not None:
-            record_affiliate_commission(
-                affiliate,
-                session_id,
-                int(customer_user["id"]),
-                affiliate_payments.session_base(sys.modules[__name__], session_obj, amount),
-                extract_stripe_currency(session_obj) or "usd",
-                resolve_stripe_payment_reference(session_obj),
-                source_tag=str(pending.get("affiliate_tag") or ""),
-                invoice_id=normalize_stripe_id(extract_mapping_value(session_obj, "invoice")),
-                subscription_id=normalize_stripe_id(extract_mapping_value(session_obj, "subscription")),
-                account_id=int(account["id"]),
-                billing_reason="subscription_create" if extract_mapping_value(session_obj, "subscription") else "",
-            )
-        record_signup_events(customer_user, account, billing)
-        record_audit_event(
-            "billing.signup_paid",
-            actor_type="customer",
-            actor_id=int(customer_user["id"]),
-            account_number=str(account["account_number"]),
-            target_type="stripe_checkout_session",
-            target_id=session_id,
-            metadata={"plan_id": str(pending["plan_id"])},
-        )
-        return finish_signup_response(customer_user, account)
+        return finish_paid_signup_response(outcome)
 
     @app.get("/customer/verification-sent")
     def customer_verification_sent():
@@ -18424,6 +18582,102 @@ def create_web_app() -> Flask:
             page_title="Team",
         )
 
+    @app.get("/admin/billing")
+    def admin_billing_page():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        search = (request.args.get("q") or "").strip()[:80]
+        show = (request.args.get("show") or "").strip()
+        try:
+            page_number = int(request.args.get("page") or 1)
+        except ValueError:
+            page_number = 1
+        return render_template(
+            "admin_billing.html",
+            page_title="Billing",
+            unfinished_signups=signup_recovery.unfinished(sys.modules[__name__]),
+            plan_names={str(plan["id"]): str(plan["name"]) for plan in list_billing_plans()},
+            billing=billing_support.overview(sys.modules[__name__], search, show, page_number),
+            billing_statuses=billing_support.STATUS_LABELS,
+            search=search,
+            show=show,
+        )
+
+    @app.post("/admin/billing/accounts/<int:account_id>/refresh")
+    def admin_billing_refresh(account_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        back = url_for("admin_billing_page", q=request.form.get("q") or None, show=request.form.get("show") or None, page=request.form.get("page") or None)
+        try:
+            change = billing_support.refresh(sys.modules[__name__], account_id)
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(back)
+        except Exception as exc:
+            log_handled_exception("billing.admin_refresh_failed", exc)
+            flash("We couldn't reach Stripe, so nothing was changed. Try again in a moment.")
+            return redirect(back)
+        record_audit_event(
+            "billing.admin_refresh",
+            actor_type="staff",
+            actor_id=int(staff_user["id"]),
+            target_type="customer_billing",
+            target_id=account_id,
+            metadata=change,
+        )
+        labels = billing_support.STATUS_LABELS
+        if change["before"] == change["after"]:
+            flash(f"Checked with Stripe. No change: {labels.get(change['after'], change['after'])}.")
+        else:
+            flash(f"Checked with Stripe. Changed from {labels.get(change['before'], change['before'])} to {labels.get(change['after'], change['after'])}.")
+        return redirect(back)
+
+    @app.post("/admin/billing/signups/<int:signup_id>/retry")
+    def admin_billing_signup_retry(signup_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        row = signup_recovery.get_by_id(sys.modules[__name__], signup_id)
+        if row is None or row["status"] != "paid":
+            flash("That sign-up is already finished or no longer on this list.")
+            return redirect(url_for("admin_billing_page"))
+        outcome = signup_recovery.finalize(
+            sys.modules[__name__], str(row["checkout_session_id"]), base_url=build_public_base_url(request.url_root)
+        )
+        record_audit_event(
+            "billing.signup_recovery_retry",
+            actor_type="staff",
+            actor_id=int(staff_user["id"]),
+            target_type="stripe_checkout_session",
+            target_id=str(row["checkout_session_id"]),
+            metadata={"outcome": str(outcome["status"])},
+        )
+        flash({
+            "completed": "The account is set up. The customer was emailed a link to confirm their address and sign in.",
+            "busy": "Another request is finishing this sign-up right now. Reload in a minute.",
+            "unpaid": "Stripe says this checkout is not paid, so no account was created.",
+        }.get(str(outcome["status"]), "It still could not be finished. The reason is shown in the list."))
+        return redirect(url_for("admin_billing_page"))
+
+    @app.post("/admin/billing/signups/check")
+    def admin_billing_signups_check():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        counts = signup_recovery.reconcile(sys.modules[__name__], build_public_base_url(request.url_root))
+        record_audit_event(
+            "billing.signup_recovery_check", actor_type="staff", actor_id=int(staff_user["id"]),
+            target_type="pending_signups", metadata=counts,
+        )
+        flash(
+            f"Checked with Stripe. Finished {counts['finished']}, still stuck {counts['failed']}, "
+            f"not paid {counts['unpaid']}, could not reach Stripe for {counts['unreachable']}, "
+            f"confirmation emails sent {counts['emailed']}."
+        )
+        return redirect(url_for("admin_billing_page"))
+
     @app.get("/admin/partners")
     def admin_partners_page():
         staff_user = require_admin_area()
@@ -20207,6 +20461,18 @@ def main() -> None:
 
     if args.xcel_process_queue:
         print(json.dumps(xcel.process_fetch_queue(sys.modules[__name__])))
+        return
+
+    if args.finish_paid_signups:
+        try:
+            ensure_data_dirs()
+            signup_result = signup_recovery.reconcile(sys.modules[__name__])
+        except Exception as exc:
+            print(f"Error finishing paid sign-ups: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(signup_result, sort_keys=True))
+        if signup_result["failed"]:
+            sys.exit(1)
         return
 
     if args.send_affiliate_statements:

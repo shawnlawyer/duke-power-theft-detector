@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='hew-design.css') }}">
     <script defer src="{{ url_for('static', filename='app.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='form-guard.js') }}"></script>
     {% block extra_head %}{% endblock %}
   </head>
   {% set active_user = staff_user if staff_user else customer_user %}
@@ -64,6 +65,7 @@
                   <p class="app-nav-group">Admin</p>
                   {{ nav_link('staff_page', 'users', 'Team', 'Staff access', account=false) }}
                   {{ nav_link('admin_partners_page', 'link', 'Affiliates', 'Referrals', account=false) }}
+                  {{ nav_link('admin_billing_page', 'card', 'Billing', 'Payments', account=false) }}
                   {{ nav_link('admin_commission_preview_page', 'eye', 'Commission view', 'Preview', account=false) }}
                   <a class="{% if (request.endpoint or '').startswith('utility_onboarding_') %}active{% endif %}" href="{{ url_for('utility_onboarding_list') }}">{{ icon("grid") }}<span>Utilities</span><small>Onboarding</small></a>
                   {{ nav_link('coned_security_checklist', 'shield', 'Con Edison', 'Security evidence', account=false) }}

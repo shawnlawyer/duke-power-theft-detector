@@ -1,4 +1,6 @@
-"""Paid sign-up: nothing the visitor typed is written until Stripe confirms payment."""
+"""Paid sign-up: no account, customer or household record is written until Stripe confirms payment.
+
+The form itself is held encrypted until then (see signup_recovery.py)."""
 
 import pytest
 
@@ -170,13 +172,26 @@ def test_session_id_must_match_this_browsers_checkout(paid):
     assert row_counts()["customer_users"] == 0
 
 
-def test_other_browser_cannot_complete_and_nothing_is_written(paid):
+def test_other_browser_gets_no_access_from_the_return_link(paid):
+    """The paid account is created for the person who typed the form; the return link signs nobody in."""
     start_signup(paid)
     FakeStripeCheckoutSession.retrieve_result = paid_session(checkout_reference())
     other = app.web_app.test_client()
     response = other.get("/signup/complete?session_id=cs_test_123", follow_redirects=True)
+    assert b"your account is ready" in response.data
+    for private in (b"duke-123", b"Main St", b"owner@example.com", b"Home Owner"):
+        assert private not in response.data
+    with other.session_transaction() as session:
+        assert "customer_user_id" not in session
+    assert other.get("/customer", follow_redirects=False).status_code == 302
+    assert row_counts()["customer_users"] == 1
+
+
+def test_return_link_for_a_checkout_we_never_started_writes_nothing(paid):
+    other = app.web_app.test_client()
+    response = other.get("/signup/complete?session_id=cs_test_123", follow_redirects=True)
     assert b"no longer has your sign-up details" in response.data
-    assert row_counts()["customer_users"] == 0
+    assert row_counts() == BASELINE
 
 
 def test_cancel_returns_to_a_prefilled_form(paid):
@@ -193,7 +208,8 @@ def test_paid_visitor_who_never_returned_finishes_from_signup_page(paid):
     assert response.headers["Location"].endswith("/signup/complete?session_id=cs_test_123")
 
 
-def test_webhook_for_unfinished_signup_writes_no_user_data(paid, monkeypatch):
+def test_webhook_that_stripe_does_not_confirm_writes_no_user_data(paid, monkeypatch):
+    """The webhook body is only a hint. Stripe's own record of the checkout here is not this sign-up's."""
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test_home_energy_watch")
     start_signup(paid)
     FakeStripeWebhook.event = {
@@ -209,7 +225,8 @@ def test_webhook_for_unfinished_signup_writes_no_user_data(paid, monkeypatch):
     assert {k: v for k, v in counts.items() if k != "audit_events"} == {k: v for k, v in BASELINE.items() if k != "audit_events"}
     with app.get_db_connection() as conn:
         rows = [dict(r) for r in conn.execute("SELECT action, account_id, actor_id FROM audit_events")]
-    # Only the event id is logged, with no account or customer attached.
+    # Only the event id is logged, with no account or customer attached. (Finishing a confirmed
+    # paid sign-up from the webhook is covered in test_signup_recovery.py.)
     assert rows == [{"action": "billing.webhook_processed", "account_id": None, "actor_id": None}]
 
 
