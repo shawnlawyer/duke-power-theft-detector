@@ -13,7 +13,7 @@
     <div>
       <span class="hew-eyebrow">Your referral link</span>
       <p><code data-copy-source="referral-link">{{ referral_url }}</code></p>
-      <p class="hew-muted">Referral code: <code>{{ affiliate_user.slug }}</code></p>
+      <p class="hew-muted">Someone who clicks your link is credited to you for {{ referral_days }} days. <a href="{{ url_for('affiliate_account_page') }}">Change your link name</a></p>
     </div>
     <div class="hew-kit-tools">
       <button type="button" class="hew-btn hew-btn-primary" data-copy="referral-link">{{ icon("link") }} Copy link</button>
@@ -35,8 +35,25 @@
 
   <div class="hew-affiliate-stats is-two">
     <div class="hew-card hew-affiliate-stat"><span>Customers you referred</span><strong>{{ dashboard.referred_customers }}</strong><small>People who subscribed through your link.</small></div>
-    <div class="hew-card hew-affiliate-stat"><span>Link clicks</span><strong>Not tracked yet</strong><small>We only show numbers we measure reliably.</small></div>
+    <div class="hew-card hew-affiliate-stat"><span>Link clicks, last {{ clicks.days }} days</span><strong>{{ clicks.recent }}</strong><small>{{ clicks.total }} since counting began. Automated visits aren't counted.</small></div>
   </div>
+
+  {% if clicks.sources %}
+    <section class="hew-card hew-affiliate-table">
+      <h2>Where your clicks come from</h2>
+      <div class="hew-table-wrap">
+        <table>
+          <thead><tr><th>Link</th><th>Clicks, last {{ clicks.days }} days</th><th>All clicks</th><th>Customers</th></tr></thead>
+          <tbody>
+            {% for source in clicks.sources %}
+              <tr><td>{{ source.label }}</td><td>{{ source.recent }}</td><td>{{ source.total }}</td><td>{{ source.customers }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="hew-muted">Make a separate link for each place you post in the <a href="{{ url_for('affiliate_share_page') }}">share kit</a> to compare them here.</p>
+    </section>
+  {% endif %}
 
   <section class="hew-card hew-affiliate-table">
     <h2>Commissions</h2>
