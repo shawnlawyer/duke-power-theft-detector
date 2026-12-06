@@ -46,5 +46,72 @@
         <p class="plain-note">None. Every paid sign-up has its account.</p>
       {% endif %}
     </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Subscriptions</p><h2>Electric accounts and their plans</h2><p class="plain-note">One row per electric account, because each one has its own subscription. A person with several accounts appears several times. Status is our copy of what Stripe last told us; "Checked" shows when someone last asked Stripe directly.</p></div></div>
+
+      <p class="plain-note">
+        {{ billing.total }} in all{% for label, number in billing.counts %} · {{ label }}: <strong>{{ number }}</strong>{% endfor %}
+        {% if billing.attention_total %} · <a href="{{ url_for('admin_billing_page', show='attention') }}">{{ billing.attention_total }} need{{ "s" if billing.attention_total == 1 else "" }} attention</a>{% endif %}
+      </p>
+
+      <form class="list-search" method="get" action="{{ url_for('admin_billing_page') }}" role="search">
+        <label><span class="visually-hidden">Search billing</span><input type="search" name="q" value="{{ search }}" maxlength="80" placeholder="Email, name, account number or Stripe id"></label>
+        <label><span class="visually-hidden">Show</span>
+          <select name="show">
+            <option value="">All statuses</option>
+            <option value="attention" {% if show == "attention" %}selected{% endif %}>Needs attention</option>
+            {% for value, label in billing_statuses.items() %}<option value="{{ value }}" {% if show == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="button-secondary">Show</button>
+        {% if search or show %}<a class="button-link" href="{{ url_for('admin_billing_page') }}">Clear</a>{% endif %}
+      </form>
+
+      {% if billing.page.rows %}
+        <div class="table-wrap compact-table">
+          <table>
+            <thead><tr><th>Customer</th><th>Electric account</th><th>Plan</th><th>Status</th><th>Paid through</th><th>Updated</th><th>Stripe</th><th></th></tr></thead>
+            <tbody>
+              {% for item in billing.page.rows %}
+                <tr>
+                  <td class="cell-nowrap">{{ item.full_name }}<div class="table-note">{{ item.email }}</div></td>
+                  <td>{{ item.display_name }}<div class="table-note">{{ item.account_number }}</div></td>
+                  <td>{{ item.plan_name }}<div class="table-note">{{ item.plan_price }}</div></td>
+                  <td>{{ item.status_label }}{% if item.attention %}<div class="table-note"><strong>Needs attention:</strong> {{ item.attention }}</div>{% endif %}</td>
+                  <td class="cell-nowrap">{{ (item.current_period_end or "")[:10] or "Not known" }}</td>
+                  <td class="cell-nowrap">{{ (item.updated_at or "")[:10] }}<div class="table-note">Checked: {{ (item.stripe_checked_at or "")[:16]|replace("T", " ") or "never" }}</div></td>
+                  <td class="cell-nowrap">
+                    {% if item.subscription_url %}<a href="{{ item.subscription_url }}" target="_blank" rel="noopener noreferrer">Subscription</a>{% endif %}
+                    {% if item.customer_url %}<div><a href="{{ item.customer_url }}" target="_blank" rel="noopener noreferrer">Customer</a></div>{% endif %}
+                    {% if not item.subscription_url and not item.customer_url %}<span class="plain-note">Nothing yet</span>{% endif %}
+                  </td>
+                  <td class="cell-action">
+                    {% if item.can_refresh %}
+                      <form method="post" action="{{ url_for('admin_billing_refresh', account_id=item.account_id) }}" class="inline-form">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="q" value="{{ search }}"><input type="hidden" name="show" value="{{ show }}"><input type="hidden" name="page" value="{{ billing.page.page }}">
+                        <button type="submit" class="button-secondary">Check with Stripe</button>
+                      </form>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if billing.page.pages > 1 %}
+          <nav class="table-pager" aria-label="Billing pages">
+            <span>{{ billing.page.first }}–{{ billing.page.last }} of {{ billing.page.total }}</span>
+            {% if billing.page.page > 1 %}<a class="button-link" href="{{ url_for('admin_billing_page', q=search or None, show=show or None, page=billing.page.page - 1) }}">Previous</a>{% endif %}
+            <span>Page {{ billing.page.page }} of {{ billing.page.pages }}</span>
+            {% if billing.page.page < billing.page.pages %}<a class="button-link" href="{{ url_for('admin_billing_page', q=search or None, show=show or None, page=billing.page.page + 1) }}">Next</a>{% endif %}
+          </nav>
+        {% endif %}
+        <p class="table-note">"Check with Stripe" reads the subscription and updates the status shown here. It changes nothing at Stripe. To refund, cancel or change a plan, open the subscription in Stripe.</p>
+      {% else %}
+        <p class="plain-note">{% if search or show %}Nothing matches.{% else %}No electric accounts have billing records yet.{% endif %}</p>
+      {% endif %}
+    </section>
   </main>
 {% endblock %}
