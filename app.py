@@ -1332,8 +1332,8 @@ def record_affiliate_commission(affiliate: dict[str, object], event_id: str, cus
     with get_db_connection() as conn:
         if customer_user_id is not None:
             customer = conn.execute("SELECT email FROM customer_users WHERE id = ?", (customer_user_id,)).fetchone()
-            if customer is not None and clean_email(str(customer["email"])) == clean_email(str(affiliate.get("email") or "")):
-                return  # No self-referrals.
+            if customer is not None and normalize_email_identity(customer["email"]) == normalize_email_identity(affiliate.get("email")):
+                return  # No self-referrals, including the same mailbox written another way.
         conn.execute("INSERT INTO affiliate_commissions (affiliate_id, customer_user_id, stripe_event_id, stripe_reference, gross_amount, commission_percent, commission_amount, currency, status, source_tag, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) ON CONFLICT(stripe_event_id) DO NOTHING", (affiliate["id"], customer_user_id, event_id, reference, gross_amount, percent, amount, currency.upper(), clean_referral_tag(source_tag) or None, timestamp, timestamp))
         conn.commit()
 
@@ -1370,6 +1370,134 @@ def list_affiliates_for_admin() -> list[dict[str, object]]:
             """
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+AFFILIATE_PARTNER_STATUSES = ("active", "paused", "ended")
+AFFILIATE_STATUS_MOVES = {
+    "pause": ({"active"}, "paused"),
+    "resume": ({"paused", "ended"}, "active"),
+    "end": ({"active", "paused"}, "ended"),
+}
+
+
+def set_affiliate_partner_status(affiliate_id: int, move: str) -> dict[str, object]:
+    """Pause, resume or end a partner. Their past commissions and history are always kept."""
+    if move not in AFFILIATE_STATUS_MOVES:
+        raise ValueError("Choose pause, resume or end.")
+    allowed_from, new_status = AFFILIATE_STATUS_MOVES[move]
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT status FROM affiliate_accounts WHERE id = ?", (int(affiliate_id),)).fetchone()
+        if row is None:
+            raise ValueError("That affiliate no longer exists.")
+        if row["status"] not in allowed_from:
+            raise ValueError(f"A partner who is {row['status']} can't be changed that way.")
+        conn.execute("UPDATE affiliate_accounts SET status = ?, updated_at = ? WHERE id = ?", (new_status, timestamp_now(), int(affiliate_id)))
+        if new_status == "ended":
+            # Ending a partner signs them out everywhere.
+            conn.execute("UPDATE affiliate_users SET auth_version = auth_version + 1 WHERE affiliate_id = ?", (int(affiliate_id),))
+        conn.commit()
+    return get_affiliate(affiliate_id)
+
+
+def update_affiliate_rate(affiliate_id: int, commission_percent: object) -> dict[str, object]:
+    """Change a partner's rate for future payments. Commissions already recorded keep their rate."""
+    percent = clean_number(commission_percent, "commission percentage", minimum=0, maximum=100)
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT status FROM affiliate_accounts WHERE id = ?", (int(affiliate_id),)).fetchone()
+        if row is None or row["status"] not in AFFILIATE_PARTNER_STATUSES:
+            raise ValueError("Only an approved partner's rate can be changed.")
+        conn.execute("UPDATE affiliate_accounts SET commission_percent = ?, updated_at = ? WHERE id = ?", (percent, timestamp_now(), int(affiliate_id)))
+        conn.commit()
+    return get_affiliate(affiliate_id)
+
+
+def affiliate_history(affiliate_id: int, limit: int = 50) -> list[dict[str, object]]:
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """SELECT occurred_at, actor_type, action, metadata_json FROM audit_events
+               WHERE target_type = 'affiliate_account' AND target_id = ? ORDER BY id DESC LIMIT ?""",
+            (str(int(affiliate_id)), int(limit)),
+        ).fetchall()
+    history = []
+    for row in rows:
+        action = str(row["action"] or "")
+        history.append({
+            "date": str(row["occurred_at"] or "")[:16].replace("T", " "),
+            "who": {"staff": "Admin", "affiliate": "Partner", "system": "System"}.get(str(row["actor_type"]), str(row["actor_type"])),
+            "what": action.removeprefix("affiliate.").replace("_", " ").capitalize(),
+        })
+    return history
+
+
+def affiliate_recent_clicks_by_partner(days: int = 30) -> dict[int, int]:
+    since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT affiliate_id, SUM(clicks) AS total FROM affiliate_clicks WHERE click_date >= ? GROUP BY affiliate_id", (since,)).fetchall()
+    return {int(row["affiliate_id"]): int(row["total"] or 0) for row in rows}
+
+
+def affiliate_rejected_retention_days() -> int:
+    try:
+        return max(0, int(os.getenv("POWER_AFFILIATE_REJECTED_RETENTION_DAYS", "90")))
+    except ValueError:
+        return 90
+
+
+def cleanup_old_rejected_affiliates() -> int:
+    """Delete rejected applications older than the retention period (0 turns this off)."""
+    days = affiliate_rejected_retention_days()
+    if days <= 0:
+        return 0
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT id FROM affiliate_accounts WHERE status = 'rejected' AND updated_at < ?", (cutoff,)).fetchall()
+    if not rows:
+        return 0
+    return delete_affiliate_applications([int(row["id"]) for row in rows])["deleted"]
+
+
+def csv_safe(value: object) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def affiliate_commissions_csv(date_from: str | None = None, date_to: str | None = None) -> str:
+    """Every commission, for bookkeeping. Customers appear as an internal number only."""
+    clauses, params = [], []
+    if date_from:
+        clauses.append("affiliate_commissions.created_at >= ?")
+        params.append(date_from)
+    if date_to:
+        clauses.append("affiliate_commissions.created_at < ?")
+        params.append((ddate.fromisoformat(date_to) + timedelta(days=1)).isoformat())
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            f"""SELECT affiliate_commissions.*, affiliate_accounts.name, affiliate_accounts.email, affiliate_accounts.slug
+                FROM affiliate_commissions JOIN affiliate_accounts ON affiliate_accounts.id = affiliate_commissions.affiliate_id
+                {where} ORDER BY affiliate_commissions.created_at, affiliate_commissions.id""",
+            tuple(params),
+        ).fetchall()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Date", "Partner", "Partner email", "Link name", "Link label", "Customer number", "Payment", "Rate %", "Commission", "Currency", "Status", "Stripe reference"])
+    for row in rows:
+        writer.writerow([
+            str(row["created_at"] or "")[:10], csv_safe(row["name"]), csv_safe(row["email"]), csv_safe(row["slug"]), csv_safe(row["source_tag"] or ""),
+            row["customer_user_id"] or "", f"{int(row['gross_amount'] or 0) / 100:.2f}", f"{float(row['commission_percent'] or 0):g}",
+            f"{int(row['commission_amount'] or 0) / 100:.2f}", row["currency"], row["status"], csv_safe(row["stripe_reference"] or ""),
+        ])
+    return output.getvalue()
+
+
+def normalize_email_identity(email: object) -> str:
+    """The same mailbox written different ways (plus tags, Gmail dots) compares equal."""
+    address = str(email or "").strip().lower()
+    local, _, domain = address.partition("@")
+    local = local.split("+", 1)[0]
+    if domain in ("gmail.com", "googlemail.com"):
+        local, domain = local.replace(".", ""), "gmail.com"
+    return f"{local}@{domain}"
 
 
 AFFILIATE_FORM_SALT = "hew-affiliate-apply-form-v1"
@@ -1549,7 +1677,7 @@ def peek_affiliate_token(raw_token: str | None, purpose: str) -> dict[str, objec
             """,
             (affiliate_token_hash(raw_token), purpose),
         ).fetchone()
-    if row is None or row["status"] != "active":
+    if row is None or row["status"] not in ("active", "paused"):
         return None
     if datetime.fromisoformat(str(row["expires_at"])) <= datetime.now(timezone.utc):
         return None
@@ -1638,7 +1766,7 @@ def authenticate_affiliate(username: object, password: str) -> dict[str, object]
             return None
         if row["locked_until"] and datetime.fromisoformat(str(row["locked_until"])) > now:
             return None
-        if not check_password_hash(str(row["password_hash"]), password or "") or row["status"] != "active":
+        if not check_password_hash(str(row["password_hash"]), password or "") or row["status"] not in ("active", "paused"):
             failures = int(row["failed_attempts"] or 0) + 1
             locked_until = (now + timedelta(minutes=AFFILIATE_LOCK_MINUTES)).isoformat() if failures >= AFFILIATE_LOCK_AFTER_FAILURES else None
             conn.execute(
@@ -1679,7 +1807,7 @@ def find_affiliate_for_recovery(identifier: object) -> dict[str, object] | None:
         row = conn.execute(
             """SELECT affiliate_accounts.* FROM affiliate_users
                JOIN affiliate_accounts ON affiliate_accounts.id = affiliate_users.affiliate_id
-               WHERE affiliate_accounts.status = 'active' AND (affiliate_users.username = ? OR LOWER(affiliate_accounts.email) = ?)""",
+               WHERE affiliate_accounts.status IN ('active', 'paused') AND (affiliate_users.username = ? OR LOWER(affiliate_accounts.email) = ?)""",
             (text, text),
         ).fetchone()
     return dict(row) if row else None
@@ -15060,7 +15188,7 @@ def create_web_app() -> Flask:
                            WHERE affiliate_users.id = ?""",
                         (int(claims.get("uid") or 0),),
                     ).fetchone()
-                if row is not None and int(row["auth_version"]) == int(claims.get("av") or 0) and row["status"] == "active":
+                if row is not None and int(row["auth_version"]) == int(claims.get("av") or 0) and row["status"] in ("active", "paused"):
                     g.affiliate_user = dict(row)
         return g.affiliate_user
 
@@ -17909,7 +18037,20 @@ def create_web_app() -> Flask:
         staff_user = require_admin_area()
         if not isinstance(staff_user, dict):
             return staff_user
+        try:
+            cleaned = cleanup_old_rejected_affiliates()
+            if cleaned:
+                record_audit_event("affiliate.old_rejected_deleted", actor_type="system", target_type="affiliate_account", metadata={"deleted": cleaned})
+        except Exception as exc:
+            log_handled_exception("affiliate.cleanup_failed", exc)
         affiliates = list_affiliates_for_admin()
+        search = clean_form_text(request.args.get("q") or "", "search", max_length=80) or ""
+        if search:
+            needle = search.lower()
+            affiliates = [item for item in affiliates if any(needle in str(item.get(field) or "").lower() for field in ("name", "email", "slug", "application_note", "username"))]
+        recent_clicks = affiliate_recent_clicks_by_partner()
+        for item in affiliates:
+            item["recent_clicks"] = recent_clicks.get(int(item["id"]), 0)
         newest_first = lambda items: sorted(items, key=lambda item: (str(item.get("created_at") or ""), int(item["id"])), reverse=True)
         pending = newest_first([item for item in affiliates if item["status"] == "pending"])
         rejected = newest_first([item for item in affiliates if item["status"] == "rejected"])
@@ -17920,8 +18061,83 @@ def create_web_app() -> Flask:
             pending_page=paginate_list(pending, parse_positive_int(request.args.get("waiting_page"), default=1)),
             rejected_page=paginate_list(rejected, parse_positive_int(request.args.get("rejected_page"), default=1)),
             partner_page=paginate_list(partners, parse_positive_int(request.args.get("partner_page"), default=1)),
+            search=search,
+            retention_days=affiliate_rejected_retention_days(),
             page_title="Affiliates",
         )
+
+    @app.get("/admin/affiliates/commissions.csv")
+    def admin_affiliate_commissions_csv():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        try:
+            date_from = clean_optional_iso_date(request.args.get("from"), "start date")
+            date_to = clean_optional_iso_date(request.args.get("to"), "end date")
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for("admin_partners_page"))
+        record_audit_event("affiliate.commissions_exported", actor_type="staff", actor_id=int(staff_user["id"]), target_type="affiliate_account")
+        response = app.response_class(affiliate_commissions_csv(date_from, date_to), mimetype="text/csv")
+        response.headers["Content-Disposition"] = 'attachment; filename="affiliate-commissions.csv"'
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/admin/affiliates/<int:affiliate_id>")
+    def admin_affiliate_detail(affiliate_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        affiliate = next((item for item in list_affiliates_for_admin() if int(item["id"]) == int(affiliate_id)), None)
+        if affiliate is None:
+            abort(404)
+        return render_template(
+            "admin_partner_detail.html",
+            staff_user=staff_user,
+            affiliate=affiliate,
+            referral_url=build_absolute_url(build_public_base_url(request.url_root), f"/r/{affiliate['slug']}"),
+            clicks=affiliate_click_summary(int(affiliate_id)),
+            dashboard=affiliate_dashboard(int(affiliate_id)),
+            history=affiliate_history(int(affiliate_id)),
+            statuses=AFFILIATE_COMMISSION_STATUSES,
+            format_cents=format_cents,
+            page_title=str(affiliate["name"]),
+        )
+
+    @app.post("/admin/affiliates/<int:affiliate_id>/status")
+    def admin_affiliate_status(affiliate_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        move = request.form.get("move") or ""
+        try:
+            affiliate = set_affiliate_partner_status(affiliate_id, move)
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for("admin_affiliate_detail", affiliate_id=affiliate_id))
+        record_audit_event({"pause": "affiliate.paused", "resume": "affiliate.resumed", "end": "affiliate.ended"}[move],
+                           actor_type="staff", actor_id=int(staff_user["id"]), target_type="affiliate_account", target_id=affiliate_id)
+        flash({
+            "pause": f"{affiliate['name']} is paused. Their link earns nothing until you resume them.",
+            "resume": f"{affiliate['name']} is active again.",
+            "end": f"{affiliate['name']} is ended and signed out. Their past commissions are kept.",
+        }[move])
+        return redirect(url_for("admin_affiliate_detail", affiliate_id=affiliate_id))
+
+    @app.post("/admin/affiliates/<int:affiliate_id>/rate")
+    def admin_affiliate_rate(affiliate_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        try:
+            affiliate = update_affiliate_rate(affiliate_id, request.form.get("commission_percent"))
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for("admin_affiliate_detail", affiliate_id=affiliate_id))
+        record_audit_event("affiliate.rate_changed", actor_type="staff", actor_id=int(staff_user["id"]), target_type="affiliate_account",
+                           target_id=affiliate_id, metadata={"commission_percent": float(affiliate["commission_percent"])})
+        flash(f"Rate is now {float(affiliate['commission_percent']):g}% for future payments. Earlier commissions keep their rate.")
+        return redirect(url_for("admin_affiliate_detail", affiliate_id=affiliate_id))
 
     @app.post("/admin/affiliates/<int:affiliate_id>/approve")
     def admin_approve_affiliate(affiliate_id: int):

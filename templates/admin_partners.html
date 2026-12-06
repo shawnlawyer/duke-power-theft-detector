@@ -8,12 +8,20 @@
         {% if info.pages > 1 %}
           <nav class="table-pager" aria-label="{{ label }} pages">
             <span>{{ info.first }}–{{ info.last }} of {{ info.total }}</span>
-            {% if info.page > 1 %}<a class="button-link" href="{{ url_for('admin_partners_page', **{param: info.page - 1}) }}">Previous</a>{% endif %}
+            {% if info.page > 1 %}<a class="button-link" href="{{ url_for('admin_partners_page', q=search or None, **{param: info.page - 1}) }}">Previous</a>{% endif %}
             <span>Page {{ info.page }} of {{ info.pages }}</span>
-            {% if info.page < info.pages %}<a class="button-link" href="{{ url_for('admin_partners_page', **{param: info.page + 1}) }}">Next</a>{% endif %}
+            {% if info.page < info.pages %}<a class="button-link" href="{{ url_for('admin_partners_page', q=search or None, **{param: info.page + 1}) }}">Next</a>{% endif %}
           </nav>
         {% endif %}
       {% endmacro %}
+
+      <form class="list-search" method="get" action="{{ url_for('admin_partners_page') }}" role="search">
+        <label><span class="visually-hidden">Search affiliates and applications</span><input type="search" name="q" value="{{ search }}" maxlength="80" placeholder="Search by name, email or link name"></label>
+        <button type="submit" class="button-secondary">Search</button>
+        {% if search %}<a class="button-link" href="{{ url_for('admin_partners_page') }}">Clear</a>{% endif %}
+        <a class="button-link list-search-export" href="{{ url_for('admin_affiliate_commissions_csv') }}">Download commissions (CSV)</a>
+      </form>
+      {% if search %}<p class="plain-note">Showing matches for "{{ search }}": {{ pending_page.total }} waiting, {{ partner_page.total }} partners, {{ rejected_page.total }} rejected.</p>{% endif %}
 
       {% if pending_page.total %}
         <h3>Waiting for approval ({{ pending_page.total }})</h3>
@@ -34,37 +42,39 @@
           {{ pager(pending_page, 'waiting_page', 'Waiting applications') }}
           <div class="button-row">
             <button type="submit" class="button-secondary">Reject selected</button>
-            <button type="submit" class="button-secondary" name="scope" value="all_pending">Reject all {{ pending_page.total }} waiting</button>
+            {% if not search %}<button type="submit" class="button-secondary" name="scope" value="all_pending">Reject all {{ pending_page.total }} waiting</button>{% endif %}
           </div>
           <div class="danger-row">
             <label class="check-row"><input type="checkbox" name="confirm_delete" value="yes"> Delete permanently (can't be undone)</label>
             <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_delete_affiliates') }}">Delete selected</button>
-            <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_delete_affiliates') }}" name="scope" value="all_pending">Delete all {{ pending_page.total }} waiting</button>
+            {% if not search %}<button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_delete_affiliates') }}" name="scope" value="all_pending">Delete all {{ pending_page.total }} waiting</button>{% endif %}
           </div>
           <p class="plain-note">Reject keeps them in the Rejected list below. Delete removes them for good. No email is sent either way.</p>
         </form>
       {% endif %}
 
-      <h3>Active affiliates{% if partner_page.total %} ({{ partner_page.total }}){% endif %}</h3>
-      <div class="table-wrap compact-table"><table><thead><tr><th>Affiliate</th><th>Link</th><th>Rate</th><th>Portal</th><th>Commissions</th><th></th></tr></thead><tbody>
+      <h3>Affiliates{% if partner_page.total %} ({{ partner_page.total }}){% endif %}</h3>
+      <div class="table-wrap compact-table"><table><thead><tr><th>Affiliate</th><th>Link</th><th>Rate</th><th>Portal</th><th>Clicks, 30 days</th><th>Commissions</th><th></th></tr></thead><tbody>
         {% for affiliate in partner_page.rows %}
           <tr>
-            <td>{{ affiliate.name }}<div class="table-note">{{ affiliate.email }}</div></td>
+            <td><a class="inline-link" href="{{ url_for('admin_affiliate_detail', affiliate_id=affiliate.id) }}">{{ affiliate.name }}</a>{% if affiliate.status != 'active' %} <span class="pill">{{ affiliate.status|capitalize }}</span>{% endif %}<div class="table-note">{{ affiliate.email }}</div></td>
             <td><code>{{ request.url_root.rstrip('/') }}/r/{{ affiliate.slug }}</code></td>
             <td>{{ '%g' % affiliate.commission_percent|float }}%</td>
             <td>{% if affiliate.username %}{{ affiliate.username }}<div class="table-note">Last sign-in: {{ (affiliate.last_login_at or "never")[:10] }}</div>{% else %}<span class="pill">Not set up</span>{% endif %}</td>
+            <td>{{ affiliate.recent_clicks }}</td>
             <td>{{ affiliate.commission_count }}</td>
-            <td>{% if affiliate.status == 'active' %}<form action="{{ url_for('admin_invite_affiliate', affiliate_id=affiliate.id) }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button-secondary">{{ "Email reset link" if affiliate.username else "Email portal invite" }}</button></form>{% else %}{{ affiliate.status|capitalize }}{% endif %}</td>
+            <td>{% if affiliate.status == 'active' %}<form action="{{ url_for('admin_invite_affiliate', affiliate_id=affiliate.id) }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button-secondary">{{ "Email reset link" if affiliate.username else "Email portal invite" }}</button></form>{% else %}<a class="button-link" href="{{ url_for('admin_affiliate_detail', affiliate_id=affiliate.id) }}">Manage</a>{% endif %}</td>
           </tr>
         {% else %}
-          <tr><td colspan="6">No affiliates yet.</td></tr>
+          <tr><td colspan="7">{{ "No affiliates match that search." if search else "No affiliates yet." }}</td></tr>
         {% endfor %}
       </tbody></table></div>
       {{ pager(partner_page, 'partner_page', 'Active affiliates') }}
 
       {% if rejected_page.total %}
-        <details class="rejected-applications"{% if request.args.get('rejected_page') %} open{% endif %}>
+        <details class="rejected-applications"{% if request.args.get('rejected_page') or search %} open{% endif %}>
           <summary>Rejected applications ({{ rejected_page.total }})</summary>
+          {% if retention_days %}<p class="plain-note">Rejected applications are deleted automatically after {{ retention_days }} days.</p>{% endif %}
           <form action="{{ url_for('admin_delete_affiliates') }}" method="post">
             <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="rejected_page" value="{{ rejected_page.page }}">
@@ -83,7 +93,7 @@
             <div class="danger-row">
               <label class="check-row"><input type="checkbox" name="confirm_delete" value="yes"> Delete permanently (can't be undone)</label>
               <button type="submit" class="button-secondary danger">Delete selected</button>
-              <button type="submit" class="button-secondary danger" name="scope" value="all_rejected">Delete all {{ rejected_page.total }} rejected</button>
+              {% if not search %}<button type="submit" class="button-secondary danger" name="scope" value="all_rejected">Delete all {{ rejected_page.total }} rejected</button>{% endif %}
             </div>
           </form>
         </details>

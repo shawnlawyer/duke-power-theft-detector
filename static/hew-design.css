@@ -1703,3 +1703,15 @@ body.hew-app {
 .hew-qr { margin: 0; display: flex; align-items: center; gap: 14px; font-size: 0.9rem; color: var(--hew-ink-2); }
 .hew-qr img { background: #fff; border: 1px solid var(--hew-line-strong); border-radius: 8px; }
 @media (max-width: 640px) { .hew-link-builder { grid-template-columns: 1fr; } }
+
+/* Admin: list search and the per-partner page. */
+.list-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0 16px; }
+.list-search label { flex: 1 1 260px; max-width: 420px; }
+.list-search input[type="search"] { width: 100%; }
+.list-search-export { margin-left: auto; }
+.detail-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 24px; margin: 8px 0 18px; }
+.detail-facts dt { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--hew-ink-3); }
+.detail-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.detail-actions { display: flex; flex-wrap: wrap; gap: 18px 32px; align-items: flex-end; padding-top: 14px; border-top: 1px solid var(--hew-line-strong); }
+.inline-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.inline-form input[type="number"] { width: 110px; }
