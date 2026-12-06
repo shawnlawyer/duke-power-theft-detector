@@ -12,7 +12,7 @@
       <div class="hew-detail-copy">
         <h2>Start small or make it a real income stream.</h2>
         <p class="hew-lead">One referral might earn you a little extra. A hundred customers could become a meaningful monthly income stream. Anyone can start, with or without a website or an audience.</p>
-        <p class="hew-muted">We review every application. Once you're approved, we email an invite to your own affiliate portal, where you'll find your link, ready-to-post images, and every commission you've earned. Bank payout setup, renewal commissions and refund adjustments are not available yet.</p>
+        <p class="hew-muted">We review every application. Once you're approved, we email an invite to your own affiliate portal, where you'll find your link, ready-to-post images, and every commission you've earned. {% if affiliate_recurring_active %}Bank payout setup is not available yet.{% else %}Bank payout setup, renewal commissions and refund adjustments are not available yet.{% endif %}</p>
         <p class="hew-muted">Already an affiliate? <a class="hew-link" href="{{ url_for('affiliate_sign_in') }}">Sign in to your portal</a>.</p>
       </div>
       <form class="hew-card hew-form" action="{{ url_for('affiliate_apply') }}" method="post">
@@ -25,7 +25,7 @@
         <label><span>Where will you share it? <small>(optional)</small></span><textarea name="note" rows="3" maxlength="500" placeholder="Your website, social accounts, or community"></textarea></label>
         <label class="hew-check"><input type="checkbox" name="agree_terms" value="yes" required> <span>I agree to the <a class="hew-link" href="{{ url_for('affiliate_terms_page') }}" target="_blank" rel="noopener">affiliate terms</a>.</span></label>
         <button class="hew-btn hew-btn-primary" type="submit">Apply</button>
-        <p class="hew-plan-note">The starting commission rate is 10%. The portal shows commissions recorded for qualifying initial payments.</p>
+        <p class="hew-plan-note">The starting commission rate is 10%. {% if affiliate_recurring_active %}You earn it on every qualifying payment, including renewals.{% else %}The portal shows commissions recorded for qualifying initial payments.{% endif %}</p>
       </form>
     </div>
   </section>

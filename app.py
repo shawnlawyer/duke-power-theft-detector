@@ -69,6 +69,7 @@ from werkzeug.utils import secure_filename
 
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
+import affiliate_payments
 import audit_repair
 import coned_oru
 import national_grid
@@ -1159,6 +1160,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
             FOREIGN KEY(affiliate_id) REFERENCES affiliate_accounts(id)
         )
     """)
+    affiliate_payments.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -1334,19 +1336,11 @@ def create_affiliate_account(name: str, email: str, slug: str, commission_percen
     return dict(row)
 
 
-def record_affiliate_commission(affiliate: dict[str, object], event_id: str, customer_user_id: int | None, gross_amount: int, currency: str, reference: str | None = None, source_tag: str = "") -> None:
-    if int(gross_amount or 0) <= 0:
-        return  # No commission on $0 payments.
-    percent = float(affiliate.get("commission_percent") or 0)
-    amount = round(gross_amount * percent / 100)
-    timestamp = timestamp_now()
-    with get_db_connection() as conn:
-        if customer_user_id is not None:
-            customer = conn.execute("SELECT email FROM customer_users WHERE id = ?", (customer_user_id,)).fetchone()
-            if customer is not None and normalize_email_identity(customer["email"]) == normalize_email_identity(affiliate.get("email")):
-                return  # No self-referrals, including the same mailbox written another way.
-        conn.execute("INSERT INTO affiliate_commissions (affiliate_id, customer_user_id, stripe_event_id, stripe_reference, gross_amount, commission_percent, commission_amount, currency, status, source_tag, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) ON CONFLICT(stripe_event_id) DO NOTHING", (affiliate["id"], customer_user_id, event_id, reference, gross_amount, percent, amount, currency.upper(), clean_referral_tag(source_tag) or None, timestamp, timestamp))
-        conn.commit()
+def record_affiliate_commission(affiliate: dict[str, object], event_id: str, customer_user_id: int | None, gross_amount: int, currency: str, reference: str | None = None, source_tag: str = "", **payment) -> int | None:
+    """Credit one payment to a partner (see affiliate_payments.record_commission)."""
+    return affiliate_payments.record_commission(
+        sys.modules[__name__], affiliate, event_id, customer_user_id, gross_amount, currency, reference, source_tag, **payment
+    )
 
 
 AFFILIATE_INVITE_HOURS = 72
@@ -1430,7 +1424,7 @@ def affiliate_statement(affiliate_id: int, month: str) -> dict[str, object]:
     end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
     with get_db_connection() as conn:
         rows = conn.execute(
-            "SELECT commission_amount, currency, status, created_at, customer_user_id FROM affiliate_commissions WHERE affiliate_id = ?",
+            "SELECT commission_amount, refund_reversed, dispute_reversed, currency, status, created_at, customer_user_id FROM affiliate_commissions WHERE affiliate_id = ?",
             (int(affiliate_id),),
         ).fetchall()
         clicks = conn.execute(
@@ -1441,7 +1435,7 @@ def affiliate_statement(affiliate_id: int, month: str) -> dict[str, object]:
     customers = set()
     currency = "USD"
     for row in rows:
-        amount = int(row["commission_amount"] or 0)
+        amount = affiliate_payments.net_amount(dict(row))  # After refunds and disputes.
         currency = str(row["currency"] or currency).upper()
         in_month = start.isoformat() <= str(row["created_at"] or "")[:10] < end.isoformat()
         if in_month and row["status"] != "reversed":
@@ -1616,12 +1610,16 @@ def affiliate_commissions_csv(date_from: str | None = None, date_to: str | None 
         ).fetchall()
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["Date", "Partner", "Partner email", "Link name", "Link label", "Customer number", "Payment", "Rate %", "Commission", "Currency", "Status", "Stripe reference"])
+    writer.writerow(["Date", "Partner", "Partner email", "Link name", "Link label", "Customer number", "Type", "Payment", "Rate %", "Commission", "Taken back", "Net commission", "Currency", "Status", "Stripe invoice", "Stripe reference"])
     for row in rows:
         writer.writerow([
             str(row["created_at"] or "")[:10], csv_safe(row["name"]), csv_safe(row["email"]), csv_safe(row["slug"]), csv_safe(row["source_tag"] or ""),
-            row["customer_user_id"] or "", f"{int(row['gross_amount'] or 0) / 100:.2f}", f"{float(row['commission_percent'] or 0):g}",
-            f"{int(row['commission_amount'] or 0) / 100:.2f}", row["currency"], row["status"], csv_safe(row["stripe_reference"] or ""),
+            row["customer_user_id"] or "", "First payment" if row["billing_reason"] in (None, "", "subscription_create") else "Renewal",
+            f"{int(row['gross_amount'] or 0) / 100:.2f}", f"{float(row['commission_percent'] or 0):g}",
+            f"{int(row['commission_amount'] or 0) / 100:.2f}",
+            f"{(int(row['commission_amount'] or 0) - affiliate_payments.net_amount(dict(row))) / 100:.2f}",
+            f"{affiliate_payments.net_amount(dict(row)) / 100:.2f}", row["currency"], row["status"],
+            csv_safe(row["stripe_invoice_id"] or ""), csv_safe(row["stripe_reference"] or ""),
         ])
     return output.getvalue()
 
@@ -1963,7 +1961,8 @@ def affiliate_dashboard(affiliate_id: int) -> dict[str, object]:
     """Only this affiliate's own referrals and commissions."""
     with get_db_connection() as conn:
         rows = conn.execute(
-            """SELECT id, customer_user_id, gross_amount, commission_percent, commission_amount, currency, status, created_at
+            """SELECT id, customer_user_id, gross_amount, commission_percent, commission_amount, currency, status, created_at,
+                      refund_reversed, dispute_reversed, billing_reason
                FROM affiliate_commissions WHERE affiliate_id = ? ORDER BY created_at DESC, id DESC""",
             (int(affiliate_id),),
         ).fetchall()
@@ -1975,8 +1974,14 @@ def affiliate_dashboard(affiliate_id: int) -> dict[str, object]:
         status = str(item["status"] or "pending")
         currency = str(item["currency"] or "USD").upper()
         totals.setdefault(currency, {key: 0 for key, _, _ in AFFILIATE_COMMISSION_STATUSES})
-        if status in totals[currency]:
-            totals[currency][status] += int(item["commission_amount"] or 0)
+        item["credited_amount"] = int(item["commission_amount"] or 0)
+        item["taken_back"] = item["credited_amount"] - affiliate_payments.net_amount(item)
+        # Rows show what the commission is worth now; the Reversed total is everything taken back.
+        item["commission_amount"] = affiliate_payments.net_amount(item) if status != "reversed" else item["credited_amount"]
+        item["kind"] = "First payment" if item.get("billing_reason") in (None, "", "subscription_create") else "Renewal"
+        if status in totals[currency] and status != "reversed":
+            totals[currency][status] += affiliate_payments.net_amount(item)
+        totals[currency]["reversed"] += item["taken_back"]
         if item["customer_user_id"] is not None:
             customers.add(item["customer_user_id"])
         item["customer_label"] = affiliate_customer_label(affiliate_id, item["customer_user_id"])
@@ -7460,6 +7465,10 @@ def handle_stripe_event(event: object) -> None:
                 extract_stripe_currency(event_object) or "usd",
                 resolve_stripe_payment_reference(event_object),
                 source_tag=str(metadata.get("affiliate_tag") or ""),
+                invoice_id=normalize_stripe_id(extract_mapping_value(event_object, "invoice")),
+                subscription_id=normalize_stripe_id(extract_mapping_value(event_object, "subscription")),
+                account_id=account_id,
+                billing_reason="subscription_create" if extract_mapping_value(event_object, "subscription") else "",
             )
         return
 
@@ -7482,6 +7491,10 @@ def handle_stripe_event(event: object) -> None:
             stripe_subscription_id=normalize_stripe_id(event_object),
             current_period_end=normalize_stripe_timestamp(extract_mapping_value(event_object, "current_period_end")),
         )
+        return
+
+    # Renewals, refunds and disputes update the affiliate commission ledger.
+    affiliate_payments.handle_event(sys.modules[__name__], event_type, event_object, event)
 
 
 def stripe_event_created_epoch(event: object) -> int | None:
@@ -15878,6 +15891,11 @@ def create_web_app() -> Flask:
         return redirect(url_for("customer_dashboard"))
 
     @app.context_processor
+    def inject_affiliate_recurring():
+        # Turn on only once renewal commissions are verified live (Stripe sends invoice events to this app).
+        return {"affiliate_recurring_active": (os.getenv("POWER_AFFILIATE_RECURRING_ACTIVE") or "").strip() == "1"}
+
+    @app.context_processor
     def inject_layout_context():
         layout_staff_user = current_staff_user()
         layout_commission = (
@@ -16335,6 +16353,10 @@ def create_web_app() -> Flask:
                 extract_stripe_currency(session_obj) or "usd",
                 resolve_stripe_payment_reference(session_obj),
                 source_tag=str(pending.get("affiliate_tag") or ""),
+                invoice_id=normalize_stripe_id(extract_mapping_value(session_obj, "invoice")),
+                subscription_id=normalize_stripe_id(extract_mapping_value(session_obj, "subscription")),
+                account_id=int(account["id"]),
+                billing_reason="subscription_create" if extract_mapping_value(session_obj, "subscription") else "",
             )
         record_signup_events(customer_user, account, billing)
         record_audit_event(

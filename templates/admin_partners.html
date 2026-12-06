@@ -3,7 +3,7 @@
 {% block content %}
   <main class="app-layout section-page">
     <section class="section-block">
-      <div class="section-header"><div><p class="section-kicker">Admin</p><h2>Affiliates</h2><p class="plain-note">Approve applications, send portal invites, and add affiliates yourself. The portal currently records qualifying initial-payment commissions. Renewal commissions and payouts are not available yet. Each affiliate signs in to their own portal with a username and password that are separate from customer and staff accounts.</p></div></div>
+      <div class="section-header"><div><p class="section-kicker">Admin</p><h2>Affiliates</h2><p class="plain-note">Approve applications, send portal invites, and add affiliates yourself. {% if affiliate_recurring_active %}Commissions are recorded on every qualifying payment, including renewals, and adjusted for refunds and disputes. Payouts are not available yet.{% else %}The portal currently records qualifying initial-payment commissions. Renewal commissions and payouts are not available yet.{% endif %} Each affiliate signs in to their own portal with a username and password that are separate from customer and staff accounts.</p></div></div>
       {% macro pager(info, param, label) %}
         {% if info.pages > 1 %}
           <nav class="table-pager" aria-label="{{ label }} pages">

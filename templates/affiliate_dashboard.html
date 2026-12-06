@@ -5,7 +5,7 @@
     <div>
       <span class="hew-eyebrow">Dashboard</span>
       <h1>Welcome, {{ affiliate_user.name }}</h1>
-      <p class="hew-muted">Your commission rate is {{ '%g' % affiliate_user.commission_percent|float }}%. This page shows recorded qualifying initial-payment commissions; renewal tracking is not available yet.</p>
+      <p class="hew-muted">Your commission rate is {{ '%g' % affiliate_user.commission_percent|float }}%. {% if affiliate_recurring_active %}You earn it on every qualifying payment your referred customers make, including renewals. Refunded or disputed payments are taken back.{% else %}This page shows recorded qualifying initial-payment commissions; renewal tracking is not available yet.{% endif %}</p>
     </div>
   </div>
 
@@ -71,15 +71,16 @@
     {% if dashboard.commissions %}
       <div class="hew-table-wrap">
         <table>
-          <thead><tr><th>Date</th><th>Customer</th><th>Payment</th><th>Rate</th><th>Your commission</th><th>Status</th></tr></thead>
+          <thead><tr><th>Date</th><th>Customer</th><th>Type</th><th>Payment</th><th>Rate</th><th>Your commission</th><th>Status</th></tr></thead>
           <tbody>
             {% for item in dashboard.commissions %}
               <tr>
                 <td>{{ item.date }}</td>
                 <td>{{ item.customer_label }}</td>
+                <td>{{ item.kind }}</td>
                 <td>{{ format_cents(item.gross_amount, item.currency) }}</td>
                 <td>{{ '%g' % item.commission_percent|float }}%</td>
-                <td><strong>{{ format_cents(item.commission_amount, item.currency) }}</strong></td>
+                <td><strong>{{ format_cents(item.commission_amount, item.currency) }}</strong>{% if item.taken_back and item.status != 'reversed' %}<div class="hew-muted">{{ format_cents(item.taken_back, item.currency) }} taken back{% if item.status == 'paid' %} after payout{% endif %}</div>{% endif %}</td>
                 <td><span class="hew-status is-{{ item.status }}">{{ item.status|capitalize }}</span></td>
               </tr>
             {% endfor %}
