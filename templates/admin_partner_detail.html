@@ -17,6 +17,7 @@
         <div><dt>Joined</dt><dd>{{ (affiliate.approved_at or affiliate.created_at or "")[:10] }}</dd></div>
         <div><dt>Clicks</dt><dd>{{ clicks.recent }} in the last {{ clicks.days }} days, {{ clicks.total }} in all</dd></div>
         <div><dt>Customers referred</dt><dd>{{ dashboard.referred_customers }}</dd></div>
+        <div><dt>Affiliate terms</dt><dd>{% if affiliate.terms_agreed_at %}Agreed {{ affiliate.terms_agreed_at[:10] }} (version {{ affiliate.terms_version }}){% else %}Not agreed yet{% endif %}</dd></div>
       </dl>
 
       {% if affiliate.status in ('active', 'paused', 'ended') %}

@@ -763,6 +763,9 @@ def build_cli_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Sync saved utility connections once and exit",
     )
+    parser.add_argument("--send-affiliate-statements", action="store_true",
+                        help="Email each affiliate last month's statement once (safe to run again) and exit")
+    parser.add_argument("--statement-month", metavar="YYYY-MM", help="Month for --send-affiliate-statements (default: last month)")
     parser.add_argument("--audit-chain-report", action="store_true",
                         help="Print a read-only audit integrity evidence report (JSON) and exit")
     parser.add_argument("--audit-mark-removals", metavar="REASON",
@@ -1112,6 +1115,14 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
         conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN approved_at TEXT")
     if "approved_by" not in affiliate_columns:
         conn.execute(f"ALTER TABLE affiliate_accounts ADD COLUMN approved_by {numeric_type}")
+    if "terms_version" not in affiliate_columns:
+        conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN terms_version TEXT")
+    if "terms_agreed_at" not in affiliate_columns:
+        conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN terms_agreed_at TEXT")
+    if "last_statement_month" not in affiliate_columns:
+        conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN last_statement_month TEXT")
+    if "statement_emails" not in affiliate_columns:
+        conn.execute("ALTER TABLE affiliate_accounts ADD COLUMN statement_emails INTEGER NOT NULL DEFAULT 1")
     # Affiliate portal sign-ins are their own identities: never customer or staff logins.
     conn.execute(f"""
         CREATE TABLE IF NOT EXISTS affiliate_users (
@@ -1372,6 +1383,131 @@ def list_affiliates_for_admin() -> list[dict[str, object]]:
     return [dict(row) for row in rows]
 
 
+AFFILIATE_TERMS_VERSION = "2026-12-06"
+AFFILIATE_TERMS_EFFECTIVE = "December 6, 2026"
+AFFILIATE_NOTIFY_LIMIT_PER_HOUR = 6
+# Throwaway inbox services: applications from these are treated like other automated ones.
+DISPOSABLE_EMAIL_DOMAINS = frozenset("""
+10minutemail.com 20minutemail.com 33mail.com burnermail.io discard.email dispostable.com dropmail.me emailondeck.com
+fakeinbox.com fakemail.net getairmail.com getnada.com grr.la guerrillamail.biz guerrillamail.com guerrillamail.de
+guerrillamail.info guerrillamail.net guerrillamail.org guerrillamailblock.com inboxkitten.com maildrop.cc mailcatch.com
+mailinator.com mailnesia.com mailsac.com mintemail.com moakt.com mohmal.com mytemp.email nada.email sharklasers.com
+spam4.me spamgourmet.com temp-mail.io temp-mail.org tempail.com tempmail.com tempmail.dev tempmailo.com tempr.email
+throwawaymail.com trashmail.com trashmail.de yopmail.com yopmail.fr yopmail.net
+""".split())
+
+
+def is_disposable_email(email: object) -> bool:
+    domain = str(email or "").strip().lower().rpartition("@")[2]
+    return any(domain == item or domain.endswith("." + item) for item in DISPOSABLE_EMAIL_DOMAINS)
+
+
+def record_affiliate_terms_agreement(affiliate_id: int) -> None:
+    with get_db_connection() as conn:
+        conn.execute(
+            "UPDATE affiliate_accounts SET terms_version = ?, terms_agreed_at = ?, updated_at = ? WHERE id = ?",
+            (AFFILIATE_TERMS_VERSION, timestamp_now(), timestamp_now(), int(affiliate_id)),
+        )
+        conn.commit()
+
+
+def affiliate_notification_recipients() -> list[str]:
+    """Who hears about new applications: POWER_AFFILIATE_NOTIFY_EMAIL, or else active Owners and Admins."""
+    configured = [item.strip() for item in (os.getenv("POWER_AFFILIATE_NOTIFY_EMAIL") or "").split(",") if item.strip()]
+    if configured:
+        return configured
+    return [str(user["email"]) for user in list_staff_users() if user.get("role") in STAFF_ADMIN_ROLES and user.get("is_active")]
+
+
+def previous_month(today: ddate | None = None) -> str:
+    first = (today or ddate.today()).replace(day=1)
+    return (first - timedelta(days=1)).strftime("%Y-%m")
+
+
+def affiliate_statement(affiliate_id: int, month: str) -> dict[str, object]:
+    """One partner's numbers for a calendar month ('YYYY-MM') plus what is outstanding now."""
+    start = ddate.fromisoformat(f"{month}-01")
+    end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT commission_amount, currency, status, created_at, customer_user_id FROM affiliate_commissions WHERE affiliate_id = ?",
+            (int(affiliate_id),),
+        ).fetchall()
+        clicks = conn.execute(
+            "SELECT COALESCE(SUM(clicks), 0) AS total FROM affiliate_clicks WHERE affiliate_id = ? AND click_date >= ? AND click_date < ?",
+            (int(affiliate_id), start.isoformat(), end.isoformat()),
+        ).fetchone()
+    earned = pending = approved = paid = 0
+    customers = set()
+    currency = "USD"
+    for row in rows:
+        amount = int(row["commission_amount"] or 0)
+        currency = str(row["currency"] or currency).upper()
+        in_month = start.isoformat() <= str(row["created_at"] or "")[:10] < end.isoformat()
+        if in_month and row["status"] != "reversed":
+            earned += amount
+            if row["customer_user_id"] is not None:
+                customers.add(row["customer_user_id"])
+        if row["status"] == "pending":
+            pending += amount
+        elif row["status"] == "approved":
+            approved += amount
+        elif row["status"] == "paid":
+            paid += amount
+    return {
+        "month": month, "month_label": start.strftime("%B %Y"), "currency": currency, "clicks": int(clicks["total"] or 0),
+        "earned": earned, "new_customers": len(customers), "pending": pending, "approved": approved, "paid": paid,
+        "has_activity": bool(earned or int(clicks["total"] or 0) or pending or approved),
+    }
+
+
+def send_affiliate_statements(month: str | None = None, portal_url: str | None = None) -> dict[str, int]:
+    """Email each partner their monthly statement once. Safe to run again: sent months are remembered."""
+    month = month or previous_month()
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise ValueError("Give the month as YYYY-MM.")
+    if month > previous_month():
+        raise ValueError("Statements can only be sent for a month that has ended.")
+    portal_url = portal_url or build_absolute_url(build_public_base_url(None), "/affiliates")
+    with get_db_connection() as conn:
+        partners = [dict(row) for row in conn.execute(
+            "SELECT * FROM affiliate_accounts WHERE status IN ('active', 'paused') ORDER BY id"
+        ).fetchall()]
+    result = {"sent": 0, "skipped": 0, "failed": 0}
+    for partner in partners:
+        if str(partner.get("last_statement_month") or "") >= month or not int(partner.get("statement_emails", 1) or 0):
+            result["skipped"] += 1
+            continue
+        statement = affiliate_statement(int(partner["id"]), month)
+        if not statement["has_activity"]:
+            result["skipped"] += 1
+            continue
+        money = lambda cents: format_cents(cents, str(statement["currency"]))
+        body = (
+            f"Hi {partner['name']},\n\nHere is your Home Energy Watch affiliate statement for {statement['month_label']}.\n\n"
+            f"Link clicks: {statement['clicks']}\n"
+            f"New customers: {statement['new_customers']}\n"
+            f"Commissions recorded: {money(statement['earned'])}\n\n"
+            f"Where things stand today:\n"
+            f"Pending (held while refunds are possible): {money(statement['pending'])}\n"
+            f"Approved, waiting for payout: {money(statement['approved'])}\n"
+            f"Paid so far: {money(statement['paid'])}\n\n"
+            f"See every commission in your portal: {portal_url}\n\n"
+            "You can turn these monthly emails off on the Account page of your portal.\n"
+        )
+        try:
+            send_transactional_email(str(partner["email"]), f"Your affiliate statement for {statement['month_label']}", body)
+        except Exception as exc:
+            log_handled_exception("affiliate.statement_failed", exc)
+            result["failed"] += 1
+            continue
+        with get_db_connection() as conn:
+            conn.execute("UPDATE affiliate_accounts SET last_statement_month = ? WHERE id = ?", (month, int(partner["id"])))
+            conn.commit()
+        result["sent"] += 1
+    return result
+
+
 AFFILIATE_PARTNER_STATUSES = ("active", "paused", "ended")
 AFFILIATE_STATUS_MOVES = {
     "pause": ({"active"}, "paused"),
@@ -1537,6 +1673,8 @@ def affiliate_application_spam_reason(form, now_epoch: int | None = None) -> str
         return "link_in_name"
     if len(LINK_PATTERN.findall(note)) > 2:
         return "many_links"
+    if is_disposable_email(form.get("email")):
+        return "disposable_email"
     return None
 
 
@@ -14629,6 +14767,7 @@ def create_web_app() -> Flask:
         # The application form lives on the marketing site, so it must be answered there:
         # bouncing the POST to the app host loses the form's session (and its CSRF token).
         "affiliate_apply",
+        "affiliate_terms_page",
         "affiliate_share_kit",
         "robots_txt",
         "sitemap_xml",
@@ -15095,6 +15234,9 @@ def create_web_app() -> Flask:
         if not name or not email:
             flash("Please add your name and email.")
             return redirect(url_for("affiliate_page"))
+        if request.form.get("agree_terms") != "yes":
+            flash("Please read and agree to the affiliate terms to apply.")
+            return redirect(url_for("affiliate_page"))
         spam_reason = affiliate_application_spam_reason(request.form)
         if spam_reason:
             # Look the same as a real submission so bots learn nothing.
@@ -15125,10 +15267,35 @@ def create_web_app() -> Flask:
             with get_db_connection() as conn:
                 conn.execute("UPDATE affiliate_accounts SET application_note = ? WHERE id = ?", (note, affiliate["id"]))
                 conn.commit()
+            record_affiliate_terms_agreement(int(affiliate["id"]))
         except Exception as exc:
             flash(user_facing_error_message(exc))
             return redirect(url_for("affiliate_page"))
-        record_audit_event("affiliate.applied", actor_type="system", target_type="affiliate_account", target_id=affiliate["id"])
+        record_audit_event("affiliate.applied", actor_type="system", target_type="affiliate_account", target_id=affiliate["id"],
+                           metadata={"terms_version": AFFILIATE_TERMS_VERSION})
+        try:
+            send_transactional_email(
+                str(affiliate["email"]),
+                "We got your Home Energy Watch affiliate application",
+                f"Hi {affiliate['name']},\n\nThanks for applying to the Home Energy Watch affiliate program. "
+                "We review every application. If you're approved, we'll email an invite to set up your affiliate portal.\n\n"
+                f"If you didn't apply, you can ignore this email or tell us at {SUPPORT_EMAIL}.\n",
+            )
+        except Exception as exc:
+            log_handled_exception("affiliate.application_receipt_failed", exc)
+        try:
+            # A burst of applications sends at most a handful of emails; the rest still wait in Admin.
+            if consume_rate_limit("affiliate_notify", "admins", AFFILIATE_NOTIFY_LIMIT_PER_HOUR, 60 * 60)["allowed"]:
+                review_url = build_absolute_url(build_public_base_url(request.url_root), url_for("admin_partners_page"))
+                for recipient in affiliate_notification_recipients():
+                    send_transactional_email(
+                        recipient,
+                        f"New affiliate application: {affiliate['name']}",
+                        f"{affiliate['name']} <{affiliate['email']}> applied to be an affiliate.\n\n"
+                        f"Where they'll share: {note or 'Not given'}\n\nReview it here: {review_url}\n",
+                    )
+        except Exception as exc:
+            log_handled_exception("affiliate.application_notice_failed", exc)
         flash(thanks)
         return redirect(url_for("affiliate_page"))
 
@@ -15275,7 +15442,11 @@ def create_web_app() -> Flask:
         invite = peek_affiliate_token(token, "invite")
         if invite is None:
             return render_affiliate("affiliate_link_expired.html", page_title="Invite expired"), 410
+        needs_terms = str(dict(invite).get("terms_version") or "") != AFFILIATE_TERMS_VERSION
         if request.method == "POST":
+            if needs_terms and request.form.get("agree_terms") != "yes":
+                flash("Please read and agree to the affiliate terms to continue.")
+                return redirect(url_for("affiliate_setup", token=token))
             if (request.form.get("password") or "") != (request.form.get("confirm_password") or ""):
                 flash("The two passwords don't match.")
                 return redirect(url_for("affiliate_setup", token=token))
@@ -15284,11 +15455,15 @@ def create_web_app() -> Flask:
             except ValueError as exc:
                 flash(str(exc))
                 return redirect(url_for("affiliate_setup", token=token))
+            if needs_terms:
+                record_affiliate_terms_agreement(int(affiliate_user["affiliate_id"]))
+                record_audit_event("affiliate.terms_agreed", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                                   target_type="affiliate_account", target_id=affiliate_user["affiliate_id"], metadata={"version": AFFILIATE_TERMS_VERSION})
             record_audit_event("affiliate.portal_created", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
                                target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
             flash("Your affiliate sign-in is ready.")
             return affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
-        return render_affiliate("affiliate_setup.html", invite=invite, page_title="Set up your affiliate sign-in", reset=False)
+        return render_affiliate("affiliate_setup.html", invite=invite, page_title="Set up your affiliate sign-in", reset=False, needs_terms=needs_terms)
 
     @app.route("/affiliates/reset/<token>", methods=["GET", "POST"])
     def affiliate_reset(token: str):
@@ -15310,6 +15485,45 @@ def create_web_app() -> Flask:
             return affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
         return render_affiliate("affiliate_setup.html", invite=reset, page_title="Choose a new password", reset=True)
 
+    @app.get("/affiliate/terms")
+    def affiliate_terms_page():
+        return render_template(
+            "marketing_affiliate_terms.html",
+            effective_date=AFFILIATE_TERMS_EFFECTIVE,
+            referral_days=REFERRAL_COOKIE_DAYS,
+            **build_marketing_page_context(
+                page_title="Affiliate terms",
+                page_description="The terms for Home Energy Watch referral partners.",
+                active_page="affiliate",
+            ),
+        )
+
+    @app.post("/affiliates/agree")
+    def affiliate_agree_terms():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        if request.form.get("agree_terms") != "yes":
+            flash("Tick the box to agree to the affiliate terms.")
+            return redirect(url_for("affiliate_dashboard_page"))
+        record_affiliate_terms_agreement(int(affiliate_user["affiliate_id"]))
+        record_audit_event("affiliate.terms_agreed", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                           target_type="affiliate_account", target_id=affiliate_user["affiliate_id"], metadata={"version": AFFILIATE_TERMS_VERSION})
+        flash("Thanks. Your agreement is recorded.")
+        return redirect(url_for("affiliate_dashboard_page"))
+
+    @app.post("/affiliates/statement-emails")
+    def affiliate_statement_preference():
+        affiliate_user = require_affiliate_user()
+        if not isinstance(affiliate_user, dict):
+            return affiliate_user
+        wanted = 1 if request.form.get("statement_emails") == "yes" else 0
+        with get_db_connection() as conn:
+            conn.execute("UPDATE affiliate_accounts SET statement_emails = ?, updated_at = ? WHERE id = ?", (wanted, timestamp_now(), int(affiliate_user["affiliate_id"])))
+            conn.commit()
+        flash("Monthly statement emails are on." if wanted else "Monthly statement emails are off.")
+        return redirect(url_for("affiliate_account_page"))
+
     @app.get("/affiliates")
     def affiliate_dashboard_page():
         affiliate_user = require_affiliate_user()
@@ -15324,6 +15538,7 @@ def create_web_app() -> Flask:
             clicks=affiliate_click_summary(int(affiliate_user["affiliate_id"])),
             format_cents=format_cents,
             referral_days=REFERRAL_COOKIE_DAYS,
+            needs_terms=str((get_affiliate(int(affiliate_user["affiliate_id"])) or {}).get("terms_version") or "") != AFFILIATE_TERMS_VERSION,
         )
 
     @app.get("/affiliates/share")
@@ -15409,7 +15624,9 @@ def create_web_app() -> Flask:
                                target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
             flash("Password changed. Other signed-in devices were signed out.")
             return affiliate_session_response(redirect(url_for("affiliate_account_page")), {**affiliate_user, "auth_version": updated["auth_version"]})
-        return render_affiliate("affiliate_account.html", page_title="Your affiliate account")
+        account = get_affiliate(int(affiliate_user["affiliate_id"])) or {}
+        return render_affiliate("affiliate_account.html", page_title="Your affiliate account",
+                                statement_emails=bool(int(account.get("statement_emails", 1) or 0)))
 
     @app.get("/affiliate/kit/<slug>")
     def affiliate_share_kit(slug: str):
@@ -18066,6 +18283,21 @@ def create_web_app() -> Flask:
             page_title="Affiliates",
         )
 
+    @app.post("/admin/affiliates/statements")
+    def admin_send_affiliate_statements():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        try:
+            result = send_affiliate_statements(portal_url=build_absolute_url(build_public_base_url(request.url_root), url_for("affiliate_dashboard_page")))
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for("admin_partners_page"))
+        record_audit_event("affiliate.statements_sent", actor_type="staff", actor_id=int(staff_user["id"]), target_type="affiliate_account", metadata=result)
+        flash(f"Statements for last month: {result['sent']} sent, {result['skipped']} not needed"
+              + (f", {result['failed']} failed" if result["failed"] else "") + ".")
+        return redirect(url_for("admin_partners_page"))
+
     @app.get("/admin/affiliates/commissions.csv")
     def admin_affiliate_commissions_csv():
         staff_user = require_admin_area()
@@ -18170,10 +18402,26 @@ def create_web_app() -> Flask:
         if not selected:
             flash("Choose at least one application to reject.")
             return redirect(url_for("admin_partners_page"))
+        notify = request.form.get("notify") == "yes" and request.form.get("scope") != "all_pending"
+        to_email = [item for item in list_affiliates_for_admin() if int(item["id"]) in set(selected) and item["status"] == "pending"] if notify else []
         rejected = reject_affiliate_applications(selected, int(staff_user["id"]))
+        emailed = 0
+        for applicant in to_email:
+            try:
+                send_transactional_email(
+                    str(applicant["email"]),
+                    "Your Home Energy Watch affiliate application",
+                    f"Hi {applicant['name']},\n\nThank you for applying to the Home Energy Watch affiliate program. "
+                    "We aren't able to approve your application at this time.\n\n"
+                    f"If you think we missed something, reply to {SUPPORT_EMAIL} and tell us a little more about where you'd share it.\n",
+                )
+                emailed += 1
+            except Exception as exc:
+                log_handled_exception("affiliate.rejection_email_failed", exc)
         record_audit_event("affiliate.rejected", actor_type="staff", actor_id=int(staff_user["id"]),
-                           target_type="affiliate_account", metadata={"count": rejected})
-        flash(f"Rejected {rejected} application{'s' if rejected != 1 else ''}. They're kept under Rejected, not deleted.")
+                           target_type="affiliate_account", metadata={"count": rejected, "emailed": emailed})
+        flash(f"Rejected {rejected} application{'s' if rejected != 1 else ''}. They're kept under Rejected, not deleted."
+              + (f" Emailed {emailed}." if notify else ""))
         return redirect(url_for("admin_partners_page"))
 
     @app.post("/admin/affiliates/delete")
@@ -19675,6 +19923,18 @@ def main() -> None:
 
     if args.xcel_process_queue:
         print(json.dumps(xcel.process_fetch_queue(sys.modules[__name__])))
+        return
+
+    if args.send_affiliate_statements:
+        try:
+            ensure_data_dirs()
+            statement_result = send_affiliate_statements(args.statement_month)
+        except Exception as exc:
+            print(f"Error sending affiliate statements: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(statement_result, sort_keys=True))
+        if statement_result["failed"]:
+            sys.exit(1)
         return
 
     if args.sync_utilities:

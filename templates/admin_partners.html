@@ -21,6 +21,11 @@
         {% if search %}<a class="button-link" href="{{ url_for('admin_partners_page') }}">Clear</a>{% endif %}
         <a class="button-link list-search-export" href="{{ url_for('admin_affiliate_commissions_csv') }}">Download commissions (CSV)</a>
       </form>
+      <form class="list-search" method="post" action="{{ url_for('admin_send_affiliate_statements') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="button-secondary">Email last month's statements</button>
+        <span class="plain-note">Each partner with activity gets one statement per month, however often this is pressed.</span>
+      </form>
       {% if search %}<p class="plain-note">Showing matches for "{{ search }}": {{ pending_page.total }} waiting, {{ partner_page.total }} partners, {{ rejected_page.total }} rejected.</p>{% endif %}
 
       {% if pending_page.total %}
@@ -42,6 +47,7 @@
           {{ pager(pending_page, 'waiting_page', 'Waiting applications') }}
           <div class="button-row">
             <button type="submit" class="button-secondary">Reject selected</button>
+            <button type="submit" class="button-secondary" name="notify" value="yes">Reject selected and email them</button>
             {% if not search %}<button type="submit" class="button-secondary" name="scope" value="all_pending">Reject all {{ pending_page.total }} waiting</button>{% endif %}
           </div>
           <div class="danger-row">
@@ -49,7 +55,7 @@
             <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_delete_affiliates') }}">Delete selected</button>
             {% if not search %}<button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_delete_affiliates') }}" name="scope" value="all_pending">Delete all {{ pending_page.total }} waiting</button>{% endif %}
           </div>
-          <p class="plain-note">Reject keeps them in the Rejected list below. Delete removes them for good. No email is sent either way.</p>
+          <p class="plain-note">Reject keeps them in the Rejected list below. Delete removes them for good. No email is sent unless you choose "Reject selected and email them", which sends a short, polite "not at this time" note. Don't use it on spam.</p>
         </form>
       {% endif %}
 

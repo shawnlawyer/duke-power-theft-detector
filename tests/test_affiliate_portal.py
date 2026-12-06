@@ -36,7 +36,7 @@ def set_up_portal(client, username, password="affiliate-pass-123"):
     link = last_link("setup")
     page = client.get(link, base_url=APP)
     assert page.status_code == 200
-    response = client.post(link, base_url=APP, data={"username": username, "password": password, "confirm_password": password})
+    response = client.post(link, base_url=APP, data={"username": username, "password": password, "confirm_password": password, "agree_terms": "yes"})
     assert response.status_code == 302 and response.headers["Location"].endswith("/affiliates")
     return response
 

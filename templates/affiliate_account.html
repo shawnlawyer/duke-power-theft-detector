@@ -22,6 +22,16 @@
     </form>
   </section>
   <section class="hew-card hew-affiliate-auth-inline">
+    <h2>Monthly statement email</h2>
+    <p class="hew-muted">At the start of each month we email your clicks, new customers and commissions for the month before. Months with nothing to report are skipped.</p>
+    <form class="hew-form" method="post" action="{{ url_for('affiliate_statement_preference') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label class="hew-check"><input type="checkbox" name="statement_emails" value="yes" {% if statement_emails %}checked{% endif %}> <span>Email me a monthly statement</span></label>
+      <button class="hew-btn hew-btn-outline" type="submit">Save</button>
+    </form>
+    <p class="hew-muted"><a class="hew-link" href="{{ url_for('affiliate_terms_page') }}">Affiliate terms</a></p>
+  </section>
+  <section class="hew-card hew-affiliate-auth-inline">
     <h2>Change password</h2>
     <form class="hew-form" method="post">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">

@@ -6328,7 +6328,7 @@ def test_affiliate_application_submits_on_the_marketing_site_with_csrf(tmp_path,
     applied = visitor.post(
         form.get("action"),
         base_url="https://homeenergywatch.com",
-        data={"_csrf_token": token, "form_stamp": stamp, "website": "", "name": "Robin Referrer", "email": "robin@example.com", "note": "Neighborhood group"},
+        data={"_csrf_token": token, "form_stamp": stamp, "website": "", "agree_terms": "yes", "name": "Robin Referrer", "email": "robin@example.com", "note": "Neighborhood group"},
     )
 
     assert applied.status_code == 302
@@ -6347,7 +6347,7 @@ def test_referral_share_kit_wraps_approved_art_in_the_partners_link(tmp_path, mo
 
     stamp = app.affiliate_form_serializer().dumps({"shown": int(time.time()) - 30})
     applied = marketing.post("/affiliate/apply", base_url="https://app.homeenergywatch.com", data={
-        "name": "Sam Sharer", "email": "sam@example.com", "note": "My blog", "form_stamp": stamp})
+        "name": "Sam Sharer", "email": "sam@example.com", "note": "My blog", "form_stamp": stamp, "agree_terms": "yes"})
     assert applied.status_code == 302 and applied.headers["Location"].endswith("/affiliate")
     sam = next(item for item in app.list_affiliate_accounts() if item["email"] == "sam@example.com")
     assert sam["status"] == "pending" and sam["application_note"] == "My blog"

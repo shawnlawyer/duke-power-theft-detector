@@ -1,0 +1,56 @@
+{% extends "marketing_base.html" %}
+
+{% block content %}
+  <section class="hew-page-hero">
+    <div class="hew-wrap">
+      <span class="hew-eyebrow">Effective {{ effective_date }}</span>
+      <h1>Affiliate terms</h1>
+      <p class="hew-lead">These terms apply to everyone who refers customers to Home Energy Watch for a commission.</p>
+    </div>
+  </section>
+
+  <section class="hew-section">
+    <div class="hew-wrap hew-prose">
+
+    <section>
+      <h2>Joining</h2>
+      <p>We review every application and may approve or decline it. If you are approved, you get your own affiliate portal with a referral link and approved images and wording.</p>
+      <p>You are an independent promoter. You are not an employee, agent or representative of Home Energy Watch, and you may not present yourself as one.</p>
+    </section>
+
+    <section>
+      <h2>How a referral is credited</h2>
+      <p>When someone clicks your referral link, we remember it on their device for {{ referral_days }} days. If they subscribe within that time on the same device and browser, the subscription is credited to you. If they click more than one affiliate's link, the most recent one is credited.</p>
+      <p>We cannot credit a referral we have no record of, for example if the person cleared their cookies or signed up on another device.</p>
+      <p>You cannot earn a commission on your own subscription.</p>
+    </section>
+
+    <section>
+      <h2>Commissions</h2>
+      <p>Your commission rate and the payments it applies to are shown in your portal. A change to your rate applies to payments made after the change.</p>
+      <p>A commission is held as pending while the customer's payment can still be refunded. If a payment is refunded, disputed or found to be fraudulent, its commission is reversed.</p>
+      <p>We pay approved commissions once payout setup is available in your portal and you have completed it. You are responsible for any taxes on what you earn.</p>
+    </section>
+
+    <section>
+      <h2>What you may post</h2>
+      <p>Say clearly that you may earn a commission wherever you share your link. The approved posts in your share kit already include this note; keep it.</p>
+      <p>Describe the service accurately. Do not promise savings, refunds or outcomes, and do not say or suggest that a flag proves theft, meter tampering or a billing error.</p>
+      <p>Do not send spam or unsolicited bulk messages, buy ads that use the Home Energy Watch name, pretend to be Home Energy Watch, or post where it is not allowed.</p>
+    </section>
+
+    <section>
+      <h2>Pausing or ending</h2>
+      <p>You can stop at any time. We may pause or end your participation, and may withhold or reverse commissions earned by breaking these terms.</p>
+      <p>If your participation ends for any other reason, commissions already approved remain payable.</p>
+    </section>
+
+    <section>
+      <h2>Changes</h2>
+      <p>We may update these terms. If we do, we will ask you to review and agree to the new version in your portal.</p>
+      <p>Questions: <a href="mailto:{{ support_email }}">{{ support_email }}</a>.</p>
+    </section>
+
+    </div>
+  </section>
+{% endblock %}

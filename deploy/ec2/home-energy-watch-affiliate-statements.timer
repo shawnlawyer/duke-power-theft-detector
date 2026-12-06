@@ -1,0 +1,11 @@
+[Unit]
+Description=Email Home Energy Watch affiliate statements on the 2nd of each month
+
+[Timer]
+OnCalendar=*-*-02 09:00:00 America/New_York
+Persistent=true
+RandomizedDelaySec=10m
+Unit=home-energy-watch-affiliate-statements.service
+
+[Install]
+WantedBy=timers.target

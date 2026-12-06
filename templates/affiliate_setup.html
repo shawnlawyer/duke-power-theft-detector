@@ -11,6 +11,9 @@
       {% endif %}
       <label><span>Password</span><input name="password" type="password" required minlength="10" maxlength="256" autocomplete="new-password"><small>At least 10 characters.</small></label>
       <label><span>Password again</span><input name="confirm_password" type="password" required minlength="10" maxlength="256" autocomplete="new-password"></label>
+      {% if not reset and needs_terms %}
+        <label class="hew-check"><input type="checkbox" name="agree_terms" value="yes" required> <span>I agree to the <a class="hew-link" href="{{ url_for('affiliate_terms_page') }}" target="_blank" rel="noopener">affiliate terms</a>.</span></label>
+      {% endif %}
       <button class="hew-btn hew-btn-primary" type="submit">{{ "Save new password" if reset else "Create my sign-in" }}</button>
     </form>
   </section>
