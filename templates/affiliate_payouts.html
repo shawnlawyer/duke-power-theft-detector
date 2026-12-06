@@ -4,19 +4,42 @@
     <div>
       <span class="hew-eyebrow">Payouts</span>
       <h1>Getting paid</h1>
-      <p class="hew-muted">Bank payout setup is not available yet. Do not send bank details, Social Security numbers or tax documents through this portal.</p>
+      <p class="hew-muted">Commissions are held for {{ balance.hold_days }} days in case a payment is refunded. After that they are ready, and we pay once your ready balance reaches {{ format_cents(balance.minimum) }}. Each payout is reviewed and sent by us; nothing is automatic.</p>
     </div>
   </div>
+
+  <div class="hew-affiliate-stats">
+    <div class="hew-card hew-affiliate-stat"><span>Held</span><strong>{{ format_cents(balance.held) }}</strong><small>Earned in the last {{ balance.hold_days }} days.</small></div>
+    <div class="hew-card hew-affiliate-stat"><span>Ready</span><strong>{{ format_cents(balance.payable) }}</strong><small>{% if balance.carried < 0 %}After {{ format_cents(-balance.carried) }} taken back for refunds on earlier payouts.{% else %}Past the hold and waiting for the next payout.{% endif %}</small></div>
+    <div class="hew-card hew-affiliate-stat"><span>Being paid</span><strong>{{ format_cents(balance.in_payout) }}</strong><small>In a payout we have approved but not finished sending.</small></div>
+    <div class="hew-card hew-affiliate-stat"><span>Sent to you</span><strong>{{ format_cents(balance.sent) }}</strong><small>Transferred to your Stripe balance so far.</small></div>
+  </div>
+
   <section class="hew-card">
     <h2>Payout setup</h2>
-    <p class="hew-muted">Your recorded commissions remain visible here while payout setup is being completed. Payout timing and setup instructions will be provided when available.</p>
+    {% if not connect_enabled %}
+      <p class="hew-muted">Bank payout setup is not available yet. Your commissions keep adding up here, and we'll email you when setup opens. Do not send bank details, Social Security numbers or tax documents through this portal or by email.</p>
+    {% elif connect_ready %}
+      <p><strong>You're set up to be paid.</strong></p>
+      <p class="hew-muted">We send payouts to your Stripe balance. Stripe then pays your bank account on its own schedule{% if not connect_account.payouts_enabled %}; Stripe is still reviewing your bank details, so its bank payouts are paused for now{% endif %}.</p>
+      <form method="post" action="{{ url_for('affiliate_payout_setup') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button class="hew-btn hew-btn-outline" type="submit">Update details with Stripe</button></form>
+    {% else %}
+      <p class="hew-muted">We pay through Stripe. Stripe collects your identity, tax and bank details on its own secure pages. We never see or store your bank account or Social Security number.</p>
+      {% if connect_account and connect_account.requirements_due %}<p class="hew-muted">Stripe still needs {{ connect_account.requirements_due }} more detail{{ "" if connect_account.requirements_due == 1 else "s" }} from you.</p>{% endif %}
+      <form method="post" action="{{ url_for('affiliate_payout_setup') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button class="hew-btn hew-btn-primary" type="submit">{{ "Continue setup with Stripe" if connect_account else "Set up payouts with Stripe" }}</button></form>
+    {% endif %}
   </section>
+
   <section class="hew-card hew-affiliate-table">
-    <h2>Paid commissions</h2>
-    {% if paid %}
-      <div class="hew-table-wrap"><table><thead><tr><th>Date earned</th><th>Customer</th><th>Amount</th></tr></thead><tbody>
-        {% for item in paid %}<tr><td>{{ item.date }}</td><td>{{ item.customer_label }}</td><td>{{ format_cents(item.commission_amount, item.currency) }}</td></tr>{% endfor %}
+    <h2>Payout history</h2>
+    {% if payouts %}
+      <div class="hew-table-wrap"><table><thead><tr><th>Date</th><th>Amount</th><th>Status</th></tr></thead><tbody>
+        {% for item in payouts %}
+          <tr><td>{{ item.date }}</td><td>{{ format_cents(item.amount, item.currency) }}</td>
+              <td>{% if item.status == 'sent' %}Sent to your Stripe balance{% elif item.status == 'processing' %}Sending{% else %}Approved, not sent yet{% endif %}</td></tr>
+        {% endfor %}
       </tbody></table></div>
+      <p class="hew-muted">"Sent" means the money reached your Stripe balance. When it reaches your bank depends on Stripe's payout schedule for your account.</p>
     {% else %}
       <p class="hew-muted">Nothing has been paid out yet.</p>
     {% endif %}

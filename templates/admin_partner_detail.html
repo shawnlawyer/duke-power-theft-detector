@@ -55,8 +55,60 @@
       </section>
     {% endif %}
 
+    <section class="section-block" id="payouts">
+      <div class="section-header"><div><p class="section-kicker">Money</p><h2>Payouts</h2>
+        <p class="plain-note">Commissions are held {{ balance.hold_days }} days, then become ready. Minimum payout: {{ format_cents(balance.minimum) }}. Approving reserves the ready amount and sends nothing. Sending transfers it to the partner's Stripe balance; Stripe then pays their bank.</p></div></div>
+      <dl class="detail-facts">
+        <div><dt>Held</dt><dd>{{ format_cents(balance.held) }}</dd></div>
+        <div><dt>Ready to pay</dt><dd>{{ format_cents(balance.payable) }}{% if balance.carried %} (includes {{ format_cents(balance.carried) }} carried from earlier payouts){% endif %}</dd></div>
+        <div><dt>In an open payout</dt><dd>{{ format_cents(balance.in_payout) }}</dd></div>
+        <div><dt>Sent so far</dt><dd>{{ format_cents(balance.sent) }}</dd></div>
+        <div><dt>Stripe payout setup</dt><dd>{% if connect_ready %}Ready{% if not connect_account.payouts_enabled %} (Stripe's bank payouts paused){% endif %}{% elif connect_account %}Started, not finished{% else %}Not started{% endif %}</dd></div>
+        <div><dt>Sending</dt><dd>{{ "Switched on" if sending_enabled else "Switched off" }}</dd></div>
+      </dl>
+      {% if is_owner %}
+        <form action="{{ url_for('admin_approve_affiliate_payout', affiliate_id=affiliate.id) }}" method="post" class="inline-form">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          {% if balance.payable > 0 and balance.payable >= balance.minimum %}
+            <button type="submit" class="button-secondary">Approve payout of {{ format_cents(balance.payable) }}</button>
+          {% elif balance.payable > 0 %}
+            <span class="plain-note">{{ format_cents(balance.payable) }} is ready, under the {{ format_cents(balance.minimum) }} minimum. It carries over.</span>
+          {% else %}
+            <span class="plain-note">Nothing is ready to approve right now.</span>
+          {% endif %}
+        </form>
+      {% else %}
+        <p class="plain-note">Only the Owner can approve or send payouts.</p>
+      {% endif %}
+      {% if payouts %}
+        <div class="table-wrap compact-table"><table><thead><tr><th>Approved</th><th>Amount</th><th>Status</th><th>Stripe transfer</th><th></th></tr></thead><tbody>
+          {% for payout in payouts %}
+            <tr>
+              <td>{{ payout.approved_at[:10] }}</td>
+              <td>{{ format_cents(payout.amount, payout.currency) }}{% if not payout.livemode %} <span class="pill">Test</span>{% endif %}</td>
+              <td>{{ payout.status_label }}{% if payout.failure_message %}<div class="table-note">{{ payout.failure_message }}</div>{% endif %}</td>
+              <td>{% if payout.stripe_transfer_id %}<code>{{ payout.stripe_transfer_id }}</code>{% endif %}</td>
+              <td>
+                {% if is_owner and payout.status in ('approved', 'failed') %}
+                  <form action="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='send') }}" method="post" class="inline-form">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <label class="check-row"><input type="checkbox" name="confirm_send" value="yes"> Send {{ format_cents(payout.amount, payout.currency) }} to {{ affiliate.name }}</label>
+                    <button type="submit" class="button-secondary danger" {% if not sending_enabled or not connect_ready %}disabled{% endif %}>Send</button>
+                    <button type="submit" class="button-secondary" formaction="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='cancel') }}">Cancel payout</button>
+                  </form>
+                  {% if not sending_enabled %}<div class="table-note">Sending is switched off.</div>{% elif not connect_ready %}<div class="table-note">The partner hasn't finished Stripe setup.</div>{% endif %}
+                {% elif is_owner and payout.status == 'processing' %}
+                  <form action="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='check') }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button-secondary">Check status with Stripe</button></form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody></table></div>
+      {% endif %}
+    </section>
+
     <section class="section-block">
-      <div class="section-header"><div><p class="section-kicker">Money</p><h2>Commissions</h2></div></div>
+      <div class="section-header"><div><p class="section-kicker">Ledger</p><h2>Commissions</h2></div></div>
       {% for currency, amounts in dashboard.totals.items() %}
         <p class="plain-note">{% for key, label, help in statuses %}{{ label }}: <strong>{{ format_cents(amounts[key], currency) }}</strong>{% if not loop.last %} · {% endif %}{% endfor %}</p>
       {% endfor %}
