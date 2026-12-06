@@ -22,6 +22,8 @@ the checkout can no longer be paid.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import time
 from datetime import datetime, timedelta
@@ -47,10 +49,12 @@ def ensure_tables(api, conn) -> None:
             payment_status TEXT, stripe_customer_id TEXT, stripe_subscription_id TEXT,
             customer_user_id {numeric_type}, account_id {numeric_type},
             attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, claimed_at TEXT,
-            paid_at TEXT, completed_at TEXT, verification_sent_at TEXT,
+            paid_at TEXT, completed_at TEXT, verification_sent_at TEXT, account_key TEXT,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         )
     """)
+    if "account_key" not in api.table_columns(conn, "pending_signups"):
+        conn.execute("ALTER TABLE pending_signups ADD COLUMN account_key TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_pending_signups_status ON pending_signups (status, created_at)")
 
 
@@ -76,17 +80,34 @@ def get_by_id(api, signup_id: int) -> dict | None:
     return dict(row) if row is not None else None
 
 
+def account_key(api, account_number: str) -> str:
+    """A keyed hash of the electric account number, so a paid sign-up can be found without storing the number in the clear."""
+    normalized = (account_number or "").strip().casefold()
+    return hmac.new(api.get_app_secret().encode("utf-8"), f"pending-signup-account:{normalized}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def paid_for_account(api, account_number: str) -> bool:
+    """True when someone has already paid to sign this electric account up and it is not finished yet."""
+    if not (account_number or "").strip():
+        return False
+    with api.get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM pending_signups WHERE account_key = ? AND status = 'paid' LIMIT 1", (account_key(api, account_number),),
+        ).fetchone()
+    return row is not None
+
+
 def remember(api, pending: dict, checkout_session_id: str) -> None:
     """Store the sign-up form, encrypted, for the checkout the visitor is about to pay."""
     sealed = api.seal_secret_value(json.dumps(pending, sort_keys=True, separators=(",", ":")))
     timestamp = api.timestamp_now()
     with api.get_db_connection() as conn:
         conn.execute(
-            """INSERT INTO pending_signups (reference, checkout_session_id, sealed_payload, status, created_at, updated_at)
-               VALUES (?, ?, ?, 'started', ?, ?)
+            """INSERT INTO pending_signups (reference, checkout_session_id, sealed_payload, account_key, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'started', ?, ?)
                ON CONFLICT (checkout_session_id) DO UPDATE SET reference = excluded.reference, sealed_payload = excluded.sealed_payload,
-                   updated_at = excluded.updated_at WHERE pending_signups.status = 'started'""",
-            (str(pending["reference"]), str(checkout_session_id), sealed, timestamp, timestamp),
+                   account_key = excluded.account_key, updated_at = excluded.updated_at WHERE pending_signups.status = 'started'""",
+            (str(pending["reference"]), str(checkout_session_id), sealed, account_key(api, str(pending["fields"].get("account_number") or "")), timestamp, timestamp),
         )
         conn.commit()
 
