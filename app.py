@@ -72,6 +72,7 @@ import account_cleanup
 import affiliate_payments
 import affiliate_payouts
 import billing_support
+import ops_queue
 import signup_recovery
 import submit_guard
 import audit_repair
@@ -1171,6 +1172,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     signup_recovery.ensure_tables(sys.modules[__name__], conn)
     submit_guard.ensure_tables(sys.modules[__name__], conn)
     billing_support.ensure_tables(sys.modules[__name__], conn)
+    ops_queue.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -4061,6 +4063,16 @@ def deterministic_household_answer(context: dict[str, object]) -> str:
 
 
 def send_transactional_email(recipient: str, subject: str, text_body: str) -> None:
+    """Send one message. A refusal by the mail service is noted for the Admin problems list, then raised as before."""
+    try:
+        deliver_transactional_email(recipient, subject, text_body)
+    except Exception as exc:
+        ops_queue.note_email_failure(sys.modules[__name__], recipient, subject, exc)
+        raise
+    ops_queue.note_email_sent(sys.modules[__name__], recipient, subject)
+
+
+def deliver_transactional_email(recipient: str, subject: str, text_body: str) -> None:
     normalized_recipient = clean_email(recipient)
     backend = email_delivery_backend()
     if backend == "memory":
@@ -17088,6 +17100,7 @@ def create_web_app() -> Flask:
 
     @app.post("/stripe/webhook")
     def stripe_webhook():
+        event = None
         try:
             if stripe is None:
                 return jsonify({"error": "Stripe is not available in this build."}), 400
@@ -17098,6 +17111,7 @@ def create_web_app() -> Flask:
             signature = request.headers.get("Stripe-Signature", "")
             event = stripe.Webhook.construct_event(payload, signature, webhook_secret)
             outcome = process_stripe_event(event)
+            ops_queue.resolve(sys.modules[__name__], "stripe_event", str(event.get("id") or ""))
             if outcome != "processed":
                 return jsonify({"received": True, "status": outcome})
             event_type = str(event.get("type") or "unknown")
@@ -17110,6 +17124,9 @@ def create_web_app() -> Flask:
             )
         except Exception as exc:
             log_handled_exception("billing.webhook_failed", exc)
+            if event is not None:
+                # A genuine, signed event we could not apply. (A bad signature is not recorded: it is not ours.)
+                ops_queue.note_stripe_event_failure(sys.modules[__name__], str(event.get("id") or ""), str(event.get("type") or ""), exc)
             return jsonify({"error": "Webhook could not be processed."}), 400
         return jsonify({"received": True})
 
@@ -18677,6 +18694,60 @@ def create_web_app() -> Flask:
             f"confirmation emails sent {counts['emailed']}."
         )
         return redirect(url_for("admin_billing_page"))
+
+    @app.get("/admin/problems")
+    def admin_problems_page():
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_template("admin_problems.html", page_title="Problems", problems=ops_queue.overview(sys.modules[__name__]))
+
+    @app.post("/admin/problems/utility/<int:connection_id>/retry")
+    def admin_problem_retry_utility(connection_id: int):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        outcome = "failed"
+        try:
+            ops_queue.retry_utility(sys.modules[__name__], connection_id)
+            outcome = "synced"
+            flash("The utility data was brought in. This item is cleared.")
+        except ValueError as exc:
+            flash(str(exc))
+        except Exception as exc:
+            log_handled_exception("operations.utility_retry_failed", exc)
+            flash("It failed again. The latest reason is shown in the list.")
+        record_audit_event(
+            "operations.utility_retry", actor_type="staff", actor_id=int(staff_user["id"]),
+            target_type="utility_connection", target_id=connection_id, metadata={"outcome": outcome},
+        )
+        return redirect(url_for("admin_problems_page"))
+
+    @app.post("/admin/problems/<int:failure_id>/<action>")
+    def admin_problem_action(failure_id: int, action: str):
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        if action not in ("retry", "dismiss"):
+            abort(404)
+        outcome = "failed"
+        try:
+            if action == "dismiss":
+                outcome = "dismissed" if ops_queue.dismiss(sys.modules[__name__], failure_id, int(staff_user["id"])) else "unchanged"
+                flash("Marked as handled." if outcome == "dismissed" else "That item is already handled.")
+            else:
+                outcome = ops_queue.retry_stripe_event(sys.modules[__name__], failure_id)
+                flash("Stripe's event was applied. This item is cleared." if outcome == "processed" else "That event had already been applied. This item is cleared.")
+        except ValueError as exc:
+            flash(str(exc))
+        except Exception as exc:
+            log_handled_exception("operations.retry_failed", exc)
+            flash("It failed again. Nothing was applied twice.")
+        record_audit_event(
+            f"operations.failure_{action}", actor_type="staff", actor_id=int(staff_user["id"]),
+            target_type="operational_failure", target_id=failure_id, metadata={"outcome": outcome},
+        )
+        return redirect(url_for("admin_problems_page"))
 
     @app.get("/admin/partners")
     def admin_partners_page():
