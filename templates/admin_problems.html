@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <main class="app-layout section-page">
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Admin</p><h2>Problems</h2><p class="plain-note">Things that failed, in one place, with what can safely be done about each. {% if problems.total %}{{ problems.total }} open.{% else %}Nothing is open.{% endif %} Trying again here repeats the original step for that one item. It never charges anyone, sends money, or creates something twice.</p></div></div>
+
+      <h3>Utility data that did not come in ({{ problems.utilities|length }})</h3>
+      {% if problems.utilities %}
+        <div class="table-wrap compact-table"><table>
+          <thead><tr><th>Electric account</th><th>Utility</th><th>Last tried</th><th>Last worked</th><th>What went wrong</th><th></th></tr></thead>
+          <tbody>
+            {% for item in problems.utilities %}
+              <tr>
+                <td>{{ item.display_name }}<div class="table-note">{{ item.account_number }}</div></td>
+                <td>{{ item.provider_name }}<div class="table-note">{{ item.connection_label }}</div></td>
+                <td class="cell-nowrap">{{ (item.last_sync_attempt_at or "")[:16]|replace("T", " ") }}</td>
+                <td class="cell-nowrap">{{ (item.last_sync_at or "")[:16]|replace("T", " ") or "Never" }}</td>
+                <td>{{ item.last_sync_error or "No reason recorded." }}{% if item.advice %}<div class="table-note">{{ item.advice }}</div>{% endif %}</td>
+                <td class="cell-action">
+                  {% if item.can_retry %}
+                    <form method="post" action="{{ url_for('admin_problem_retry_utility', connection_id=item.id) }}" class="inline-form">
+                      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                      <button type="submit" class="button-secondary">Try again</button>
+                    </form>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table></div>
+      {% else %}<p class="plain-note">None.</p>{% endif %}
+
+      <h3>Paid sign-ups that did not finish ({{ problems.signups|length }})</h3>
+      {% if problems.signups %}
+        <p class="plain-note">{{ problems.signups|length }} waiting. <a href="{{ url_for('admin_billing_page') }}">Open Billing</a> to see them and try again.</p>
+      {% else %}<p class="plain-note">None.</p>{% endif %}
+
+      <h3>Stripe events we could not apply ({{ problems.events|length }})</h3>
+      {% if problems.events %}
+        <div class="table-wrap compact-table"><table>
+          <thead><tr><th>Event</th><th>First failed</th><th>Last failed</th><th>Times</th><th>Error</th><th></th></tr></thead>
+          <tbody>
+            {% for item in problems.events %}
+              <tr>
+                <td>{{ item.summary }}<div class="table-note"><code>{{ item.failure_key }}</code></div></td>
+                <td class="cell-nowrap">{{ item.first_seen_at[:16]|replace("T", " ") }}</td>
+                <td class="cell-nowrap">{{ item.last_seen_at[:16]|replace("T", " ") }}</td>
+                <td>{{ item.attempts }}</td>
+                <td>{{ item.error_type or "Unknown" }}<div class="table-note">{{ item.advice or item.detail }}</div></td>
+                <td class="cell-action">
+                  <form method="post" class="inline-form">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    {% if item.can_retry %}<button type="submit" class="button-secondary" formaction="{{ url_for('admin_problem_action', failure_id=item.id, action='retry') }}">Try again</button>{% endif %}
+                    <button type="submit" class="button-secondary" formaction="{{ url_for('admin_problem_action', failure_id=item.id, action='dismiss') }}">Mark handled</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table></div>
+        <p class="table-note">"Try again" fetches that one event from Stripe and applies it. An event that was already applied is recognised and skipped.</p>
+      {% else %}<p class="plain-note">None.</p>{% endif %}
+
+      <h3>Emails that could not be sent ({{ problems.emails|length }})</h3>
+      {% if problems.emails %}
+        <div class="table-wrap compact-table"><table>
+          <thead><tr><th>Message</th><th>Recipient</th><th>Last failed</th><th>Times</th><th>Error</th><th></th></tr></thead>
+          <tbody>
+            {% for item in problems.emails %}
+              <tr>
+                <td>{{ item.summary }}</td>
+                <td class="cell-nowrap">{{ item.detail }}</td>
+                <td class="cell-nowrap">{{ item.last_seen_at[:16]|replace("T", " ") }}</td>
+                <td>{{ item.attempts }}</td>
+                <td>{{ item.error_type or "Unknown" }}<div class="table-note">{{ item.advice }}</div></td>
+                <td class="cell-action">
+                  <form method="post" action="{{ url_for('admin_problem_action', failure_id=item.id, action='dismiss') }}" class="inline-form">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="button-secondary">Mark handled</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table></div>
+        <p class="table-note">Messages are not stored, because they contain private sign-in links. An item clears by itself when the same message to the same person is next sent successfully.</p>
+      {% else %}<p class="plain-note">None.</p>{% endif %}
+    </section>
+  </main>
+{% endblock %}
