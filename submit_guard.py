@@ -29,7 +29,7 @@ RUNNING_STALE_SECONDS = 90     # A first request still "running" after this long
 REPLAY_SECONDS = 600           # How long a finished result is replayed to an identical repeat.
 KEEP_SECONDS = 3600            # Rows older than this are deleted.
 WAIT_SECONDS = 4.0             # How long a repeat waits for the first request to finish.
-EXEMPT_ENDPOINTS = {"stripe_webhook", "xcel_notification"}
+EXEMPT_ENDPOINTS = {"stripe_webhook", "stripe_connect_webhook", "xcel_notification"}
 SUBMIT_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 FIELD = "_submit_id"
 
