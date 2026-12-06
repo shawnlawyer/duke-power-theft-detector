@@ -297,6 +297,45 @@ def test_events_arriving_together_and_a_decision_in_between_never_over_credit(en
     assert affiliate_payouts.balance(API, partner["id"])["payable"] == 1000      # Exactly the amount Stripe reversed, once.
 
 
+@pytest.mark.parametrize("seed", range(25))
+def test_any_order_of_events_and_decisions_credits_exactly_what_stripe_reversed(env, seed):
+    """Random histories: snapshots of the same transfer delivered in any order, with or without the
+    itemised list, repeated, and with the Owner deciding at random moments in between."""
+    import random
+    rng = random.Random(seed)
+    partner = ready_partner(env)
+    payout = sent_payout(env, partner)
+    amounts = [rng.choice([100, 250, 400, 700]) for _ in range(rng.randint(1, 4))]
+    while sum(amounts) > payout["amount"]:
+        amounts.pop()
+    real = [(f"trr_{index}", amount) for index, amount in enumerate(amounts, 1)]
+    snapshots = []
+    for count in range(1, len(real) + 1):                    # What Stripe would say after each reversal.
+        so_far = real[:count]
+        for _ in range(rng.randint(1, 3)):
+            listed = rng.sample(so_far, rng.randint(0, len(so_far)))
+            snapshots.append(reversed_transfer(payout, sum(amount for _, amount in so_far), *listed) if listed else total_only(payout, sum(amount for _, amount in so_far)))
+    rng.shuffle(snapshots)
+
+    def decide_some(everything=False):
+        for key, (amount, decision) in ledger(payout).items():
+            if decision is None and amount and (everything or rng.random() < 0.4):
+                affiliate_payouts.decide_reversal(API, key, 1, "payable_again")
+
+    seen = 0
+    for snapshot in snapshots:
+        affiliate_payouts.handle_event(API, "transfer.reversed", snapshot)
+        seen = max(seen, snapshot["amount_reversed"])
+        decide_some()
+        ledger(payout)                                       # Rows add up to the reversed total at every step...
+        assert affiliate_payouts.balance(API, partner["id"])["payable"] <= seen   # ...and credit never runs ahead of Stripe.
+    affiliate_payouts.handle_event(API, "transfer.reversed", reversed_transfer(payout, sum(amounts), *real))
+    decide_some(everything=True)
+
+    assert affiliate_payouts.balance(API, partner["id"])["payable"] == sum(amounts)
+    assert affiliate_payouts.get_payout(API, payout["id"])["reversed_amount"] == sum(amounts) and ledger(payout)
+
+
 def test_only_the_owner_decides_a_reversal(env):
     partner = ready_partner(env)
     payout = sent_payout(env, partner)
