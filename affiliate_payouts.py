@@ -89,7 +89,7 @@ def ensure_tables(api, conn) -> None:
     conn.execute(f"""
         CREATE TABLE IF NOT EXISTS affiliate_transfer_reversals (
             stripe_reversal_id TEXT PRIMARY KEY, payout_id {numeric_type} NOT NULL, amount {numeric_type} NOT NULL,
-            currency TEXT NOT NULL, decision TEXT, adjustment_id {numeric_type}, decided_by {numeric_type}, decided_at TEXT,
+            stripe_amount {numeric_type}, currency TEXT NOT NULL, decision TEXT, adjustment_id {numeric_type}, decided_by {numeric_type}, decided_at TEXT,
             created_at TEXT NOT NULL,
             FOREIGN KEY(payout_id) REFERENCES affiliate_payouts(id)
         )
@@ -288,7 +288,8 @@ def list_payouts(api, affiliate_id: int | None = None) -> list[dict]:
         by_id = {int(item["id"]): item for item in payouts}
         with api.get_db_connection() as conn:
             for row in conn.execute("SELECT * FROM affiliate_transfer_reversals ORDER BY created_at, stripe_reversal_id").fetchall():
-                if int(row["payout_id"]) in by_id:
+                # A row whose share is zero has been taken over by itemised rows or an earlier decision.
+                if int(row["payout_id"]) in by_id and (int(row["amount"]) > 0 or row["decision"] is not None):
                     by_id[int(row["payout_id"])]["reversals"].append(dict(row))
     return payouts
 
@@ -709,50 +710,85 @@ def handle_event(api, event_type: str, event_object: object) -> None:
 
 # --- transfers Stripe reversed --------------------------------------------------------------
 
+def _lock_payout(conn, payout_id: int) -> None:
+    """Serialise everything that changes one payout's reversal ledger."""
+    if conn.kind == "postgres":
+        conn.execute("SELECT id FROM affiliate_payouts WHERE id = ? FOR UPDATE", (int(payout_id),))
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+
+
 def note_transfer_reversed(api, transfer: object) -> int:
-    """Record that some or all of a payout's transfer was taken back at Stripe. Returns how many new reversals were recorded.
+    """Record that some or all of a payout's transfer was taken back at Stripe. Returns how many reversals were new.
 
     A reversal is done by hand in Stripe, and what it means is not something this code can know: it
     may be undoing a mistake (the partner is still owed the money) or a deliberate take-back (they
     are not). So nothing about what the partner is owed changes here. The reversal is recorded, the
     "sent" totals stop counting it, and the Owner decides (decide_reversal).
+
+    The ledger is bounded by one number: the most Stripe has ever told us was reversed for this
+    transfer (never more than the transfer itself). Every row carries the part of that number it
+    stands for, and the rows always add up to exactly that number:
+
+    - Amounts the Owner has already decided are never changed.
+    - What is left is given to Stripe's own reversals that we know by id, up to each one's amount.
+    - Anything Stripe has reported only as a total sits on one "not itemised yet" row.
+
+    So when the itemised list arrives after a total-only event, the itemised rows take over that
+    amount instead of adding to it, and an amount decided before the details arrived cannot be
+    decided a second time. Events can arrive in any order, repeated, or at once.
     """
     transfer_id = str(_g(transfer, "id") or "")
     if not transfer_id:
         return 0
     with api.get_db_connection() as conn:
-        row = conn.execute("SELECT * FROM affiliate_payouts WHERE stripe_transfer_id = ?", (transfer_id,)).fetchone()
-    if row is None:
+        found = conn.execute("SELECT id FROM affiliate_payouts WHERE stripe_transfer_id = ?", (transfer_id,)).fetchone()
+    if found is None:
         return 0   # Not a transfer this app made.
-    payout = dict(row)
-    total_reversed = max(0, min(int(_g(transfer, "amount_reversed") or 0), int(payout["amount"])))
-    listed = [item for item in (_g(transfer, "reversals", "data") or []) if str(_g(item, "id") or "")]
+    payout_id = int(found["id"])
+    listed = [(str(_g(item, "id")), max(0, int(_g(item, "amount") or 0))) for item in (_g(transfer, "reversals", "data") or []) if str(_g(item, "id") or "")]
     timestamp = api.timestamp_now()
-    recorded = 0
+    inserted = 0
     with api.get_db_connection() as conn:
-        for item in listed:
-            recorded += conn.execute(
-                """INSERT INTO affiliate_transfer_reversals (stripe_reversal_id, payout_id, amount, currency, created_at)
-                   VALUES (?, ?, ?, ?, ?) ON CONFLICT (stripe_reversal_id) DO NOTHING""",
-                (str(_g(item, "id")), int(payout["id"]), int(_g(item, "amount") or 0), str(payout["currency"]), timestamp),
+        _lock_payout(conn, payout_id)
+        payout = dict(conn.execute("SELECT * FROM affiliate_payouts WHERE id = ?", (payout_id,)).fetchone())
+        for reversal_id, amount in listed:
+            inserted += conn.execute(
+                """INSERT INTO affiliate_transfer_reversals (stripe_reversal_id, payout_id, amount, stripe_amount, currency, created_at)
+                   VALUES (?, ?, 0, ?, ?, ?) ON CONFLICT (stripe_reversal_id) DO NOTHING""",
+                (reversal_id, payout_id, amount, str(payout["currency"]), timestamp),
             ).rowcount
-        known = conn.execute("SELECT COALESCE(SUM(amount), 0) AS total FROM affiliate_transfer_reversals WHERE payout_id = ?", (int(payout["id"]),)).fetchone()
-        missing = total_reversed - int(known["total"] or 0)
-        if missing > 0:
-            # Stripe's total is higher than the reversals it listed (the list is not always included).
-            recorded += conn.execute(
-                """INSERT INTO affiliate_transfer_reversals (stripe_reversal_id, payout_id, amount, currency, created_at)
-                   VALUES (?, ?, ?, ?, ?) ON CONFLICT (stripe_reversal_id) DO NOTHING""",
-                (f"{transfer_id}:reversed-to:{total_reversed}", int(payout["id"]), missing, str(payout["currency"]), timestamp),
+        rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM affiliate_transfer_reversals WHERE payout_id = ? ORDER BY created_at, stripe_reversal_id", (payout_id,),
+        ).fetchall()]
+        itemised = sum(int(row["stripe_amount"]) for row in rows if row["stripe_amount"] is not None)
+        # The most Stripe has ever reported, by total or by itemised reversals, capped at the transfer.
+        total = min(int(payout["amount"]), max(int(payout["reversed_amount"] or 0), int(_g(transfer, "amount_reversed") or 0), itemised))
+        remaining = max(0, total - sum(int(row["amount"]) for row in rows if row["decision"] is not None))
+        for row in rows:
+            if row["decision"] is None and row["stripe_amount"] is not None:
+                share = min(int(row["stripe_amount"]), remaining)
+                remaining -= share
+                if share != int(row["amount"]):
+                    conn.execute("UPDATE affiliate_transfer_reversals SET amount = ? WHERE stripe_reversal_id = ? AND decision IS NULL", (share, row["stripe_reversal_id"]))
+        open_total = next((row for row in rows if row["decision"] is None and row["stripe_amount"] is None), None)
+        if open_total is not None:
+            if remaining != int(open_total["amount"]):
+                conn.execute("UPDATE affiliate_transfer_reversals SET amount = ? WHERE stripe_reversal_id = ? AND decision IS NULL", (remaining, open_total["stripe_reversal_id"]))
+        elif remaining > 0:
+            number = 1 + sum(1 for row in rows if row["stripe_amount"] is None)
+            inserted += conn.execute(
+                """INSERT INTO affiliate_transfer_reversals (stripe_reversal_id, payout_id, amount, stripe_amount, currency, created_at)
+                   VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT (stripe_reversal_id) DO NOTHING""",
+                (f"{transfer_id}:not-itemised:{number}", payout_id, remaining, str(payout["currency"]), timestamp),
             ).rowcount
-        conn.execute(
-            "UPDATE affiliate_payouts SET reversed_amount = ?, updated_at = ? WHERE id = ? AND reversed_amount < ?",
-            (total_reversed, timestamp, int(payout["id"]), total_reversed),
-        )
+        changed = total != int(payout["reversed_amount"] or 0)
+        if changed:
+            conn.execute("UPDATE affiliate_payouts SET reversed_amount = ?, updated_at = ? WHERE id = ?", (total, timestamp, payout_id))
         conn.commit()
-    if recorded:
-        api.emit_application_log("affiliate.payout_needs_review", payout_id=int(payout["id"]), note="Stripe reversed part or all of this transfer.")
-    return recorded
+    if changed:
+        api.emit_application_log("affiliate.payout_needs_review", payout_id=payout_id, note="Stripe reversed part or all of this transfer.")
+    return inserted
 
 
 def decide_reversal(api, reversal_id: str, owner_id: int, decision: str) -> dict:
@@ -760,13 +796,21 @@ def decide_reversal(api, reversal_id: str, owner_id: int, decision: str) -> dict
 
     payable_again: the money is owed to the partner again and joins their next payout.
     kept:          the take-back was intended; nothing more is owed.
+
+    The amount decided is the row's share of the reversed total at this moment, read under the same
+    lock that note_transfer_reversed takes, and fixed from then on.
     """
     if decision not in ("payable_again", "kept"):
         raise ValueError("Choose whether this money is owed again or was taken back on purpose.")
     timestamp = api.timestamp_now()
     with api.get_db_connection() as conn:
+        located = conn.execute("SELECT payout_id FROM affiliate_transfer_reversals WHERE stripe_reversal_id = ?", (str(reversal_id),)).fetchone()
+    if located is None:
+        raise ValueError("That reversal was already decided, or no longer exists. Nothing was changed.")
+    with api.get_db_connection() as conn:
+        _lock_payout(conn, int(located["payout_id"]))
         claimed = conn.execute(
-            "UPDATE affiliate_transfer_reversals SET decision = ?, decided_by = ?, decided_at = ? WHERE stripe_reversal_id = ? AND decision IS NULL",
+            "UPDATE affiliate_transfer_reversals SET decision = ?, decided_by = ?, decided_at = ? WHERE stripe_reversal_id = ? AND decision IS NULL AND amount > 0",
             (decision, int(owner_id), timestamp, str(reversal_id)),
         ).rowcount
         if not claimed:

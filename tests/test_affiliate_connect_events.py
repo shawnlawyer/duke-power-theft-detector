@@ -183,7 +183,118 @@ def test_stripe_total_without_a_list_is_still_recorded(env):
     affiliate_payouts.handle_event(API, "transfer.reversed", {"id": payout["stripe_transfer_id"], "amount": 3000, "amount_reversed": 1200})
 
     reversals = affiliate_payouts.list_payouts(API, partner["id"])[0]["reversals"]
-    assert [row["amount"] for row in reversals] == [1200] and affiliate_payouts.get_payout(API, payout["id"])["reversed_amount"] == 1200
+    assert [row["amount"] for row in reversals] == [1200] and ledger(payout) and affiliate_payouts.get_payout(API, payout["id"])["reversed_amount"] == 1200
+
+
+def ledger(payout):
+    """Every reversal row for a payout, plus the checks that must always hold."""
+    with app.get_db_connection() as conn:
+        rows = [dict(row) for row in conn.execute("SELECT * FROM affiliate_transfer_reversals WHERE payout_id = ? ORDER BY stripe_reversal_id", (payout["id"],))]
+        credited = conn.execute("SELECT COALESCE(SUM(amount), 0) AS total FROM affiliate_adjustments WHERE kind = 'transfer_reversed'").fetchone()["total"]
+    current = affiliate_payouts.get_payout(API, payout["id"])
+    assert sum(row["amount"] for row in rows) == current["reversed_amount"] <= current["amount"]
+    assert credited <= current["reversed_amount"]
+    return {row["stripe_reversal_id"]: (row["amount"], row["decision"]) for row in rows}
+
+
+def total_only(payout, total):
+    return {"id": payout["stripe_transfer_id"], "amount": payout["amount"], "amount_reversed": total}
+
+
+def test_details_arriving_after_a_total_replace_it_instead_of_adding(env):
+    partner = ready_partner(env)
+    payout = sent_payout(env, partner)
+
+    affiliate_payouts.handle_event(API, "transfer.reversed", total_only(payout, 1000))
+    affiliate_payouts.handle_event(API, "transfer.reversed", reversed_transfer(payout, 1000, ("trr_1", 1000)))
+
+    rows = ledger(payout)
+    assert rows["trr_1"] == (1000, None) and sum(amount for amount, _ in rows.values()) == 1000
+    shown = affiliate_payouts.list_payouts(API, partner["id"])[0]["reversals"]
+    assert [(row["stripe_reversal_id"], row["amount"]) for row in shown] == [("trr_1", 1000)]      # One thing to decide, not two.
+    affiliate_payouts.decide_reversal(API, "trr_1", 1, "payable_again")
+    with pytest.raises(ValueError, match="already decided"):                                         # The emptied total row cannot be decided.
+        affiliate_payouts.decide_reversal(API, f"{payout['stripe_transfer_id']}:not-itemised:1", 1, "payable_again")
+    assert affiliate_payouts.balance(API, partner["id"])["payable"] == 1000 and ledger(payout)
+
+
+def test_a_decision_made_before_the_details_arrive_is_not_repeated(env):
+    partner = ready_partner(env)
+    payout = sent_payout(env, partner)
+    affiliate_payouts.handle_event(API, "transfer.reversed", total_only(payout, 1000))
+    affiliate_payouts.decide_reversal(API, f"{payout['stripe_transfer_id']}:not-itemised:1", 1, "payable_again")
+
+    affiliate_payouts.handle_event(API, "transfer.reversed", reversed_transfer(payout, 1000, ("trr_1", 1000)))
+
+    rows = ledger(payout)
+    assert rows["trr_1"] == (0, None)                                 # Already covered by the earlier decision.
+    with pytest.raises(ValueError, match="already decided"):
+        affiliate_payouts.decide_reversal(API, "trr_1", 1, "payable_again")
+    assert affiliate_payouts.balance(API, partner["id"])["payable"] == 1000
+    assert [row["stripe_reversal_id"] for row in affiliate_payouts.list_payouts(API, partner["id"])[0]["reversals"]] == [f"{payout['stripe_transfer_id']}:not-itemised:1"]
+
+    # A later, genuine second reversal is still seen and can be decided, for its own amount only.
+    affiliate_payouts.handle_event(API, "transfer.reversed", reversed_transfer(payout, 1800, ("trr_1", 1000), ("trr_2", 800)))
+    rows = ledger(payout)
+    assert sorted(amount for amount, decision in rows.values() if decision is None and amount) == [800]
+    undecided = next(key for key, (amount, decision) in rows.items() if decision is None and amount)
+    affiliate_payouts.decide_reversal(API, undecided, 1, "payable_again")
+    assert affiliate_payouts.balance(API, partner["id"])["payable"] == 1800 and ledger(payout)
+
+
+def test_partial_lists_and_out_of_order_events_keep_the_ledger_at_stripes_total(env):
+    partner = ready_partner(env)
+    payout = sent_payout(env, partner)
+
+    affiliate_payouts.handle_event(API, "transfer.reversed", reversed_transfer(payout, 1500, ("trr_2", 500)))       # Stripe listed only one of two.
+    rows = ledger(payout)
+    assert rows["trr_2"] == (500, None) and sorted(amount for amount, _ in rows.values()) == [500, 1000]
+    affiliate_payouts.handle_event(API, "transfer.reversed", reversed_transfer(payout, 1000, ("trr_1", 1000)))      # An older event, arriving late.
+    rows = ledger(payout)
+    assert rows["trr_1"] == (1000, None) and rows["trr_2"] == (500, None) and sum(amount for amount, _ in rows.values()) == 1500
+    affiliate_payouts.handle_event(API, "transfer.reversed", total_only(payout, 700))                                # Older still: changes nothing.
+    assert sum(amount for amount, _ in ledger(payout).values()) == 1500
+    # Stripe can never be credited with reversing more than the transfer itself.
+    affiliate_payouts.handle_event(API, "transfer.reversed", total_only(payout, 999999))
+    assert affiliate_payouts.get_payout(API, payout["id"])["reversed_amount"] == 3000 and ledger(payout)
+
+
+def test_events_arriving_together_and_a_decision_in_between_never_over_credit(env):
+    import threading
+    partner = ready_partner(env)
+    payout = sent_payout(env, partner)
+    events = [total_only(payout, 1000), reversed_transfer(payout, 1000, ("trr_1", 1000)), reversed_transfer(payout, 1000, ("trr_1", 1000)), total_only(payout, 1000)]
+    barrier = threading.Barrier(len(events) + 2)
+    errors = []
+
+    def deliver_event(event):
+        barrier.wait()
+        try:
+            affiliate_payouts.handle_event(API, "transfer.reversed", event)
+        except Exception as exc:
+            errors.append(exc)
+
+    def decide_everything():
+        barrier.wait()
+        for _ in range(20):
+            for key in (f"{payout['stripe_transfer_id']}:not-itemised:1", "trr_1"):
+                try:
+                    affiliate_payouts.decide_reversal(API, key, 1, "payable_again")
+                except ValueError:
+                    pass
+
+    threads = [threading.Thread(target=deliver_event, args=(event,)) for event in events] + [threading.Thread(target=decide_everything) for _ in range(2)]
+    [thread.start() for thread in threads]
+    [thread.join(30) for thread in threads]
+    for key in (f"{payout['stripe_transfer_id']}:not-itemised:1", "trr_1"):      # Whatever is still open, decide it now.
+        try:
+            affiliate_payouts.decide_reversal(API, key, 1, "payable_again")
+        except ValueError:
+            pass
+
+    assert errors == []
+    ledger(payout)
+    assert affiliate_payouts.balance(API, partner["id"])["payable"] == 1000      # Exactly the amount Stripe reversed, once.
 
 
 def test_only_the_owner_decides_a_reversal(env):
