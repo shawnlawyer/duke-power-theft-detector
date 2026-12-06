@@ -293,3 +293,49 @@ def test_wording_changes_only_when_recurring_is_switched_on(env, monkeypatch):
     after = client.get("/affiliate", base_url="https://homeenergywatch.com").get_data(as_text=True)
     assert "including renewals" in after and "qualifying initial payments" not in after
     assert "Bank payout setup is not available yet." in after
+
+
+def set_status(status):
+    with app.get_db_connection() as conn:
+        conn.execute("UPDATE affiliate_commissions SET status = ?", (status,))
+        conn.commit()
+
+
+@pytest.mark.parametrize("status", ["pending", "approved"])
+def test_dashboard_subtracts_a_partial_take_back_exactly_once(env, status):
+    """Regression: the row was reduced and then the total reduced it a second time (1000 less 200 showed 600)."""
+    partner = app.create_affiliate_account("Pat Partner", "pat@example.com", "pat", "10")
+    buyer = app.create_customer_user("buyer@example.com", "Buyer")
+    send("checkout.session.completed", checkout("cs_1", "sub_1", "in_1", buyer, "pat", amount=10000))   # Commission: 1000.
+    send("invoice_payment.paid", invoice_payment("in_1", "pi_1"))
+    set_status(status)
+    send("charge.refunded", charge("pi_1", amount=10000, refunded=1000), created=100)                    # 10% refunded: 100 back.
+    send("charge.dispute.created", dispute("pi_1", "needs_response", amount=1000), created=110)          # 10% disputed: 100 back.
+
+    board = app.affiliate_dashboard(partner["id"])
+    row = board["commissions"][0]
+    assert (row["credited_amount"], row["taken_back"], row["commission_amount"]) == (1000, 200, 800)
+    totals = board["totals"]["USD"]
+    assert totals[status] == 800 and totals["reversed"] == 200
+    assert sum(totals.values()) == 1000                      # Every credited cent is in exactly one total.
+    assert (row["taken_back_before_payout"], row["taken_back_after_payout"]) == (200, 0)
+
+
+def test_dashboard_totals_for_paid_commissions_with_take_backs_before_and_after_payout(env):
+    partner = app.create_affiliate_account("Pat Partner", "pat@example.com", "pat", "10")
+    buyer = app.create_customer_user("buyer@example.com", "Buyer")
+    send("checkout.session.completed", checkout("cs_1", "sub_1", "in_1", buyer, "pat", amount=10000))
+    send("invoice_payment.paid", invoice_payment("in_1", "pi_1"))
+    send("charge.refunded", charge("pi_1", amount=10000, refunded=2000), created=100)    # 200 back before any payout.
+    set_status("paid")                                                                    # Paid out at 800.
+    send("charge.refunded", charge("pi_1", amount=10000, refunded=5000), created=200)    # 300 more back after payout.
+
+    board = app.affiliate_dashboard(partner["id"])
+    row = board["commissions"][0]
+    assert row["commission_amount"] == 800                                               # The row shows what was paid.
+    assert (row["taken_back_before_payout"], row["taken_back_after_payout"], row["taken_back"]) == (200, 300, 500)
+    totals = board["totals"]["USD"]
+    assert (totals["paid"], totals["reversed"], totals["pending"], totals["approved"]) == (800, 500, 0, 0)
+
+    page_amounts = app.affiliate_dashboard(partner["id"])                                # Calling it again changes nothing.
+    assert page_amounts["totals"] == board["totals"]
