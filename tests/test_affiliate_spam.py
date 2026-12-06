@@ -22,7 +22,7 @@ def stamp(seconds_ago=30):
 
 
 def apply(client, **fields):
-    data = {"name": "Real Person", "email": "real@example.com", "note": "My neighborhood newsletter", "form_stamp": stamp(), "website": ""}
+    data = {"name": "Real Person", "email": "real@example.com", "note": "My neighborhood newsletter", "form_stamp": stamp(), "website": "", "agree_terms": "yes"}
     data.update(fields)
     return client.post("/affiliate/apply", base_url=MARKETING, data=data)
 

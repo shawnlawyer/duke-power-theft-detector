@@ -143,3 +143,16 @@ Set these production env vars in the ignored secret file or approved secret stor
 - `POWER_LOG_FORMAT=json`
 
 See `INCIDENT_RESPONSE.md` for the recovery checklist and the evidence to capture before making changes.
+
+## Monthly affiliate statements (optional timer)
+
+Partners with activity get one statement email per month. Admins can send them from Admin > Affiliates
+("Email last month's statements"); the timer below does the same on the 2nd of each month. Running it
+twice is safe: each partner's last statement month is recorded.
+
+```bash
+sudo install -m 0644 deploy/ec2/home-energy-watch-affiliate-statements.service /etc/systemd/system/home-energy-watch-affiliate-statements.service
+sudo install -m 0644 deploy/ec2/home-energy-watch-affiliate-statements.timer /etc/systemd/system/home-energy-watch-affiliate-statements.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now home-energy-watch-affiliate-statements.timer
+```

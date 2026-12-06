@@ -9,6 +9,14 @@
     </div>
   </div>
 
+  {% if needs_terms %}
+    <form class="hew-card hew-terms-prompt" method="post" action="{{ url_for('affiliate_agree_terms') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <p><strong>Please review the affiliate terms.</strong> They cover how commissions are earned, what you can post, and when we pay.</p>
+      <label class="hew-check"><input type="checkbox" name="agree_terms" value="yes" required> <span>I agree to the <a class="hew-link" href="{{ url_for('affiliate_terms_page') }}" target="_blank" rel="noopener">affiliate terms</a>.</span></label>
+      <button class="hew-btn hew-btn-primary" type="submit">Agree</button>
+    </form>
+  {% endif %}
   {% if affiliate_user.status == 'paused' %}
     <div class="hew-flash" role="status">Your partnership is paused, so your link isn't earning commissions right now. Your history is still here. Questions? Contact {{ support_email }}.</div>
   {% endif %}

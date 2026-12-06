@@ -23,6 +23,7 @@
         <label><span>Your name</span><input name="name" required autocomplete="name" maxlength="120"></label>
         <label><span>Email address</span><input name="email" type="email" required autocomplete="email" maxlength="254"></label>
         <label><span>Where will you share it? <small>(optional)</small></span><textarea name="note" rows="3" maxlength="500" placeholder="Your website, social accounts, or community"></textarea></label>
+        <label class="hew-check"><input type="checkbox" name="agree_terms" value="yes" required> <span>I agree to the <a class="hew-link" href="{{ url_for('affiliate_terms_page') }}" target="_blank" rel="noopener">affiliate terms</a>.</span></label>
         <button class="hew-btn hew-btn-primary" type="submit">Apply</button>
         <p class="hew-plan-note">The starting commission rate is 10%. The portal shows commissions recorded for qualifying initial payments.</p>
       </form>

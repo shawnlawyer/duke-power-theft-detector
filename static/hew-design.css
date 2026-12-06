@@ -1715,3 +1715,8 @@ body.hew-app {
 .detail-actions { display: flex; flex-wrap: wrap; gap: 18px 32px; align-items: flex-end; padding-top: 14px; border-top: 1px solid var(--hew-line-strong); }
 .inline-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
 .inline-form input[type="number"] { width: 110px; }
+
+/* Affiliate agreement checkbox and prompt. */
+.hew-form label.hew-check, .hew-check { display: flex; flex-direction: row; align-items: center; gap: 10px; font-weight: 500; }
+.hew-form .hew-check input[type="checkbox"], .hew-check input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; flex: none; accent-color: var(--hew-teal-500); }
+.hew-terms-prompt { display: grid; gap: 12px; margin-bottom: 18px; border-left: 4px solid var(--hew-teal-500); }
