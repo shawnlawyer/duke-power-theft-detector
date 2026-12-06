@@ -7078,6 +7078,38 @@ def get_stripe_webhook_secret() -> str:
     return (os.getenv("STRIPE_WEBHOOK_SECRET") or "").strip()
 
 
+def get_stripe_connect_webhook_secret() -> str:
+    """Signing secret of the separate Stripe endpoint that receives events about partners' own Stripe accounts."""
+    return (os.getenv("STRIPE_CONNECT_WEBHOOK_SECRET") or "").strip()
+
+
+def process_stripe_connect_event(event: object) -> str:
+    """Apply a verified event about a partner's Stripe account once. Returns handled, ignored, stale or duplicate."""
+    event_id = str(extract_mapping_value(event, "id") or "").strip()
+    if event_id:
+        with get_db_connection() as conn:
+            claimed = conn.execute(
+                """
+                INSERT INTO processed_stripe_events (event_id, event_type, created, subscription_id, processed_at)
+                VALUES (?, ?, ?, NULL, ?)
+                ON CONFLICT (event_id) DO NOTHING
+                """,
+                (event_id, str(extract_mapping_value(event, "type") or ""), stripe_event_created_epoch(event), timestamp_now()),
+            ).rowcount
+            conn.commit()
+        if not claimed:
+            return "duplicate"
+    try:
+        return affiliate_payouts.handle_connect_event(sys.modules[__name__], event)
+    except Exception:
+        if event_id:
+            # Release the claim so Stripe's retry can apply the event.
+            with get_db_connection() as conn:
+                conn.execute("DELETE FROM processed_stripe_events WHERE event_id = ?", (event_id,))
+                conn.commit()
+        raise
+
+
 def get_stripe_api_version() -> str:
     return (os.getenv("STRIPE_API_VERSION") or DEFAULT_STRIPE_API_VERSION).strip()
 
@@ -14870,7 +14902,7 @@ def create_web_app() -> Flask:
     def enforce_csrf_protection():
         if request.method in {"GET", "HEAD", "OPTIONS", "TRACE"}:
             return None
-        if request.endpoint in {"stripe_webhook", "xcel_notification"}:
+        if request.endpoint in {"stripe_webhook", "stripe_connect_webhook", "xcel_notification"}:
             return None
         if app.config.get("TESTING") and not app.config.get("CSRF_ENFORCE_TESTS"):
             return None
@@ -15658,6 +15690,7 @@ def create_web_app() -> Flask:
             payouts=[item for item in affiliate_payouts.list_payouts(api, affiliate_id) if item["status"] != "canceled"],
             connect_enabled=affiliate_payouts.connect_enabled(api),
             connect_account=account, connect_ready=affiliate_payouts.connect_ready(account),
+            bank_payouts=affiliate_payouts.bank_payouts(api, affiliate_id),
             format_cents=format_cents,
         )
 
@@ -16921,6 +16954,33 @@ def create_web_app() -> Flask:
             log_handled_exception("billing.webhook_failed", exc)
             return jsonify({"error": "Webhook could not be processed."}), 400
         return jsonify({"received": True})
+
+    @app.post("/stripe/connect-webhook")
+    def stripe_connect_webhook():
+        """Events about partners' own Stripe accounts: setup status and Stripe's payments to their bank.
+
+        This is a second Stripe endpoint with its own signing secret. It never moves money.
+        """
+        try:
+            if stripe is None:
+                return jsonify({"error": "Stripe is not available in this build."}), 400
+            webhook_secret = get_stripe_connect_webhook_secret()
+            if not webhook_secret:
+                return jsonify({"error": "Stripe partner-account webhook is not connected."}), 400
+            event = stripe.Webhook.construct_event(request.get_data(), request.headers.get("Stripe-Signature", ""), webhook_secret)
+            outcome = process_stripe_connect_event(event)
+            if outcome == "handled":
+                record_audit_event(
+                    "affiliate.connect_webhook_processed",
+                    actor_type="system",
+                    target_type="stripe_event",
+                    target_id=event.get("id"),
+                    metadata={"event_type": str(event.get("type") or "unknown")},
+                )
+        except Exception as exc:
+            log_handled_exception("affiliate.connect_webhook_failed", exc)
+            return jsonify({"error": "Webhook could not be processed."}), 400
+        return jsonify({"received": True, "status": outcome})
 
     @app.get("/customer")
     def customer_dashboard():
@@ -18449,6 +18509,7 @@ def create_web_app() -> Flask:
             balance=affiliate_payouts.balance(sys.modules[__name__], int(affiliate_id)),
             payouts=affiliate_payouts.list_payouts(sys.modules[__name__], int(affiliate_id)),
             connect_account=affiliate_payouts.connect_account(sys.modules[__name__], int(affiliate_id)),
+            bank_payouts=affiliate_payouts.bank_payouts(sys.modules[__name__], int(affiliate_id)),
             connect_ready=affiliate_payouts.connect_ready(affiliate_payouts.connect_account(sys.modules[__name__], int(affiliate_id))),
             sending_enabled=affiliate_payouts.sending_enabled(sys.modules[__name__]),
             is_owner=staff_user["role"] == "Owner",
@@ -18481,6 +18542,37 @@ def create_web_app() -> Flask:
                            target_id=affiliate_id, metadata={"payout_id": payout["id"], "amount": payout["amount"], "currency": payout["currency"]})
         flash(f"Approved a payout of {format_cents(payout['amount'], payout['currency'])}. Nothing has been sent yet.")
         return redirect(url_for("admin_affiliate_detail", affiliate_id=affiliate_id))
+
+    @app.post("/admin/affiliates/reversals/decide")
+    def admin_affiliate_reversal_decide():
+        owner = require_owner_for_payouts()
+        if not isinstance(owner, dict):
+            return owner
+        api = sys.modules[__name__]
+        try:
+            affiliate_id = int(request.form.get("affiliate_id") or 0)
+        except ValueError:
+            affiliate_id = 0
+        back = url_for("admin_affiliate_detail", affiliate_id=affiliate_id) if affiliate_id else url_for("admin_partners_page")
+        try:
+            reversal = affiliate_payouts.decide_reversal(api, str(request.form.get("reversal_id") or ""), int(owner["id"]), str(request.form.get("decision") or ""))
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(back)
+        record_audit_event(
+            "affiliate.transfer_reversal_decided",
+            actor_type="staff",
+            actor_id=int(owner["id"]),
+            target_type="affiliate_payout",
+            target_id=reversal["payout_id"],
+            metadata={"reversal": str(reversal["stripe_reversal_id"]), "decision": str(reversal["decision"]), "amount": int(reversal["amount"])},
+        )
+        amount = format_cents(reversal["amount"], reversal["currency"])
+        if reversal["decision"] == "payable_again":
+            flash(f"{amount} is owed to this partner again and will be part of their next payout.")
+        else:
+            flash(f"Recorded: the {amount} take-back was intended. Nothing more is owed for it.")
+        return redirect(back)
 
     @app.post("/admin/affiliates/payouts/<int:payout_id>/<action>")
     def admin_affiliate_payout_action(payout_id: int, action: str):

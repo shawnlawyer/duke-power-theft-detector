@@ -83,6 +83,28 @@ def ensure_tables(api, conn) -> None:
                              ("requests_started", "INTEGER NOT NULL DEFAULT 0"), ("requests_answered", "INTEGER NOT NULL DEFAULT 0")):
         if name not in api.table_columns(conn, "affiliate_payouts"):
             conn.execute(f"ALTER TABLE affiliate_payouts ADD COLUMN {name} {definition}")
+    if "reversed_amount" not in api.table_columns(conn, "affiliate_payouts"):
+        conn.execute(f"ALTER TABLE affiliate_payouts ADD COLUMN reversed_amount {numeric_type} NOT NULL DEFAULT 0")
+    # Money Stripe took back out of a partner's Stripe balance after a transfer. The Owner decides what each one means.
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS affiliate_transfer_reversals (
+            stripe_reversal_id TEXT PRIMARY KEY, payout_id {numeric_type} NOT NULL, amount {numeric_type} NOT NULL,
+            currency TEXT NOT NULL, decision TEXT, adjustment_id {numeric_type}, decided_by {numeric_type}, decided_at TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(payout_id) REFERENCES affiliate_payouts(id)
+        )
+    """)
+    # Stripe paying a partner's bank from their Stripe balance. Stripe does this on its own schedule; we only record it.
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS affiliate_bank_payouts (
+            stripe_payout_id TEXT PRIMARY KEY, stripe_account_id TEXT NOT NULL, affiliate_id {numeric_type} NOT NULL,
+            livemode INTEGER NOT NULL, amount {numeric_type} NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL,
+            arrival_date TEXT, failure_code TEXT, failure_message TEXT, event_created {numeric_type},
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            FOREIGN KEY(affiliate_id) REFERENCES affiliate_accounts(id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_affiliate_bank_payouts_affiliate ON affiliate_bank_payouts (affiliate_id, created_at)")
     for table in ("affiliate_commissions", "affiliate_adjustments"):
         if "payout_id" not in api.table_columns(conn, table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN payout_id {numeric_type}")
@@ -218,7 +240,7 @@ def balance(api, affiliate_id: int, currency: str = "USD") -> dict[str, int]:
             "SELECT * FROM affiliate_adjustments WHERE affiliate_id = ? AND UPPER(currency) = ? AND after_payout = 1", (int(affiliate_id), currency.upper())
         ).fetchall()]
         sent = conn.execute(
-            "SELECT COALESCE(SUM(amount), 0) AS total FROM affiliate_payouts WHERE affiliate_id = ? AND UPPER(currency) = ? AND status = 'sent'",
+            "SELECT COALESCE(SUM(amount - reversed_amount), 0) AS total FROM affiliate_payouts WHERE affiliate_id = ? AND UPPER(currency) = ? AND status = 'sent'",
             (int(affiliate_id), currency.upper()),
         ).fetchone()
     held = ready = in_payout = 0
@@ -260,7 +282,14 @@ def list_payouts(api, affiliate_id: int | None = None) -> list[dict]:
         age = _age_seconds(item) if item["status"] == "processing" else 0
         item["can_retry"] = item["status"] == "processing" and RETRY_AFTER_SECONDS <= age < RETRY_UNTIL_HOURS * 3600
         item["can_confirm_not_sent"] = item["status"] == "processing" and age >= RESOLVE_AFTER_HOURS * 3600
+        item["reversals"] = []
         payouts.append(item)
+    if payouts:
+        by_id = {int(item["id"]): item for item in payouts}
+        with api.get_db_connection() as conn:
+            for row in conn.execute("SELECT * FROM affiliate_transfer_reversals ORDER BY created_at, stripe_reversal_id").fetchall():
+                if int(row["payout_id"]) in by_id:
+                    by_id[int(row["payout_id"])]["reversals"].append(dict(row))
     return payouts
 
 
@@ -674,3 +703,177 @@ def confirm_not_sent(api, payout_id: int, owner_id: int, owner_confirmed: bool) 
 def handle_event(api, event_type: str, event_object: object) -> None:
     if event_type == "account.updated":
         store_account_state(api, event_object)
+    elif event_type == "transfer.reversed":
+        note_transfer_reversed(api, event_object)
+
+
+# --- transfers Stripe reversed --------------------------------------------------------------
+
+def note_transfer_reversed(api, transfer: object) -> int:
+    """Record that some or all of a payout's transfer was taken back at Stripe. Returns how many new reversals were recorded.
+
+    A reversal is done by hand in Stripe, and what it means is not something this code can know: it
+    may be undoing a mistake (the partner is still owed the money) or a deliberate take-back (they
+    are not). So nothing about what the partner is owed changes here. The reversal is recorded, the
+    "sent" totals stop counting it, and the Owner decides (decide_reversal).
+    """
+    transfer_id = str(_g(transfer, "id") or "")
+    if not transfer_id:
+        return 0
+    with api.get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM affiliate_payouts WHERE stripe_transfer_id = ?", (transfer_id,)).fetchone()
+    if row is None:
+        return 0   # Not a transfer this app made.
+    payout = dict(row)
+    total_reversed = max(0, min(int(_g(transfer, "amount_reversed") or 0), int(payout["amount"])))
+    listed = [item for item in (_g(transfer, "reversals", "data") or []) if str(_g(item, "id") or "")]
+    timestamp = api.timestamp_now()
+    recorded = 0
+    with api.get_db_connection() as conn:
+        for item in listed:
+            recorded += conn.execute(
+                """INSERT INTO affiliate_transfer_reversals (stripe_reversal_id, payout_id, amount, currency, created_at)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT (stripe_reversal_id) DO NOTHING""",
+                (str(_g(item, "id")), int(payout["id"]), int(_g(item, "amount") or 0), str(payout["currency"]), timestamp),
+            ).rowcount
+        known = conn.execute("SELECT COALESCE(SUM(amount), 0) AS total FROM affiliate_transfer_reversals WHERE payout_id = ?", (int(payout["id"]),)).fetchone()
+        missing = total_reversed - int(known["total"] or 0)
+        if missing > 0:
+            # Stripe's total is higher than the reversals it listed (the list is not always included).
+            recorded += conn.execute(
+                """INSERT INTO affiliate_transfer_reversals (stripe_reversal_id, payout_id, amount, currency, created_at)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT (stripe_reversal_id) DO NOTHING""",
+                (f"{transfer_id}:reversed-to:{total_reversed}", int(payout["id"]), missing, str(payout["currency"]), timestamp),
+            ).rowcount
+        conn.execute(
+            "UPDATE affiliate_payouts SET reversed_amount = ?, updated_at = ? WHERE id = ? AND reversed_amount < ?",
+            (total_reversed, timestamp, int(payout["id"]), total_reversed),
+        )
+        conn.commit()
+    if recorded:
+        api.emit_application_log("affiliate.payout_needs_review", payout_id=int(payout["id"]), note="Stripe reversed part or all of this transfer.")
+    return recorded
+
+
+def decide_reversal(api, reversal_id: str, owner_id: int, decision: str) -> dict:
+    """The Owner's decision about one reversal, made once.
+
+    payable_again: the money is owed to the partner again and joins their next payout.
+    kept:          the take-back was intended; nothing more is owed.
+    """
+    if decision not in ("payable_again", "kept"):
+        raise ValueError("Choose whether this money is owed again or was taken back on purpose.")
+    timestamp = api.timestamp_now()
+    with api.get_db_connection() as conn:
+        claimed = conn.execute(
+            "UPDATE affiliate_transfer_reversals SET decision = ?, decided_by = ?, decided_at = ? WHERE stripe_reversal_id = ? AND decision IS NULL",
+            (decision, int(owner_id), timestamp, str(reversal_id)),
+        ).rowcount
+        if not claimed:
+            conn.rollback()
+            raise ValueError("That reversal was already decided, or no longer exists. Nothing was changed.")
+        reversal = dict(conn.execute("SELECT * FROM affiliate_transfer_reversals WHERE stripe_reversal_id = ?", (str(reversal_id),)).fetchone())
+        if decision == "payable_again":
+            payout = conn.execute("SELECT affiliate_id FROM affiliate_payouts WHERE id = ?", (int(reversal["payout_id"]),)).fetchone()
+            first = conn.execute(
+                "SELECT commission_id FROM affiliate_payout_items WHERE payout_id = ? AND commission_id IS NOT NULL ORDER BY id LIMIT 1", (int(reversal["payout_id"]),),
+            ).fetchone()
+            if payout is None or first is None:
+                conn.rollback()
+                raise ValueError("This payout has no commissions on record to attach the money to. Nothing was changed.")
+            conn.execute(
+                """INSERT INTO affiliate_adjustments (commission_id, affiliate_id, kind, amount, currency, stripe_object_id, after_payout, created_at)
+                   VALUES (?, ?, 'transfer_reversed', ?, ?, ?, 1, ?)""",
+                (int(first["commission_id"]), int(payout["affiliate_id"]), int(reversal["amount"]), str(reversal["currency"]), str(reversal_id), timestamp),
+            )
+            adjustment = conn.execute(
+                "SELECT id FROM affiliate_adjustments WHERE kind = 'transfer_reversed' AND stripe_object_id = ? ORDER BY id DESC LIMIT 1", (str(reversal_id),),
+            ).fetchone()
+            conn.execute("UPDATE affiliate_transfer_reversals SET adjustment_id = ? WHERE stripe_reversal_id = ?", (int(adjustment["id"]), str(reversal_id)))
+        conn.commit()
+    with api.get_db_connection() as conn:
+        return dict(conn.execute("SELECT * FROM affiliate_transfer_reversals WHERE stripe_reversal_id = ?", (str(reversal_id),)).fetchone())
+
+
+# --- events about partners' own Stripe accounts (the Connect webhook) -----------------------
+
+BANK_PAYOUT_EVENTS = ("payout.created", "payout.updated", "payout.paid", "payout.failed", "payout.canceled")
+BANK_PAYOUT_LABELS = {
+    "pending": "On its way to the bank",
+    "in_transit": "On its way to the bank",
+    "paid": "Paid to the bank",
+    "failed": "The bank did not accept it",
+    "canceled": "Canceled by Stripe",
+}
+
+
+def handle_connect_event(api, event: object) -> str:
+    """An event about one partner's Stripe account. Returns handled, ignored or stale.
+
+    Only accounts this app created are touched, and the account an event is about is taken from the
+    event itself, which Stripe signed. Nothing here moves money or changes what a partner is owed.
+    """
+    account_id = str(_g(event, "account") or "")
+    event_type = str(_g(event, "type") or "")
+    event_object = _g(event, "data", "object")
+    if not account_id or event_object is None:
+        return "ignored"
+    with api.get_db_connection() as conn:
+        ours = conn.execute("SELECT * FROM affiliate_connect_accounts WHERE stripe_account_id = ?", (account_id,)).fetchone()
+    if ours is None:
+        return "ignored"
+    ours = dict(ours)
+    if event_type == "account.updated":
+        if str(_g(event_object, "id") or "") != account_id:
+            return "ignored"
+        return "handled" if store_account_state(api, event_object) else "ignored"
+    if event_type == "account.application.deauthorized":
+        with api.get_db_connection() as conn:
+            conn.execute(
+                "UPDATE affiliate_connect_accounts SET transfers_active = 0, payouts_enabled = 0, disabled_reason = 'disconnected', updated_at = ? WHERE stripe_account_id = ?",
+                (api.timestamp_now(), account_id),
+            )
+            conn.commit()
+        return "handled"
+    if event_type in BANK_PAYOUT_EVENTS:
+        payout_id = str(_g(event_object, "id") or "")
+        if not payout_id:
+            return "ignored"
+        created = int(_g(event, "created") or 0)
+        arrival = _g(event_object, "arrival_date")
+        timestamp = api.timestamp_now()
+        values = (
+            payout_id, account_id, int(ours["affiliate_id"]), int(ours["livemode"]), int(_g(event_object, "amount") or 0),
+            str(_g(event_object, "currency") or "usd").upper(), str(_g(event_object, "status") or "pending"),
+            datetime.fromtimestamp(int(arrival)).date().isoformat() if arrival else None,
+            str(_g(event_object, "failure_code") or "") or None, str(_g(event_object, "failure_message") or "")[:300] or None,
+            created, timestamp, timestamp,
+        )
+        with api.get_db_connection() as conn:
+            # Events can arrive out of order. An older one never overwrites a newer one.
+            changed = conn.execute(
+                """INSERT INTO affiliate_bank_payouts (stripe_payout_id, stripe_account_id, affiliate_id, livemode, amount, currency, status,
+                       arrival_date, failure_code, failure_message, event_created, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (stripe_payout_id) DO UPDATE SET amount = excluded.amount, status = excluded.status,
+                       arrival_date = excluded.arrival_date, failure_code = excluded.failure_code, failure_message = excluded.failure_message,
+                       event_created = excluded.event_created, updated_at = excluded.updated_at
+                   WHERE affiliate_bank_payouts.stripe_account_id = excluded.stripe_account_id
+                     AND COALESCE(affiliate_bank_payouts.event_created, 0) <= excluded.event_created""",
+                values,
+            ).rowcount
+            conn.commit()
+        return "handled" if changed else "stale"
+    return "ignored"
+
+
+def bank_payouts(api, affiliate_id: int, limit: int = 10) -> list[dict]:
+    """Stripe's payments from this partner's Stripe balance to their bank, newest first."""
+    with api.get_db_connection() as conn:
+        rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM affiliate_bank_payouts WHERE affiliate_id = ? AND livemode = ? ORDER BY created_at DESC, stripe_payout_id DESC LIMIT ?",
+            (int(affiliate_id), livemode(api), int(limit)),
+        ).fetchall()]
+    for row in rows:
+        row["status_label"] = BANK_PAYOUT_LABELS.get(str(row["status"]), str(row["status"]).replace("_", " ").capitalize())
+    return rows
