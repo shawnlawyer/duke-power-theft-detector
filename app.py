@@ -18489,7 +18489,7 @@ def create_web_app() -> Flask:
             return owner
         api = sys.modules[__name__]
         payout = affiliate_payouts.get_payout(api, payout_id)
-        if payout is None or action not in ("send", "cancel", "check", "retry"):
+        if payout is None or action not in ("send", "cancel", "check", "retry", "not-sent"):
             abort(404)
         back = redirect(url_for("admin_affiliate_detail", affiliate_id=payout["affiliate_id"]))
         try:
@@ -18505,6 +18505,8 @@ def create_web_app() -> Flask:
                     flash("Tick the box to confirm you want to repeat the request to Stripe. Nothing was sent.")
                     return back
                 payout = affiliate_payouts.retry_payout(api, payout_id, int(owner["id"]))
+            elif action == "not-sent":
+                payout = affiliate_payouts.confirm_not_sent(api, payout_id, int(owner["id"]), request.form.get("confirm_not_sent") == "yes")
             else:
                 payout = affiliate_payouts.check_payout(api, payout_id, int(owner["id"]))
         except ValueError as exc:
@@ -18514,7 +18516,7 @@ def create_web_app() -> Flask:
             log_handled_exception("affiliate.payout_action_failed", exc)
             flash("We couldn't reach Stripe. The payout is unchanged and its money stays reserved. Check its status again shortly.")
             return back
-        record_audit_event(f"affiliate.payout_{action}", actor_type="staff", actor_id=int(owner["id"]), target_type="affiliate_account",
+        record_audit_event(f"affiliate.payout_{action.replace('-', '_')}", actor_type="staff", actor_id=int(owner["id"]), target_type="affiliate_account",
                            target_id=payout["affiliate_id"], metadata={"payout_id": payout["id"], "status": payout["status"], "amount": payout["amount"]})
         amount = format_cents(payout["amount"], payout["currency"])
         flash({

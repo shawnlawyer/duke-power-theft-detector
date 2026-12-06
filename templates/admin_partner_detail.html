@@ -101,10 +101,15 @@
                   <form action="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='check') }}" method="post" class="inline-form">
                     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                     <button type="submit" class="button-secondary">Check status with Stripe</button>
-                    <label class="check-row"><input type="checkbox" name="confirm_send" value="yes"> Repeat the same request</label>
-                    <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='retry') }}" {% if not sending_enabled %}disabled{% endif %}>Retry with Stripe</button>
+                    {% if payout.can_retry %}
+                      <label class="check-row"><input type="checkbox" name="confirm_send" value="yes"> Repeat the same request</label>
+                      <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='retry') }}" {% if not sending_enabled %}disabled{% endif %}>Retry with Stripe</button>
+                    {% elif payout.can_confirm_not_sent %}
+                      <label class="check-row"><input type="checkbox" name="confirm_not_sent" value="yes"> I checked Stripe and there is no transfer for this payout</label>
+                      <button type="submit" class="button-secondary danger" formaction="{{ url_for('admin_affiliate_payout_action', payout_id=payout.id, action='not-sent') }}">Confirm it was not sent</button>
+                    {% endif %}
                   </form>
-                  <div class="table-note">Checking only looks. Retry repeats the original request; Stripe will not pay it twice. This payout can't be canceled until Stripe confirms what happened.</div>
+                  <div class="table-note">Checking only looks, and never marks a payout as failed. This payout can't be canceled, and no new payout can be approved, until Stripe confirms what happened{% if payout.can_retry %}. Retry repeats the original request; Stripe will not pay it twice{% elif payout.can_confirm_not_sent %}. It is now too late to repeat the request safely. Look for a transfer in group <code>{{ payout.transfer_group }}</code> in your Stripe dashboard before confirming{% endif %}.</div>
                 {% endif %}
               </td>
             </tr>
