@@ -239,6 +239,7 @@ def connector_facts(host) -> list[dict]:
         ("National Grid", host.national_grid.METHOD, host.national_grid.available),
         ("Xcel Energy", host.xcel.METHOD, host.xcel.available),
         ("Con Edison / Orange & Rockland", host.coned_oru.METHOD, None),
+        ("Customer-supplied export link (any utility)", "customer_api_key", None),
     ]
     with host.get_db_connection() as conn:
         counts = {row["access_method"]: dict(row) for row in conn.execute(
