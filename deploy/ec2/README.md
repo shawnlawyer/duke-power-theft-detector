@@ -49,7 +49,7 @@ sudo systemctl enable --now home-energy-watch-utility-sync.timer
 6. Point your DNS at the EC2 public IP:
    - `homeenergywatch.com`
    - `app.homeenergywatch.com`
-7. Put TLS in front of the container with your preferred reverse proxy or load balancer. The published port is controlled by `POWER_WEB_PORT` (default `80`) and `POWER_BIND_ADDRESS`. Leaving `POWER_BIND_ADDRESS` blank keeps the historical behavior of publishing on every host interface. When the TLS proxy runs on the same host, set `POWER_BIND_ADDRESS=127.0.0.1` (and point the proxy at `127.0.0.1:$POWER_WEB_PORT`) so the plain-HTTP port is not reachable from the network. With a load balancer in the VPC, keep the bind address blank and restrict the port with the instance security group instead.
+7. Host Caddy owns public ports 80 and 443. `deploy/ec2/Caddyfile` serves the three Home Energy Watch names and automatically upgrades HTTP to HTTPS. The backend binds only `127.0.0.1:8000`; the release helper aligns `POWER_BIND_ADDRESS` and `POWER_WEB_PORT` before restarting it, then reloads Caddy before checking public health. Internal container health checks stay on HTTP port 8000. The manual Compose fallback uses the same fixed loopback binding.
 8. Set the public base URLs so billing and cross-host links stay on the right hostname:
    - `POWER_PUBLIC_BASE_URL=https://app.homeenergywatch.com`
    - `POWER_MARKETING_BASE_URL=https://homeenergywatch.com`
@@ -156,3 +156,11 @@ sudo install -m 0644 deploy/ec2/home-energy-watch-affiliate-statements.timer /et
 sudo systemctl daemon-reload
 sudo systemctl enable --now home-energy-watch-affiliate-statements.timer
 ```
+
+## Coordinated HTTPS release and rollback
+
+The existing `scripts/deploy-production.sh deploy --confirm-production` workflow validates the candidate Caddyfile and checks that port 8000 is free (or already belongs to the loopback-only web container). Before replacing source, it saves the current Caddyfile, launcher and only the two non-secret port settings in a root-only `https-<timestamp>-<release-sha>` directory alongside source backups. A `<source-backup>.https` link associates the matching proxy rollback. Certificates and `/var/lib/caddy` are never replaced.
+
+After building the release image, the helper promotes it, sets the backend to loopback, restarts the existing service, verifies internal health, then reloads Caddy. This prevents a port-80 collision and makes the new HTTPS upstream active before the public health check. A short handoff interruption is expected.
+
+On failed restart or public health verification, automatic rollback restores the previous image, the matching port settings and launcher, and the old Caddyfile. Caddy releases port 80 before a legacy backend can reclaim it. Source rollback through the existing `rollback --confirm-production --backup ...` command uses the associated proxy backup when present. Restoring a pre-HTTPS configuration also restores its plaintext HTTP exposure; that is an emergency rollback, not a completed fix. No database, customer or billing data is modified by the HTTPS helper.

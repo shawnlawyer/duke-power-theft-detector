@@ -1,0 +1,3 @@
+homeenergywatch.com, www.homeenergywatch.com, app.homeenergywatch.com {
+    reverse_proxy 127.0.0.1:8000
+}

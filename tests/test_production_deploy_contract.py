@@ -128,7 +128,7 @@ class ProductionDeployContractTest(unittest.TestCase):
         self.assertIn('--env-file "$RUNTIME_ENV_FILE"', direct)
         self.assertNotIn("-e STRIPE_SECRET_KEY", direct)
         self.assertNotIn("-e POWER_APP_SECRET", direct)
-        self.assertIn('POWER_BIND_ADDRESS="${POWER_BIND_ADDRESS:-}"', direct)
+        self.assertIn('POWER_BIND_ADDRESS="${POWER_BIND_ADDRESS:-127.0.0.1}"', direct)
 
     def test_direct_launcher_behavior_with_stub_docker(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -172,7 +172,7 @@ class ProductionDeployContractTest(unittest.TestCase):
             base_env = 'POWER_ENV=production\nPOWER_APP_SECRET="quoted secret value"\nSTRIPE_SECRET_KEY=sk_test_x\n'
             calls = run(base_env, image_exists=True)
             self.assertNotIn("docker build", calls)
-            self.assertIn(" -p 80:8000 ", calls)
+            self.assertIn(" -p 127.0.0.1:8000:8000 ", calls)
             self.assertIn("home-energy-watch:current", calls)
             self.assertNotIn("sk_test_x", calls)
             self.assertNotIn("quoted secret value", calls)
