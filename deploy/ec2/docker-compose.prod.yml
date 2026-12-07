@@ -10,7 +10,7 @@ services:
       context: ../..
     image: home-energy-watch:current
     ports:
-      - "${POWER_BIND_ADDRESS:-0.0.0.0}:${POWER_WEB_PORT:-80}:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       POWER_DATABASE_URL: ${POWER_DATABASE_URL}
       POWER_ENV: ${POWER_ENV:-production}

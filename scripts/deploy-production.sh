@@ -27,6 +27,7 @@ CONTAINER_UID="10001"
 RDS_INSTANCE_ID="${HEW_RDS_INSTANCE_ID:-}"
 PACKAGE_ARCHIVE=""
 RELEASE_SHA=""
+HTTPS_BACKUP_DIR=""
 
 cd "$ROOT_DIR"
 
@@ -338,13 +339,14 @@ snapshot_rds_before_deploy() {
 deploy_archive() {
   local archive="$1"
   local remote_archive
+  HTTPS_BACKUP_DIR="$REMOTE_BACKUP_DIR/https-$(build_id)"
   remote_archive="/tmp/$(basename "$archive")"
   require_remote_target
   log "Copying release archive to production host"
   remote_copy "$archive" "$remote_archive"
 
   log "Installing release source and building image $REMOTE_IMAGE_REPO:$RELEASE_SHA on production host"
-  remote_run "bash -s -- $(remote_quote "$REMOTE_ROOT") $(remote_quote "$REMOTE_BACKUP_DIR") $(remote_quote "$REMOTE_RELEASE_DIR") $(remote_quote "$remote_archive") $(remote_quote "$REMOTE_IMAGE_REPO") $(remote_quote "$RELEASE_SHA") $(remote_quote "$CONTAINER_UID") $(remote_quote "$REMOTE_DATA_DIRS")" <<'REMOTE_DEPLOY'
+  remote_run "bash -s -- $(remote_quote "$REMOTE_ROOT") $(remote_quote "$REMOTE_BACKUP_DIR") $(remote_quote "$REMOTE_RELEASE_DIR") $(remote_quote "$remote_archive") $(remote_quote "$REMOTE_IMAGE_REPO") $(remote_quote "$RELEASE_SHA") $(remote_quote "$CONTAINER_UID") $(remote_quote "$REMOTE_DATA_DIRS") $(remote_quote "$REMOTE_SERVICE") $(remote_quote "$HTTPS_BACKUP_DIR")" <<'REMOTE_DEPLOY'
 set -euo pipefail
 
 remote_root="$1"
@@ -355,6 +357,8 @@ image_repo="$5"
 release_sha="$6"
 container_uid="$7"
 data_dirs="$8"
+service="$9"
+https_backup="${10}"
 env_file="$remote_root/deploy/ec2/.env.production"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 staging="$release_dir/$timestamp"
@@ -381,6 +385,12 @@ if [[ -n "$(find "$remote_root" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
 fi
 
 tar -xzf "$artifact" -C "$staging"
+if [[ "$service" == "home-energy-watch" ]]; then
+  sudo python3 "$staging/deploy/ec2/https_proxy.py" prepare \
+    --root "$remote_root" --backup "$https_backup" \
+    --candidate "$staging/deploy/ec2/Caddyfile"
+  sudo ln -s "$https_backup" "$backup.https"
+fi
 sudo rsync -a --delete \
   --exclude 'deploy/ec2/.env.production' \
   --exclude '.git' \
@@ -419,13 +429,14 @@ REMOTE_DEPLOY
 
 switch_remote_image() {
   log "Promoting $REMOTE_IMAGE_REPO:$RELEASE_SHA to :current (running image retagged :previous) and restarting $REMOTE_SERVICE"
-  remote_run "bash -s -- $(remote_quote "$REMOTE_ROOT") $(remote_quote "$REMOTE_SERVICE") $(remote_quote "$REMOTE_IMAGE_REPO") $(remote_quote "$RELEASE_SHA")" <<'REMOTE_SWITCH'
+  remote_run "bash -s -- $(remote_quote "$REMOTE_ROOT") $(remote_quote "$REMOTE_SERVICE") $(remote_quote "$REMOTE_IMAGE_REPO") $(remote_quote "$RELEASE_SHA") $(remote_quote "$HTTPS_BACKUP_DIR")" <<'REMOTE_SWITCH'
 set -euo pipefail
 
 remote_root="$1"
 service="$2"
 image_repo="$3"
 release_sha="$4"
+https_backup="$5"
 
 new_id="$(docker image inspect --format '{{.Id}}' "$image_repo:$release_sha")"
 current_ref=""
@@ -455,7 +466,13 @@ sudo install -m 0644 deploy/ec2/home-energy-watch-utility-sync.service /etc/syst
 sudo install -m 0644 deploy/ec2/home-energy-watch-utility-sync.timer /etc/systemd/system/home-energy-watch-utility-sync.timer
 sudo systemctl daemon-reload
 sudo systemctl enable --now home-energy-watch-utility-sync.timer
-sudo systemctl restart "$service"
+if [[ "$service" == "home-energy-watch" ]]; then
+  sudo python3 deploy/ec2/https_proxy.py activate \
+    --root "$remote_root" --backup "$https_backup" \
+    --candidate "$remote_root/deploy/ec2/Caddyfile" --service "$service"
+else
+  sudo systemctl restart "$service"
+fi
 sudo systemctl is-active --quiet "$service"
 sudo systemctl is-active --quiet home-energy-watch-utility-sync.timer
 REMOTE_SWITCH
@@ -464,19 +481,30 @@ REMOTE_SWITCH
 rollback_image_after_failed_deploy() {
   printf '%s\n' "Error: release $RELEASE_SHA failed restart or health verification. Rolling back to $REMOTE_IMAGE_REPO:previous." >&2
   local rollback_ok=false
-  if remote_run "bash -s -- $(remote_quote "$REMOTE_SERVICE") $(remote_quote "$REMOTE_IMAGE_REPO")" <<'REMOTE_IMAGE_ROLLBACK'
+  if remote_run "bash -s -- $(remote_quote "$REMOTE_SERVICE") $(remote_quote "$REMOTE_IMAGE_REPO") $(remote_quote "$REMOTE_ROOT") $(remote_quote "$HTTPS_BACKUP_DIR")" <<'REMOTE_IMAGE_ROLLBACK'
 set -euo pipefail
 
 service="$1"
 image_repo="$2"
+remote_root="$3"
+https_backup="$4"
 
+if [[ "$service" == "home-energy-watch" ]]; then
+  previous_id="$(sudo cat "$https_backup/image-id")"
+  docker tag "$previous_id" "$image_repo:previous"
+fi
 if ! docker image inspect "$image_repo:previous" >/dev/null 2>&1; then
   echo "No $image_repo:previous image exists on the host; cannot roll back automatically." >&2
   exit 1
 fi
 docker tag "$image_repo:previous" "$image_repo:current"
 docker tag "$image_repo:previous" "$image_repo:latest"
-sudo systemctl restart "$service"
+if [[ "$service" == "home-energy-watch" ]]; then
+  sudo python3 "$https_backup/https_proxy.py" restore \
+    --root "$remote_root" --backup "$https_backup" --service "$service"
+else
+  sudo systemctl restart "$service"
+fi
 sudo systemctl is-active --quiet "$service"
 printf '%s\n' "Restored $image_repo:previous as $image_repo:current"
 REMOTE_IMAGE_ROLLBACK
@@ -568,7 +596,12 @@ sudo install -m 0644 deploy/ec2/home-energy-watch-utility-sync.service /etc/syst
 sudo install -m 0644 deploy/ec2/home-energy-watch-utility-sync.timer /etc/systemd/system/home-energy-watch-utility-sync.timer
 sudo systemctl daemon-reload
 sudo systemctl enable --now home-energy-watch-utility-sync.timer
-sudo systemctl restart "$service"
+if [[ "$service" == "home-energy-watch" && -d "$selected_backup.https" ]]; then
+  sudo python3 "$selected_backup.https/https_proxy.py" restore \
+    --root "$remote_root" --backup "$selected_backup.https" --service "$service"
+else
+  sudo systemctl restart "$service"
+fi
 sudo systemctl is-active --quiet "$service"
 sudo systemctl is-active --quiet home-energy-watch-utility-sync.timer
 printf '%s\n' "Rolled back from: $selected_backup"

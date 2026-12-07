@@ -38,13 +38,13 @@ source "$ENV_FILE"
 set +a
 
 HEW_IMAGE="${HEW_IMAGE:-$DEFAULT_IMAGE}"
-POWER_WEB_PORT="${POWER_WEB_PORT:-80}"
-POWER_BIND_ADDRESS="${POWER_BIND_ADDRESS:-}"
+POWER_WEB_PORT="${POWER_WEB_PORT:-8000}"
+POWER_BIND_ADDRESS="${POWER_BIND_ADDRESS:-127.0.0.1}"
 
 if [[ -n "$POWER_BIND_ADDRESS" ]]; then
   PUBLISH="${POWER_BIND_ADDRESS}:${POWER_WEB_PORT}:8000"
 else
-  # Unset keeps the historical behavior: publish on every host interface.
+  # Defensive fallback: the production proxy is on this host.
   PUBLISH="${POWER_WEB_PORT}:8000"
 fi
 
