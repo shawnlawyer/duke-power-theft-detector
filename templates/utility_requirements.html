@@ -41,6 +41,23 @@
     </table></div>
   </section>
   <section class="panel">
+    <h2>Where the product and this list disagree</h2>
+    <p class="muted">Customers are told what the product can actually do right now, not what this list says. This compares the two for the {{ provider_check.offered }} electric companies customers can choose.</p>
+    {% if provider_check.rows %}
+      <div class="register-table-wrap"><table class="register-table requirements-table is-even">
+        <thead><tr><th>Company customers choose</th><th>On this list as</th><th>List says</th><th>What does not match</th></tr></thead>
+        <tbody>{% for row in provider_check.rows %}
+          <tr><td>{{ row.company }}</td><td><a href="{{ url_for('utility_onboarding_detail', utility_id=row.utility_id) }}">{{ row.utility_name }}</a></td>
+              <td>{{ onboarding_choices.connection[row.connection] }}</td><td>{{ row.problem }}</td></tr>
+        {% endfor %}</tbody>
+      </table></div>
+    {% else %}
+      <p>No disagreements found for the companies that are on both.</p>
+    {% endif %}
+    <p class="muted">{{ provider_check.offered_not_listed|length }} companies customers can choose are not on this list (they get file-upload instructions only). {{ provider_check.listed_not_offered|length }} utilities on this list are not offered to customers yet.</p>
+    {% if provider_check.offered_not_listed %}<details><summary>Offered to customers, not on this list</summary><p>{{ provider_check.offered_not_listed|join(", ") }}</p></details>{% endif %}
+  </section>
+  <section class="panel">
     <h2>Every utility at a glance</h2>
     <p class="muted">{{ utilities|length }} utilities. "Accepted" counts only mandatory requirements that utility itself has accepted.</p>
     <div class="register-table-wrap"><table class="register-table requirements-table is-even">

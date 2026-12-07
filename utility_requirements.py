@@ -380,7 +380,8 @@ def register_routes(app, host, require_staff) -> None:
             return staff
         response = app.make_response(render_template(
             "utility_requirements.html", page_title="Utility requirements report", report=True, utilities=everything(),
-            connectors=connector_facts(host), generated_at=now(), statuses=STATUSES, applicability=APPLICABILITY,
+            connectors=connector_facts(host), provider_check=host.provider_status.mismatches(host), generated_at=now(),
+            statuses=STATUSES, applicability=APPLICABILITY,
             onboarding_choices=host.utility_onboarding.CHOICES,
         ))
         response.headers["Cache-Control"] = "no-store"

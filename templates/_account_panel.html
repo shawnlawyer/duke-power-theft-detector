@@ -466,6 +466,27 @@
     </div>
   </div>
 
+  {% set provider_status = utility_provider_status(current_account) %}
+  <div class="permission-panel" id="your-utility" data-provider-state="{{ provider_status.state }}">
+    <div>
+      <p class="section-kicker">{{ provider_status.provider or "Your electric company" }}</p>
+      <h3>{{ provider_status.headline }}</h3>
+      <p class="plain-note">{{ provider_status.detail }}</p>
+      {% if provider_status.last_reading %}
+        <p class="plain-note"><strong>Latest reading we have:</strong> {{ provider_status.last_reading_label }}{% if provider_status.days_since %} ({{ provider_status.days_since }} day{{ "" if provider_status.days_since == 1 else "s" }} ago){% endif %}.{% if provider_status.last_success %} Last automatic update: {{ provider_status.last_success }}.{% endif %}</p>
+        {% if provider_status.stale %}<p class="plain-note"><strong>No new data has arrived for {{ provider_status.days_since }} days.</strong> {{ provider_status.stale_reason }}</p>{% endif %}
+      {% else %}
+        <p class="plain-note"><strong>No readings yet.</strong> Your report starts once the first file or connection brings some in.</p>
+      {% endif %}
+    </div>
+    <div class="guide-actions">
+      {% if provider_status.guide_slug %}
+        <a class="button-link" href="{{ url_for('customer_get_history_page' if is_customer else 'get_history_page', account_number=current_account.account_number, guide=provider_status.guide_slug) }}">How to download from {{ provider_status.provider }}</a>
+      {% endif %}
+      <a class="button-secondary" href="{{ url_for('customer_history_page' if is_customer else 'history_page', account_number=current_account.account_number) }}">Upload a file</a>
+    </div>
+  </div>
+
   <div class="permission-panel {% if data_permission_active %}permission-active{% endif %}">
     <div>
       <p class="section-kicker">Customer permission</p>
