@@ -40,8 +40,21 @@
       {% endfor %}</tbody>
     </table></div>
   </section>
+  <section class="panel">
+    <h2>Every utility at a glance</h2>
+    <p class="muted">{{ utilities|length }} utilities. "Accepted" counts only mandatory requirements that utility itself has accepted.</p>
+    <div class="register-table-wrap"><table class="register-table requirements-table is-even">
+      <thead><tr><th>Utility</th><th>Registration</th><th>Connection</th><th>Requirements accepted</th></tr></thead>
+      <tbody>{% for record in utilities %}
+        <tr><td><a href="#utility-{{ record.id }}">{{ record.name }}</a></td>
+            <td>{{ onboarding_choices.registration[record.registration] }}</td>
+            <td>{{ onboarding_choices.connection[record.connection] }}</td>
+            <td>{{ record.summary.accepted }} of {{ record.summary.mandatory }}{% if record.summary.undetermined %} ({{ record.summary.undetermined }} not yet determined){% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </section>
   {% for record in utilities %}
-    <section class="panel">
+    <section class="panel" id="utility-{{ record.id }}">
       <h2>{{ record.name }}</h2>
       <p>{{ onboarding_choices.registration[record.registration] }} · {{ onboarding_choices.connection[record.connection] }} · {{ onboarding_choices.queue[record.queue] }}</p>
       <p><strong>{{ record.summary.accepted }} of {{ record.summary.mandatory }}</strong> mandatory requirements accepted by this utility; {{ record.summary.outstanding }} outstanding{% if record.summary.undetermined %}; {{ record.summary.undetermined }} not yet determined{% endif %}.</p>

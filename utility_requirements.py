@@ -53,6 +53,60 @@ SETUP_840_PACKET = (
 )
 
 
+# What has to be established for any utility before its data can be collected automatically. These
+# are questions to answer from that utility's own current documents. They say nothing about what
+# the answer is, so each starts as "Not verified" and "Not yet determined".
+BASELINE_SOURCE = "Standard list of what to establish for every utility; not taken from this utility's documents"
+BASELINE = (
+    ("registration", "Third-party registration or approval",
+     "Establish which program this utility uses for third-party data access, whether we must register or be approved, and where that stands."),
+    ("agreements", "Agreements and security terms",
+     "Establish every agreement this utility requires (data security, terms of use, representative or hosting agreements), its current version, and any attestation, insurance or certificate it asks for."),
+    ("authorization", "Customer authorization",
+     "Establish how a customer authorizes sharing with us at this utility, what the utility must see as proof, how long an authorization lasts, and what ends it (including inactivity)."),
+    ("technical", "Technical onboarding and testing",
+     "Establish the technical steps this utility requires before live use: credentials, endpoints, any workbook or certification, and test customers."),
+    ("revocation", "Customer withdrawal and retained data",
+     "Establish what this utility requires when a customer withdraws: what must stop, what must be deleted, and what may be kept in reports, uploads and backups."),
+    ("contacts", "Notice and incident contacts",
+     "Establish this utility's contacts and deadlines for formal notices and for reporting a security incident, and the contacts it holds for us."),
+    ("cost", "Fees and paid prerequisites",
+     "Establish every fee or paid prerequisite for access at this utility. Flag any required cost before anything is bought or agreed."),
+)
+
+
+def seed_baseline(conn, utility: dict) -> int:
+    """Give a utility that has no itemised requirements the standard list, plus its onboarding-list note.
+
+    Only for a utility with no rows at all, so nothing a person has entered is ever touched. The
+    onboarding list's own "outstanding requirements" note is carried over word for word as one row,
+    with its next step, so the two records agree. Returns how many rows were added.
+    """
+    utility_id = str(utility["id"])
+    if conn.execute("SELECT 1 FROM utility_requirements WHERE utility_id = ? LIMIT 1", (utility_id,)).fetchone() is not None:
+        return 0
+    stamp = now()
+    seeds = []
+    note = str(utility.get("requirements") or "").strip()
+    if note:
+        seeds.append((f"{utility_id}:register:note", "From the onboarding list", note, "Utility onboarding list entry",
+                      str(utility.get("reviewed_on") or ""), "applies", str(utility.get("next_action") or "").strip()))
+    seeds += [(f"{utility_id}:baseline:{key}", title, text, BASELINE_SOURCE, "", "undetermined", "") for key, title, text in BASELINE]
+    added = 0
+    for order, (requirement_id, title, text, source, source_date, applies, action) in enumerate(seeds, 1):
+        record = {"title": title, "requirement": text, "source": source, "source_version": "", "source_date": source_date,
+                  "applicability": applies, "mandatory": 1, "owner": "", "evidence": "", "action": action, "status": "unverified", "reviewed_on": ""}
+        inserted = conn.execute(
+            """INSERT INTO utility_requirements (id, utility_id, title, requirement, source, source_date, applicability, mandatory, action, sort_order, updated_at, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING""",
+            (requirement_id, utility_id, title, text[:TEXT_LIMITS["requirement"]], source, source_date, applies, action[:TEXT_LIMITS["action"]], order, stamp, stamp),
+        ).rowcount
+        if inserted:
+            _add_history(conn, requirement_id, record, 1, "Standard list added; nothing verified", stamp)
+            added += 1
+    return added
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -90,6 +144,9 @@ def ensure_schema(host, conn) -> None:
             ).rowcount
             if inserted:
                 _add_history(conn, requirement_id, record, 1, "Imported from the received packet; nothing verified", stamp)
+    # Every other utility on the onboarding list gets the standard list, so none is left untracked.
+    for utility in [dict(row) for row in conn.execute("SELECT * FROM utility_onboarding ORDER BY id").fetchall()]:
+        seed_baseline(conn, utility)
 
 
 def _add_history(conn, requirement_id: str, record: dict, revision: int, actor: str, stamp: str) -> None:
@@ -225,6 +282,9 @@ def register_routes(app, host, require_staff) -> None:
         return dict(row)
 
     def render(record: dict, errors=(), draft=None, status=200):
+        with host.get_db_connection() as conn:
+            if seed_baseline(conn, record):      # A utility added to the list since the last start.
+                conn.commit()
         rows = for_utility(host, record["id"])
         return render_template(
             "utility_requirements.html", page_title=f"{record['name']} requirements", utility=record, requirements=rows,
