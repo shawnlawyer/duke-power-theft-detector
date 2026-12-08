@@ -1949,3 +1949,33 @@ body.hew-app {
 }
 @media print { .hew-app .date-panel { display: none; } }
 .hew-app #review-history td:last-child, .hew-app #review-history td:first-child { white-space: nowrap; }
+
+
+/* Hourly usage: one compact day, with a shared zero-based power scale. */
+.hew-app .hourly-chart { max-width: 960px; margin: 20px 0 14px; }
+.hew-app .hourly-chart figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; margin-bottom: 16px; font-size: .8rem; color: var(--hew-ink-2); }
+.hew-app .hourly-legend { display: inline-flex; align-items: center; gap: 7px; }
+.hew-app .hourly-legend i { width: 10px; height: 10px; border-radius: 2px; background: var(--hew-amber-500); }
+.hew-app .hourly-plot { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 8px; }
+.hew-app .hourly-scale { height: 200px; display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: .72rem; color: var(--hew-ink-3); font-variant-numeric: tabular-nums; }
+.hew-app .hourly-columns { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 5px; margin: 0; padding: 0; list-style: none; }
+.hew-app .hourly-column { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 200px 24px; min-width: 0; padding: 0; }
+.hew-app .hourly-column-track { display: flex; align-items: flex-end; justify-content: center; height: 200px; border-bottom: 1px solid var(--hew-line); }
+.hew-app .hourly-column-bar { display: block; width: 100%; max-width: 25px; border-radius: 4px 4px 0 0; background: var(--hew-teal-400); }
+.hew-app .hourly-column.overnight .hourly-column-bar { background: var(--hew-amber-500); }
+.hew-app .hourly-column.zero .hourly-column-bar { height: 2px !important; border-radius: 0; }
+.hew-app .hourly-missing-mark { color: var(--hew-ink-3); font-size: .85rem; line-height: 1.2; }
+.hew-app .hourly-time { padding-top: 8px; text-align: center; white-space: nowrap; font-size: .66rem; color: var(--hew-ink-2); font-variant-numeric: tabular-nums; }
+.hew-app .hourly-chart-note { margin: 8px 0 0 46px; color: var(--hew-ink-3); font-size: .75rem; }
+.hew-app .hourly-summary { max-width: 960px; margin: 14px 0; font-size: .87rem; }
+.hew-app .hourly-values { max-width: 960px; margin-top: 16px; }
+.hew-app .hourly-values summary { width: fit-content; cursor: pointer; color: var(--hew-forest-600); font-weight: 600; font-size: .85rem; }
+.hew-app .hourly-value-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 24px; margin-top: 12px; }
+.hew-app .hourly-value-grid > div { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--hew-line); font-size: .78rem; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) {
+  .hew-app .hourly-columns { gap: 3px; }
+  .hew-app .hourly-time:not(.major) { visibility: hidden; }
+  .hew-app .hourly-time.major { font-size: .65rem; }
+  .hew-app .hourly-column-bar { border-radius: 2px 2px 0 0; }
+  .hew-app .hourly-value-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+}

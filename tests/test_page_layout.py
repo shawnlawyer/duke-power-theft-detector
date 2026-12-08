@@ -97,7 +97,7 @@ def test_the_hourly_pattern_has_its_own_page_and_says_how_it_is_worked_out(pages
     document, html = pages(path, who)
 
     assert headings(document) == ["A typical day in this home, hour by hour", "Reading this chart"]
-    assert len(document.xpath('//*[contains(@class, "profile-row")]')) == 24 and "Heaviest hours" in html
+    assert len(document.xpath('//ol[@class="hourly-columns"]/li')) == 24 and "See all hourly values" in html
     text = re.sub(r"\s+", " ", document.xpath("string(//main)"))
     assert "a 15-minute reading of 250 watt-hours is 1.0 kW" in text and "America/New_York" in text
     assert "lined up from lowest to highest and the middle one is taken" in text and "An hour with no readings shows n/a" in text
@@ -115,7 +115,7 @@ def test_the_explanation_matches_the_calculation():
 
 def test_the_night_hours_marked_follow_the_account_rules(pages):
     document, _html = pages("/hourly")
-    marked = [row.xpath('string(.//*[contains(@class, "profile-label")])').strip() for row in document.xpath('//*[contains(@class, "profile-row") and contains(@class, "overnight")]')]
+    marked = [row.xpath('string(.//*[contains(@class, "hourly-time")])').strip() for row in document.xpath('//ol[@class="hourly-columns"]/li[contains(@class, "overnight")]')]
     defaults = app.build_settings_defaults()
     start, end = int(str(defaults["night_start"])[:2]), int(str(defaults["night_end"])[:2])
     expected = [hour for hour in range(24) if (start <= hour < end if start < end else hour >= start or hour < end)]
