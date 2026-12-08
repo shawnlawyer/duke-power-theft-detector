@@ -195,7 +195,7 @@
           <div>
             <p class="section-kicker">Days</p>
             <h2>{{ analysis.days_analyzed }} measured day{% if analysis.days_analyzed != 1 %}s{% endif %}</h2>
-            <p class="plain-note">Pick a day to load it into the inspector. Filter and sort to bring the outliers to the top.</p>
+            <p class="plain-note">Pick a day to load it into the inspector. Newest day first. Click a column heading to sort by it, and again to reverse.</p>
           </div>
         </div>
 
@@ -206,32 +206,20 @@
             <button type="button" class="filter-chip" data-day-filter="notes">With notes</button>
             <button type="button" class="filter-chip" data-day-filter="quiet">Unflagged</button>
           </div>
-          <label class="sort-field">
-            <span>Sort</span>
-            <select id="day-sort">
-              <option value="severity_desc">Severity</option>
-              <option value="date_desc">Newest first</option>
-              <option value="date_asc">Oldest first</option>
-              <option value="total_desc">Highest kWh</option>
-              <option value="night_desc">Highest overnight</option>
-              <option value="peak_desc">Highest peak</option>
-              <option value="alerts_desc">Most alerts</option>
-              <option value="notes_desc">Most notes</option>
-            </select>
-          </label>
         </div>
 
         <div class="table-wrap day-browser-table">
           <table>
             <thead>
               <tr>
-                <th>Day</th>
-                <th class="num">kWh</th>
-                <th class="num">Night kW</th>
-                <th class="num">Peak kW</th>
-                <th class="num">Alerts</th>
-                <th class="num">Notes</th>
-                <th></th>
+                {# Click a heading to sort by it; click again to reverse. The page opens newest day first. #}
+                <th aria-sort="descending"><button type="button" class="sort-header" data-day-sort="date">Day</button></th>
+                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="total">kWh</button></th>
+                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="night">Night kW</button></th>
+                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="peak">Peak kW</button></th>
+                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="alerts">Alerts</button></th>
+                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="noteCount">Notes</button></th>
+                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="severity">Flag</button></th>
               </tr>
             </thead>
             <tbody data-day-table-body>
@@ -295,22 +283,11 @@
           <div>
             <p class="section-kicker">Spike intervals</p>
             <h2>Interval-level jumps</h2>
-            <p class="plain-note">Sort and page through every flagged jump. Each row shows the two meter readings that make up the change.</p>
+            <p class="plain-note">Every flagged jump, newest first. Click a column heading to sort by it, and again to reverse. Each row shows the two meter readings that make up the change.</p>
           </div>
         </div>
 
         <div class="table-toolbar spike-interval-toolbar" data-spike-controls{% if not spike_events %} hidden{% endif %}>
-          <label class="sort-field">
-            <span>Sort</span>
-            <select id="spike-sort">
-              <option value="change_desc">Largest jump</option>
-              <option value="to_kw_desc">Highest ending kW</option>
-              <option value="from_kw_desc">Highest starting kW</option>
-              <option value="excess_desc">Most above normal</option>
-              <option value="date_desc">Newest first</option>
-              <option value="date_asc">Oldest first</option>
-            </select>
-          </label>
           <label class="sort-field">
             <span>Rows</span>
             <select id="spike-page-size">
@@ -333,11 +310,11 @@
               <thead>
                 <tr>
                   <th>From</th>
-                  <th class="num">From kW</th>
-                  <th>To</th>
-                  <th class="num">To kW</th>
-                  <th class="num">Change</th>
-                  <th class="num">Above normal</th>
+                  <th class="num" aria-sort="none"><button type="button" class="sort-header" data-spike-sort="previous_kw">From kW</button></th>
+                  <th aria-sort="descending"><button type="button" class="sort-header" data-spike-sort="timestamp">To</button></th>
+                  <th class="num" aria-sort="none"><button type="button" class="sort-header" data-spike-sort="kw">To kW</button></th>
+                  <th class="num" aria-sort="none"><button type="button" class="sort-header" data-spike-sort="delta_kw">Change</button></th>
+                  <th class="num" aria-sort="none"><button type="button" class="sort-header" data-spike-sort="excess_kw">Above normal</button></th>
                   <th>Result</th>
                 </tr>
               </thead>

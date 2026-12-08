@@ -548,10 +548,9 @@
     button.addEventListener("click", () => window.print());
   });
 
+  // The day inspector exists only on the Daily report page. The jumps table (Alerts) and the
+  // question box (Ask) live on pages without it and are set up below whether or not it is there.
   const root = document.getElementById("day-detail-root");
-  if (!root) {
-    return;
-  }
 
   const metricsTarget = document.getElementById("detail-metrics");
   const comparisonTarget = document.getElementById("detail-comparison");
@@ -566,7 +565,11 @@
   const dayRows = Array.from(document.querySelectorAll(".day-row"));
   const dayTableBody = document.querySelector("[data-day-table-body]");
   const dayFilterButtons = Array.from(document.querySelectorAll("[data-day-filter]"));
-  const daySortSelect = document.getElementById("day-sort");
+  const daySortButtons = Array.from(document.querySelectorAll("[data-day-sort]"));
+  const spikeSortButtons = Array.from(document.querySelectorAll("[data-spike-sort]"));
+  // Both tables open newest first. A click on a column heading sorts by it; a second click reverses it.
+  const daySort = { key: "date", direction: "desc" };
+  const spikeSort = { key: "timestamp", direction: "desc" };
   const initialEl = document.getElementById("initial-day-detail");
   const notesEl = document.getElementById("analysis-notes-data");
   const noteModal = document.getElementById("note-modal");
@@ -586,7 +589,6 @@
   const loadTestInputs = Array.from(document.querySelectorAll(".load-test-count"));
   const spikeDataEl = document.getElementById("spike-interval-data");
   const spikeTableBody = document.getElementById("spike-table-body");
-  const spikeSortSelect = document.getElementById("spike-sort");
   const spikePageSizeSelect = document.getElementById("spike-page-size");
   const spikePrevButton = document.getElementById("spike-prev");
   const spikeNextButton = document.getElementById("spike-next");
@@ -596,12 +598,12 @@
   let spikePageIndex = 0;
 
   const settings = {
-    account_number: root.dataset.accountNumber,
-    tz: root.dataset.tz,
-    night_start: root.dataset.nightStart,
-    night_end: root.dataset.nightEnd,
-    min_night_kw: root.dataset.minNightKw,
-    night_multiplier: root.dataset.nightMultiplier,
+    account_number: root?.dataset.accountNumber,
+    tz: root?.dataset.tz,
+    night_start: root?.dataset.nightStart,
+    night_end: root?.dataset.nightEnd,
+    min_night_kw: root?.dataset.minNightKw,
+    night_multiplier: root?.dataset.nightMultiplier,
   };
   let accountNotes = [];
   if (notesEl?.textContent) {
@@ -654,36 +656,42 @@
     return Number.isFinite(numeric) ? numeric : fallback;
   }
 
-  function compareSpikeIntervals(left, right, mode) {
-    const newestFirst = String(right.timestamp || "").localeCompare(String(left.timestamp || ""));
-    const oldestFirst = String(left.timestamp || "").localeCompare(String(right.timestamp || ""));
-    switch (mode) {
-      case "date_asc":
-        return oldestFirst;
-      case "date_desc":
-        return newestFirst;
-      case "to_kw_desc": {
-        const ending = numericValue(right.kw) - numericValue(left.kw);
-        return ending || newestFirst;
-      }
-      case "from_kw_desc": {
-        const starting = numericValue(right.previous_kw) - numericValue(left.previous_kw);
-        return starting || newestFirst;
-      }
-      case "excess_desc": {
-        const excess = numericValue(right.excess_kw) - numericValue(left.excess_kw);
-        return excess || newestFirst;
-      }
-      case "change_desc":
-      default: {
-        const change = numericValue(right.delta_kw) - numericValue(left.delta_kw);
-        if (change !== 0) {
-          return change;
-        }
-        const ending = numericValue(right.kw) - numericValue(left.kw);
-        return ending || newestFirst;
-      }
+  // The moment a reading was taken, as a number. Sorting the text would put the repeated hour
+  // at the end of daylight time, and anything written like "1:15 p.m.", in the wrong place.
+  function instantOf(value) {
+    const parsed = Date.parse(String(value || ""));
+    return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+  }
+
+  function chooseSort(state, key, buttons, attribute) {
+    if (state.key === key) {
+      state.direction = state.direction === "desc" ? "asc" : "desc";
+    } else {
+      state.key = key;
+      state.direction = "desc";        // A new column starts newest or highest first.
     }
+    showSort(state, buttons, attribute);
+  }
+
+  function showSort(state, buttons, attribute) {
+    buttons.forEach((button) => {
+      const heading = button.closest("th");
+      if (!heading) {
+        return;
+      }
+      const active = button.dataset[attribute] === state.key;
+      heading.setAttribute("aria-sort", active ? (state.direction === "desc" ? "descending" : "ascending") : "none");
+    });
+  }
+
+  function compareSpikeIntervals(left, right) {
+    const newestFirst = instantOf(right.timestamp) - instantOf(left.timestamp);
+    if (spikeSort.key === "timestamp") {
+      return spikeSort.direction === "desc" ? newestFirst : -newestFirst;
+    }
+    const difference = numericValue(right[spikeSort.key]) - numericValue(left[spikeSort.key]);
+    // Equal values fall back to newest first, so the order never looks random.
+    return (spikeSort.direction === "desc" ? difference : -difference) || newestFirst;
   }
 
   function renderSpikeIntervals() {
@@ -705,9 +713,7 @@
       return;
     }
 
-    const sortedSpikes = [...spikeIntervals].sort((left, right) =>
-      compareSpikeIntervals(left, right, spikeSortSelect?.value || "change_desc")
-    );
+    const sortedSpikes = [...spikeIntervals].sort(compareSpikeIntervals);
     const pageSizeValue = spikePageSizeSelect?.value || "25";
     const pageSize = pageSizeValue === "all" ? total : Math.max(1, Number(pageSizeValue) || 25);
     const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -825,43 +831,24 @@
     detailNoteIndicator.textContent = `${noteCount} note${noteCount === 1 ? "" : "s"}`;
   }
 
-  function sortRows(rows, mode) {
+  function sortRows(rows) {
     const byNumber = (row, key, fallback = -1) => {
-      const raw = row.dataset[key];
-      const numeric = Number(raw);
+      const numeric = Number(row.dataset[key]);
       return Number.isFinite(numeric) ? numeric : fallback;
     };
-
+    // Dates here are written year-month-day, so comparing them as text is comparing them as dates.
+    const newestFirst = (left, right) => String(right.dataset.date).localeCompare(String(left.dataset.date));
+    const sign = daySort.direction === "desc" ? 1 : -1;
     const sorted = [...rows];
     sorted.sort((left, right) => {
-      switch (mode) {
-        case "date_asc":
-          return String(left.dataset.date).localeCompare(String(right.dataset.date));
-        case "date_desc":
-          return String(right.dataset.date).localeCompare(String(left.dataset.date));
-        case "total_desc":
-          return byNumber(right, "total") - byNumber(left, "total");
-        case "night_desc":
-          return byNumber(right, "night") - byNumber(left, "night");
-        case "peak_desc":
-          return byNumber(right, "peak") - byNumber(left, "peak");
-        case "alerts_desc":
-          return byNumber(right, "alerts") - byNumber(left, "alerts");
-        case "notes_desc":
-          return byNumber(right, "noteCount") - byNumber(left, "noteCount");
-        case "severity_desc":
-        default: {
-          const severity = byNumber(right, "severity") - byNumber(left, "severity");
-          if (severity !== 0) {
-            return severity;
-          }
-          const suspicious = byNumber(right, "suspicious") - byNumber(left, "suspicious");
-          if (suspicious !== 0) {
-            return suspicious;
-          }
-          return String(right.dataset.date).localeCompare(String(left.dataset.date));
-        }
+      if (daySort.key === "date") {
+        return sign * newestFirst(left, right);
       }
+      let difference = byNumber(right, daySort.key) - byNumber(left, daySort.key);
+      if (daySort.key === "severity" && difference === 0) {
+        difference = byNumber(right, "suspicious") - byNumber(left, "suspicious");
+      }
+      return sign * difference || newestFirst(left, right);
     });
     return sorted;
   }
@@ -887,7 +874,7 @@
       row.hidden = !filteredRows.includes(row);
     });
 
-    const sortedRows = sortRows(filteredRows, daySortSelect?.value || "severity_desc");
+    const sortedRows = sortRows(filteredRows);
     sortedRows.forEach((row) => {
       dayTableBody.appendChild(row);
     });
@@ -1170,7 +1157,7 @@
     const jumpRows = (detail.top_jumps || [])
       .filter((jump) => jump.previous_kw !== null && jump.previous_kw !== undefined)
       .map((jump) => ({
-        sortKey: jump.timestamp || jump.time,
+        sortKey: jump.timestamp,
         from: jump.previous_timestamp_full || jump.previous_time || "Earlier interval",
         fromKw: jump.previous_kw,
         to: jump.timestamp_label || jump.time,
@@ -1178,7 +1165,7 @@
         change: jump.delta_kw,
       }));
     const rows = (alertRows.length ? alertRows : jumpRows)
-      .sort((left, right) => String(left.sortKey).localeCompare(String(right.sortKey)))
+      .sort((left, right) => instantOf(left.sortKey) - instantOf(right.sortKey))
       .slice(0, 10);
 
     if (!rows.length) {
@@ -1409,16 +1396,20 @@
     });
   });
 
-  if (daySortSelect) {
-    daySortSelect.addEventListener("change", applyDayExplorerState);
-  }
+  daySortButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      chooseSort(daySort, button.dataset.daySort, daySortButtons, "daySort");
+      applyDayExplorerState();
+    });
+  });
 
-  if (spikeSortSelect) {
-    spikeSortSelect.addEventListener("change", () => {
+  spikeSortButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      chooseSort(spikeSort, button.dataset.spikeSort, spikeSortButtons, "spikeSort");
       spikePageIndex = 0;
       renderSpikeIntervals();
     });
-  }
+  });
 
   if (spikePageSizeSelect) {
     spikePageSizeSelect.addEventListener("change", () => {
@@ -1476,7 +1467,9 @@
     }
   }
 
-  renderDetail(initialDetail);
+  if (root) {
+    renderDetail(initialDetail);
+  }
   renderSpikeIntervals();
   applyDayExplorerState();
   updateLoadTest();
