@@ -8,10 +8,17 @@ A purge deletes the account and everything tied to it, including uploaded files
 and its audit events. Each gap this leaves in the audit chain gets a signed
 removal marker in the same transaction, so the rest of the record still verifies.
 It also deletes any customer sign-in left with no account afterwards. Accounts
-with a paid subscription or a legal hold are refused. The built-in "primary"
-placeholder is emptied but kept, because the app recreates it anyway.
+with a paid subscription or a legal hold are refused.
+
+The app once made a blank account numbered "primary" in every database and remade it
+whenever it was missing. It no longer does. remove_empty_placeholder deletes that old
+row when nothing at all is filed under it, and leaves it alone otherwise:
+
+    python app.py --placeholder-account-report                     # what, if anything, is filed under it
 """
 from __future__ import annotations
+
+import json
 
 ACCOUNT_TABLES = (
     # Children before parents, so foreign keys hold on Postgres too.
@@ -36,6 +43,8 @@ ACCOUNT_TABLES = (
     "panel_breaker_loads",
     "panel_breakers",
     "electrical_panels",
+    "usage_alert_deliveries",
+    "usage_alert_preferences",
     "audit_events",
 )
 CUSTOMER_TABLES = (
@@ -47,6 +56,8 @@ CUSTOMER_TABLES = (
     "affiliate_commissions",
     "account_notes",
     "household_assistant_interactions",
+    "usage_alert_deliveries",
+    "usage_alert_preferences",
 )
 OAUTH_STATE_TABLES = ("national_grid_oauth_states", "xcel_oauth_states", "coned_oru_oauth_states")
 SYNC_LOCK_TABLES = ("national_grid_sync_locks", "xcel_sync_locks", "coned_oru_sync_locks")
@@ -157,13 +168,9 @@ def purge_accounts(api, account_numbers, *, confirm=False):
             f"SELECT id FROM audit_events WHERE account_id IN ({marks})", tuple(ids)))
         for table in ACCOUNT_TABLES + ("utility_connections",):
             summary["rows"] += conn.execute(f"DELETE FROM {table} WHERE account_id IN ({marks})", tuple(ids)).rowcount or 0
-        for number, account_id in found.items():
-            if number == api.DEFAULT_ACCOUNT_NUMBER:
-                conn.execute(
-                    "UPDATE accounts SET display_name = 'Primary account', energy_company = NULL, "
-                    "baseline_date = NULL, meter_value = NULL WHERE id = ?", (account_id,))
-            else:
-                summary["rows"] += conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,)).rowcount or 0
+        conn.execute(f"UPDATE customer_users SET last_account_id = NULL WHERE last_account_id IN ({marks})", tuple(ids))
+        for account_id in ids:
+            summary["rows"] += conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,)).rowcount or 0
 
         # Remove sign-ins that no longer reach any account.
         for customer_id in sorted(customer_ids):
@@ -256,7 +263,7 @@ def purge_all_except(api, keep_numbers=(), *, keep_emails=(), confirm=False):
             continue
         reasons = [label for label, flag in (("paid", row["paid"]), ("legal hold", row["held"]),
                                              ("has meter readings", row["has_readings"])) if flag]
-        if reasons and number != api.DEFAULT_ACCOUNT_NUMBER:
+        if reasons:
             skipped.append({"account_number": number, "reasons": reasons})
         else:
             targets.append(number)
@@ -268,3 +275,104 @@ def purge_all_except(api, keep_numbers=(), *, keep_emails=(), confirm=False):
     summary["customers_removed_count"] = len(summary["customers_removed"])
     summary["skipped_for_review"] = skipped
     return summary
+
+
+# --- The old built-in placeholder ---------------------------------------------------------------
+
+PLACEHOLDER_NAME = "Primary account"
+# Filed automatically and worth nothing without the account: safe to drop with an empty placeholder.
+PLACEHOLDER_DISPOSABLE_TABLES = ("weather_daily_cache",)
+PROFILE_FIELDS = (
+    "address", "zip_code", "occupant_count", "year_built", "square_footage", "heating_system",
+    "cooling_system", "water_heater", "notes", "latitude", "longitude", "weather_location",
+)
+ACCOUNT_FIELDS = ("energy_company", "baseline_date", "meter_value", "disabled_at")
+
+
+def _tables_with_account_id(api, conn):
+    """Every table that files rows under an account, found by looking rather than from a list."""
+    if conn.kind == "postgres":
+        rows = conn.execute(
+            """SELECT c.table_name AS name FROM information_schema.columns c
+               JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+               WHERE c.table_schema = current_schema() AND c.column_name = 'account_id' AND t.table_type = 'BASE TABLE'"""
+        ).fetchall()
+        return sorted(str(row["name"]) for row in rows)
+    names = [str(row["name"]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()]
+    return sorted(name for name in names if "account_id" in api.table_columns(conn, name))
+
+
+def placeholder_report(api, conn):
+    """What is filed under the old placeholder account. None when there is no such account.
+
+    Counts only: which tables hold rows and how many. "empty" is true only when the account
+    was never filled in and nothing that matters points at it.
+    """
+    row = conn.execute("SELECT * FROM accounts WHERE account_number = ?", (api.LEGACY_ACCOUNT_NUMBER,)).fetchone()
+    if row is None:
+        return None
+    account = dict(row)
+    account_id = int(account["id"])
+    filled_in = [name for name in ACCOUNT_FIELDS if str(account.get(name) or "").strip()]
+    if str(account.get("display_name") or "") != PLACEHOLDER_NAME:
+        filled_in.insert(0, "display_name")
+    holds, disposable = {}, {}
+    for table in _tables_with_account_id(api, conn):
+        count = int(conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE account_id = ?", (account_id,)).fetchone()["n"])
+        if not count:
+            continue
+        if table in PLACEHOLDER_DISPOSABLE_TABLES:
+            disposable[table] = count
+        elif table == "household_profiles" and _profile_is_blank(api, conn, account_id):
+            disposable[table] = count
+        else:
+            holds[table] = count
+    for table in OAUTH_STATE_TABLES:
+        if api.table_columns(conn, table):
+            count = int(conn.execute(
+                f"SELECT COUNT(*) AS n FROM {table} WHERE account_number = ?", (api.LEGACY_ACCOUNT_NUMBER,)).fetchone()["n"])
+            if count:
+                holds[table] = count
+    return {
+        "account_number": api.LEGACY_ACCOUNT_NUMBER, "account_id": account_id, "created_at": str(account.get("created_at") or ""),
+        "filled_in": filled_in, "holds": holds, "disposable": disposable, "empty": not filled_in and not holds,
+    }
+
+
+def _profile_is_blank(api, conn, account_id):
+    columns = api.table_columns(conn, "household_profiles")
+    row = conn.execute("SELECT * FROM household_profiles WHERE account_id = ?", (account_id,)).fetchone()
+    return row is None or not any(str(row[name] if row[name] is not None else "").strip() for name in PROFILE_FIELDS if name in columns)
+
+
+def remove_empty_placeholder(api, conn):
+    """Delete the old placeholder account if, and only if, nothing is filed under it.
+
+    Runs inside the schema transaction at start-up. Returns "absent", "removed" or "kept".
+    A placeholder that holds anything is never touched here; a person decides, using the report.
+    """
+    report = placeholder_report(api, conn)
+    if report is None:
+        return "absent"
+    if not report["empty"]:
+        api.get_application_logger().warning(json.dumps(
+            {"event": "account.placeholder_kept", "filled_in": report["filled_in"], "holds": report["holds"]},
+            sort_keys=True, separators=(",", ":")))
+        return "kept"
+    account_id = report["account_id"]
+    # A savepoint, so that if the delete is refused for any reason the app still starts with the row in place.
+    conn.execute("SAVEPOINT remove_placeholder")
+    try:
+        for table in report["disposable"]:
+            conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
+        if "last_account_id" in api.table_columns(conn, "customer_users"):
+            conn.execute("UPDATE customer_users SET last_account_id = NULL WHERE last_account_id = ?", (account_id,))
+        conn.execute("DELETE FROM accounts WHERE id = ? AND account_number = ?", (account_id, api.LEGACY_ACCOUNT_NUMBER))
+    except Exception as exc:
+        conn.execute("ROLLBACK TO SAVEPOINT remove_placeholder")
+        conn.execute("RELEASE SAVEPOINT remove_placeholder")
+        api.log_handled_exception("account.placeholder_removal_failed", exc)
+        return "kept"
+    conn.execute("RELEASE SAVEPOINT remove_placeholder")
+    api.get_application_logger().info(json.dumps({"event": "account.placeholder_removed"}))
+    return "removed"

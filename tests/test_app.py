@@ -2203,7 +2203,7 @@ def test_account_page_filters_by_name_or_address_and_paginates(tmp_path, monkeyp
     search_page = app.list_account_page(search="pine", page=1, per_page=10)
 
     assert len(first_page["accounts"]) == 10
-    assert first_page["total"] == 26
+    assert first_page["total"] == 25                        # Only the accounts that were saved.
     assert first_page["has_next"] is True
     assert search_page["total"] == 1
     assert search_page["accounts"][0]["account_number"] == "acct-17"
@@ -2479,6 +2479,7 @@ def test_account_forms_keep_zip_lookup_and_allow_manual_provider_names(tmp_path,
     client = app.web_app.test_client()
 
     sign_in(client)
+    app.save_account_profile("acct-1", display_name="Maple Street")
     home = client.get("/account")
     signup = client.get("/signup")
 
@@ -2744,6 +2745,7 @@ def test_setup_sections_are_separate_menu_pages(tmp_path, monkeypatch):
     client = app.web_app.test_client()
 
     sign_in(client)
+    app.save_account_profile("acct-1", display_name="Maple Street")
     review = client.get("/")
 
     assert review.status_code == 200
@@ -5373,6 +5375,7 @@ def test_history_page_offers_saved_history_date_comparison(tmp_path, monkeypatch
 
     client = app.web_app.test_client()
     sign_in(client)
+    app.save_account_profile("acct-1", display_name="Maple Street")
 
     response = client.get("/history")
 
@@ -5794,13 +5797,13 @@ def test_spike_table_renders_from_and_to_readings(tmp_path, monkeypatch):
     assert b"Normal overnight level:" not in response.data
 
 
-def test_index_shows_latest_analysis_for_default_account(tmp_path, monkeypatch):
+def test_index_shows_latest_analysis_for_the_account_with_readings(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
 
     history = tmp_path / "input" / "history.xml"
     history.write_bytes(FIXTURE.read_bytes())
-    app.import_interval_file_to_db(history)
+    app.import_interval_file_to_db(history, account_number="acct-1")
 
     client = app.web_app.test_client()
     sign_in(client)
@@ -6405,15 +6408,16 @@ def test_plain_referral_link_sets_credit_and_reaches_signup(tmp_path, monkeypatc
 def test_sign_in_opens_the_account_with_data_and_then_the_last_one_chosen(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
-    # The placeholder account sorts first by name and has no readings; the real account has them.
-    authorize_account(app.DEFAULT_ACCOUNT_NUMBER, email="owner@example.com")
+    # An account with no readings sorts first by name; the other account has the readings.
+    app.save_account_profile("000-empty", display_name="A new meter")
+    authorize_account("000-empty", email="owner@example.com")
     history = tmp_path / "input" / "history.xml"
     history.write_bytes(FIXTURE.read_bytes())
     app.import_interval_file_to_db(history, account_number="910-555-0101", display_name="Winterberry Lane")
     authorize_account("910-555-0101", email="owner@example.com")
     app.save_account_profile("third-home", display_name="A cabin")
     authorize_account("third-home", email="owner@example.com")
-    before = {number: app.find_account(number)["id"] for number in (app.DEFAULT_ACCOUNT_NUMBER, "910-555-0101", "third-home")}
+    before = {number: app.find_account(number)["id"] for number in ("000-empty", "910-555-0101", "third-home")}
 
     assert app.choose_customer_account_number("owner@example.com") == "910-555-0101"
 

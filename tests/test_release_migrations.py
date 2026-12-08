@@ -79,7 +79,7 @@ def legacy_database():
 def test_billing_migration_preserves_every_row_and_original_table():
     with legacy_database() as conn:
         conn.execute("INSERT INTO account_access_emails VALUES (1,'one@example.com'), (2,'two@example.com')")
-        app.migrate_legacy_customer_billing(conn, 1)
+        app.migrate_legacy_customer_billing(conn)
         rows = conn.execute("SELECT account_id,stripe_subscription_id FROM customer_billing ORDER BY account_id").fetchall()
         assert [tuple(row) for row in rows] == [(1, "sub_one"), (2, "sub_two")]
         assert conn.execute("SELECT count(*) FROM customer_billing_legacy").fetchone()[0] == 2
@@ -96,7 +96,7 @@ def test_ambiguous_billing_migration_stops_without_modifying_records(access):
         for row in access:
             conn.execute("INSERT INTO account_access_emails VALUES (?, ?)", row)
         with pytest.raises(RuntimeError):
-            app.migrate_legacy_customer_billing(conn, 1)
+            app.migrate_legacy_customer_billing(conn)
         assert conn.execute("SELECT count(*) FROM customer_billing").fetchone()[0] == 2
         assert not app.table_exists(conn, "customer_billing_legacy")
         assert not app.table_exists(conn, "customer_billing_account_migration")
