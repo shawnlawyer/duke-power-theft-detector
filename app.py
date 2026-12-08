@@ -80,6 +80,7 @@ import provider_status
 import signup_recovery
 import submit_guard
 import usage_alerts
+import weather_noaa
 import audit_repair
 import coned_oru
 import national_grid
@@ -488,8 +489,6 @@ DB_PATH = DEFAULT_DB_PATH
 DATABASE_URL = DEFAULT_DATABASE_URL
 # Where rows from before accounts existed are filed. Never created for any other reason.
 LEGACY_ACCOUNT_NUMBER = "primary"
-OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
-OPEN_METEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 SCHEMA_READY_TARGETS: set[str] = set()
 POSTGRES_SCHEMA_LOCK_KEY = 104251906
 POSTGRES_AUDIT_LOCK_KEY = 104251907
@@ -10999,7 +10998,9 @@ def save_household_profile(account_number: str | None, form_like) -> dict[str, o
         jurisdiction_code = infer_jurisdiction_code(address, account.get("energy_company"))
         if not jurisdiction_code and existing is not None:
             jurisdiction_code = existing["jurisdiction_code"] or None
-        if existing_address != address:
+        existing_zip = "" if existing is None else (existing["zip_code"] or "")
+        if existing_address != address or existing_zip != (zip_code or ""):
+            # The place changed, so the saved map position no longer describes it.
             latitude = None
             longitude = None
             weather_location = None
@@ -11294,6 +11295,14 @@ def create_customer_signup(
 
 def fetch_json(url: str) -> dict[str, object]:
     with urlopen(url, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def fetch_public_json(url: str):
+    """Read JSON from a government open-data service, saying who is asking as those services require."""
+    contact = (os.getenv("POWER_WEATHER_CONTACT") or "support@homeenergywatch.com").strip()
+    request = Request(url, headers={"User-Agent": f"(homeenergywatch.com, {contact})", "Accept": "application/geo+json, application/json"})
+    with urlopen(request, timeout=20) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -11594,36 +11603,6 @@ def lookup_candidate_energy_company(form_like) -> str:
     raise ValueError("Choose your electric company from the list, or leave it blank to find it from your ZIP code.")
 
 
-def geocode_address(address: str, zip_code: str | None = None) -> dict[str, object] | None:
-    search_parts = [part.strip() for part in (address, zip_code, "USA") if part and part.strip()]
-    if not search_parts:
-        return None
-    params = urlencode(
-        {
-            "name": ", ".join(search_parts),
-            "count": 1,
-            "language": "en",
-            "format": "json",
-        }
-    )
-    payload = fetch_json(f"{OPEN_METEO_GEOCODE_URL}?{params}")
-    results = payload.get("results") or []
-    if not results:
-        return None
-
-    top = results[0]
-    name_parts: list[str] = []
-    for key in ("name", "admin1", "country"):
-        value = top.get(key)
-        if value and value not in name_parts:
-            name_parts.append(str(value))
-    return {
-        "latitude": float(top["latitude"]),
-        "longitude": float(top["longitude"]),
-        "weather_location": ", ".join(name_parts),
-    }
-
-
 def save_household_weather_location(
     account_number: str | None,
     latitude: float,
@@ -11657,104 +11636,19 @@ def resolve_household_weather_location(account_number: str | None) -> dict[str, 
     if not profile["address"] and not profile.get("zip_code"):
         return None
 
-    resolved = geocode_address(profile.get("address") or "", profile.get("zip_code"))
+    resolved = weather_noaa.locate(sys.modules[__name__], profile.get("address") or "", profile.get("zip_code"))
     if resolved is None:
         return None
+    if not resolved.get("save"):
+        # Found by the map service whose free use does not allow keeping the answer: use it, do not store it.
+        return {**profile, "latitude": float(resolved["latitude"]), "longitude": float(resolved["longitude"]),
+                "weather_location": str(resolved["weather_location"])}
     return save_household_weather_location(
         account_number,
         latitude=float(resolved["latitude"]),
         longitude=float(resolved["longitude"]),
         weather_location=str(resolved["weather_location"]),
     )
-
-
-def describe_weather_code(code: int | None) -> str:
-    mapping = {
-        0: "Clear",
-        1: "Mostly clear",
-        2: "Partly cloudy",
-        3: "Cloudy",
-        45: "Fog",
-        48: "Rime fog",
-        51: "Light drizzle",
-        53: "Drizzle",
-        55: "Heavy drizzle",
-        56: "Light freezing drizzle",
-        57: "Freezing drizzle",
-        61: "Light rain",
-        63: "Rain",
-        65: "Heavy rain",
-        66: "Light freezing rain",
-        67: "Freezing rain",
-        71: "Light snow",
-        73: "Snow",
-        75: "Heavy snow",
-        77: "Snow grains",
-        80: "Rain showers",
-        81: "Heavy rain showers",
-        82: "Violent rain showers",
-        85: "Snow showers",
-        86: "Heavy snow showers",
-        95: "Thunderstorm",
-        96: "Thunderstorm with hail",
-        99: "Severe thunderstorm with hail",
-    }
-    return mapping.get(code or 0, "Weather")
-
-
-def build_weather_payload(hourly: dict[str, list[object]], location_name: str, weather_date: str) -> dict[str, object]:
-    rows: list[dict[str, object]] = []
-    times = hourly.get("time", [])
-    for index, time_value in enumerate(times):
-        temp = hourly.get("temperature_2m", [None] * len(times))[index]
-        apparent = hourly.get("apparent_temperature", [None] * len(times))[index]
-        precipitation = hourly.get("precipitation", [None] * len(times))[index]
-        wind_speed = hourly.get("wind_speed_10m", [None] * len(times))[index]
-        cloud_cover = hourly.get("cloud_cover", [None] * len(times))[index]
-        weather_code = hourly.get("weather_code", [None] * len(times))[index]
-        hour_label = time_value.split("T", 1)[-1] if isinstance(time_value, str) and "T" in time_value else str(time_value)
-        rows.append(
-            {
-                "time": time_value,
-                "hour": hour_label,
-                "temperature_f": round_value(temp, 1),
-                "apparent_temperature_f": round_value(apparent, 1),
-                "precipitation_in": round_value(precipitation, 2),
-                "wind_mph": round_value(wind_speed, 1),
-                "cloud_cover_pct": round_value(cloud_cover, 0),
-                "weather_code": None if weather_code is None else int(weather_code),
-                "weather_label": describe_weather_code(None if weather_code is None else int(weather_code)),
-            }
-        )
-
-    if not rows:
-        return {"available": False, "reason": "Weather data is not available for that day."}
-
-    temperatures = [row["temperature_f"] for row in rows if row["temperature_f"] is not None]
-    apparent = [row["apparent_temperature_f"] for row in rows if row["apparent_temperature_f"] is not None]
-    precipitation = [row["precipitation_in"] or 0.0 for row in rows if row["precipitation_in"] is not None]
-    wind = [row["wind_mph"] for row in rows if row["wind_mph"] is not None]
-
-    weather_counts: dict[str, int] = {}
-    for row in rows:
-        label = row["weather_label"]
-        weather_counts[label] = weather_counts.get(label, 0) + 1
-    top_weather = max(weather_counts, key=weather_counts.get) if weather_counts else "Weather"
-
-    return {
-        "available": True,
-        "date": weather_date,
-        "location_name": location_name,
-        "summary": {
-            "high_temp_f": round(max(temperatures), 1) if temperatures else None,
-            "low_temp_f": round(min(temperatures), 1) if temperatures else None,
-            "high_apparent_f": round(max(apparent), 1) if apparent else None,
-            "precipitation_in": round(sum(precipitation), 2),
-            "max_wind_mph": round(max(wind), 1) if wind else None,
-            "conditions": top_weather,
-        },
-        "hourly": rows,
-    }
 
 
 def join_natural(items: list[str]) -> str:
@@ -11881,77 +11775,69 @@ def build_weather_context(weather: dict[str, object] | None) -> dict[str, object
     }
 
 
-def fetch_historical_weather(latitude: float, longitude: float, weather_date: str, tz_name: str) -> dict[str, object]:
-    params = urlencode(
-        {
-            "latitude": latitude,
-            "longitude": longitude,
-            "start_date": weather_date,
-            "end_date": weather_date,
-            "hourly": ",".join(
-                [
-                    "temperature_2m",
-                    "apparent_temperature",
-                    "precipitation",
-                    "weather_code",
-                    "cloud_cover",
-                    "wind_speed_10m",
-                ]
-            ),
-            "temperature_unit": "fahrenheit",
-            "wind_speed_unit": "mph",
-            "precipitation_unit": "inch",
-            "timezone": tz_name,
-        }
-    )
-    payload = fetch_json(f"{OPEN_METEO_ARCHIVE_URL}?{params}")
-    return payload
+def weather_today(tz_name: str) -> ddate:
+    """Today's date where the meter is, so "not yet" and "too recent" follow the customer's calendar."""
+    try:
+        return pd.Timestamp.now(tz=tz_name).date()
+    except Exception:
+        return datetime.now(timezone.utc).date()
 
 
 def load_day_weather(account_number: str | None, weather_date: str | None, tz_name: str) -> dict[str, object]:
+    """What the nearest official weather station recorded that day. See weather_noaa for the sources."""
     normalized_date = normalize_optional_date(weather_date)
     if normalized_date is None:
         return {"available": False, "reason": "Choose a day to load the weather."}
+    today = weather_today(tz_name)
+    weather_day = ddate.fromisoformat(normalized_date)
+    if weather_day > today:
+        return {"available": False, "reason": "That day has not happened yet, so there is no weather to show."}
 
     try:
         location = resolve_household_weather_location(account_number)
-    except Exception:
-        return {"available": False, "reason": "Weather could not be looked up right now."}
+    except Exception as exc:
+        log_handled_exception("weather.location_lookup_failed", exc)
+        return {"available": False, "reason": "The service address could not be looked up right now. Try again in a few minutes."}
     if location is None:
+        profile = load_household_profile(account_number)
+        if profile.get("address") or profile.get("zip_code"):
+            return {
+                "available": False,
+                "reason": "We could not find the saved service address on the map. Check the address and ZIP code in Account.",
+            }
         return {"available": False, "reason": "Add the service address or ZIP code in Account to pull weather for that day."}
+    latitude, longitude = float(location["latitude"]), float(location["longitude"])
 
     with get_db_connection() as conn:
         account = get_or_create_account(conn, account_number)
         cached = conn.execute(
-            """
-            SELECT data_json, latitude, longitude, timezone
-            FROM weather_daily_cache
-            WHERE account_id = ? AND weather_date = ?
-            """,
+            "SELECT data_json, latitude, longitude FROM weather_daily_cache WHERE account_id = ? AND weather_date = ?",
             (account["id"], normalized_date),
         ).fetchone()
-        if (
-            cached is not None
-            and round(float(cached["latitude"]), 4) == round(float(location["latitude"]), 4)
-            and round(float(cached["longitude"]), 4) == round(float(location["longitude"]), 4)
-            and cached["timezone"] == tz_name
-        ):
-            return json.loads(cached["data_json"])
+    if (
+        cached is not None
+        and round(float(cached["latitude"]), 4) == round(latitude, 4)
+        and round(float(cached["longitude"]), 4) == round(longitude, 4)
+    ):
+        try:
+            kept = json.loads(cached["data_json"])
+        except ValueError:
+            kept = {}
+        # Only a station's own daily record is shown from what was kept. Anything else is looked up again.
+        if weather_noaa.is_station_record(kept):
+            return kept
 
-    try:
-        payload = fetch_historical_weather(
-            latitude=float(location["latitude"]),
-            longitude=float(location["longitude"]),
-            weather_date=normalized_date,
-            tz_name=tz_name,
-        )
-    except Exception:
-        return {"available": False, "reason": "Weather could not be loaded for that day."}
-    weather = build_weather_payload(
-        payload.get("hourly", {}),
-        location.get("weather_location") or location.get("address") or "Weather",
-        normalized_date,
-    )
+    weather, failed = weather_noaa.day_record(sys.modules[__name__], latitude, longitude, weather_day, today, tz_name)
+    if weather is None:
+        if failed:
+            return {"available": False, "reason": "The weather service could not be reached. Try again in a few minutes."}
+        if (today - weather_day).days <= weather_noaa.RECENT_DAYS:
+            return {"available": False, "reason": "No nearby weather station has published that day yet. It usually appears within a few days."}
+        return {"available": False, "reason": "No weather station within 40 miles has a record for that day."}
+    if not weather_noaa.can_keep(weather, weather_day, today):
+        # Early readings and a newly published day can still be corrected, so they are asked for again next time.
+        return weather
+
     with get_db_connection() as conn:
         account = get_or_create_account(conn, account_number)
         conn.execute(
@@ -11968,16 +11854,7 @@ def load_day_weather(account_number: str | None, weather_date: str | None, tz_na
                 data_json = excluded.data_json,
                 fetched_at = excluded.fetched_at
             """,
-            (
-                account["id"],
-                normalized_date,
-                float(location["latitude"]),
-                float(location["longitude"]),
-                tz_name,
-                location.get("weather_location") or location.get("address"),
-                json.dumps(weather),
-                timestamp_now(),
-            ),
+            (account["id"], normalized_date, latitude, longitude, tz_name, weather["location_name"], json.dumps(weather), timestamp_now()),
         )
         conn.commit()
     return weather
