@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_utility_provider_options.html" import provider_select with context %}
+
+{% block content %}
+  <main class="app-layout auth-layout">
+    <section class="section-block auth-block">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">Accounts</p>
+          {% if missing %}
+            <h2>That account is not on file.</h2>
+            <p class="plain-note">No electric account with that number has been saved, and nothing was created.{% if has_accounts %} <a class="inline-link" href="{{ url_for('index') }}">Open the accounts that are on file</a>.{% endif %}</p>
+          {% else %}
+            <h2>No electric accounts yet.</h2>
+            <p class="plain-note">An account appears here when a customer signs up{% if can_start_account %}, or when you start one below{% endif %}.</p>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if can_start_account %}
+        <form class="account-form" action="{{ url_for('save_account') }}" method="post" data-utility-lookup data-utility-url="{{ url_for('utility_lookup_api') }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <h3>Start an account</h3>
+          <div class="field-grid">
+            <label>
+              <span>Account number</span>
+              <input type="text" name="account_number" maxlength="100" required>
+            </label>
+            <label>
+              <span>Home name</span>
+              <input type="text" name="display_name" maxlength="120">
+            </label>
+            <label>
+              <span>Electric company</span>
+              {{ provider_select("energy_company", "") }}
+            </label>
+            <label>
+              <span>Service ZIP code</span>
+              <input type="text" name="zip_code" inputmode="numeric" autocomplete="postal-code" pattern="[0-9]{5}(-[0-9]{4})?" maxlength="10" data-utility-zip required>
+            </label>
+            <label class="wide-field">
+              <span>Service address</span>
+              <input type="text" name="address" autocomplete="street-address" maxlength="300" data-utility-address>
+            </label>
+            <label>
+              <span>Matched electric company</span>
+              <output class="utility-match" data-utility-match aria-live="polite">Enter the ZIP code and we will look up the electric company. Or choose it from the list.</output>
+            </label>
+          </div>
+          <div class="button-row">
+            <button type="submit">Start account</button>
+          </div>
+        </form>
+      {% endif %}
+    </section>
+  </main>
+{% endblock %}

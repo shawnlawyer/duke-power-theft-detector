@@ -482,7 +482,8 @@ INPUT_DIR = DEFAULT_INPUT_DIR
 OUTPUT_DIR = DEFAULT_OUTPUT_DIR
 DB_PATH = DEFAULT_DB_PATH
 DATABASE_URL = DEFAULT_DATABASE_URL
-DEFAULT_ACCOUNT_NUMBER = "primary"
+# Where rows from before accounts existed are filed. Never created for any other reason.
+LEGACY_ACCOUNT_NUMBER = "primary"
 OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 OPEN_METEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 SCHEMA_READY_TARGETS: set[str] = set()
@@ -823,6 +824,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Re-encrypt all sealed secrets with the first POWER_DATA_ENCRYPTION_KEY and exit",
     )
     parser.add_argument("--list-accounts", action="store_true", help="Print every account with its address, emails, billing and readings, then exit")
+    parser.add_argument("--placeholder-account-report", action="store_true", help="Print what, if anything, is filed under the old blank \"primary\" account, then exit")
     parser.add_argument("--purge-accounts", nargs="+", metavar="ACCOUNT_NUMBER", help="Permanently delete these accounts (dry run unless --confirm-purge)")
     parser.add_argument("--purge-all-except", nargs="*", metavar="ACCOUNT_NUMBER", help="Purge every account except these, skipping paid, held or data-bearing accounts (dry run unless --confirm-purge)")
     parser.add_argument("--keep-email", action="append", default=[], metavar="EMAIL", help="With --purge-all-except: also keep every account this sign-in can reach")
@@ -853,8 +855,8 @@ def is_safe_local_path(value: str | None) -> bool:
 
 
 def normalize_account_number(value: str | None) -> str:
-    normalized = (value or "").strip()
-    return normalized or DEFAULT_ACCOUNT_NUMBER
+    """Trim an account number. Blank stays blank: no account is ever assumed or made up."""
+    return (value or "").strip()
 
 
 def clean_account_number(value: str | None) -> str:
@@ -2050,7 +2052,7 @@ def format_cents(amount: object, currency: str = "USD") -> str:
     return f"{symbol}{value:,.2f}"
 
 
-def migrate_legacy_customer_billing(conn: DatabaseConnection, default_account_id: int) -> None:
+def migrate_legacy_customer_billing(conn: DatabaseConnection) -> None:
     """Migrate only unambiguous billing mappings, retaining the original records."""
     legacy_table = "customer_billing_legacy"
     if table_exists(conn, legacy_table):
@@ -2101,7 +2103,7 @@ def migrate_legacy_customer_billing(conn: DatabaseConnection, default_account_id
     conn.execute("ALTER TABLE customer_billing_account_migration RENAME TO customer_billing")
 
 
-def ensure_accounts_table(conn: DatabaseConnection) -> int:
+def ensure_accounts_table(conn: DatabaseConnection) -> None:
     id_column = "BIGSERIAL PRIMARY KEY" if conn.kind == "postgres" else "INTEGER PRIMARY KEY AUTOINCREMENT"
     conn.execute(
         f"""
@@ -2124,6 +2126,13 @@ def ensure_accounts_table(conn: DatabaseConnection) -> int:
         conn.execute("ALTER TABLE accounts ADD COLUMN meter_value TEXT")
     if "disabled_at" not in account_columns:
         conn.execute("ALTER TABLE accounts ADD COLUMN disabled_at TEXT")
+
+
+def legacy_account_id(conn: DatabaseConnection) -> int:
+    """The account that rows saved before accounts existed are filed under.
+
+    Called only while moving such rows, so a database without them never gets this account.
+    """
     timestamp = timestamp_now()
     conn.execute(
         """
@@ -2131,17 +2140,35 @@ def ensure_accounts_table(conn: DatabaseConnection) -> int:
         VALUES (?, ?, NULL, NULL, ?, ?)
         ON CONFLICT(account_number) DO NOTHING
         """,
-        (DEFAULT_ACCOUNT_NUMBER, "Primary account", timestamp, timestamp),
+        (LEGACY_ACCOUNT_NUMBER, "Earlier readings", timestamp, timestamp),
     )
-    row = conn.execute(
-        "SELECT id FROM accounts WHERE account_number = ?",
-        (DEFAULT_ACCOUNT_NUMBER,),
-    ).fetchone()
+    row = conn.execute("SELECT id FROM accounts WHERE account_number = ?", (LEGACY_ACCOUNT_NUMBER,)).fetchone()
     return int(row["id"] if conn.kind == "postgres" else row[0])
 
 
+def backfill_billing_accounts(conn: DatabaseConnection) -> None:
+    """Give billing rows from before billing was per account the account their payer can open."""
+    if conn.execute("SELECT 1 FROM customer_billing WHERE account_id IS NULL LIMIT 1").fetchone() is None:
+        return
+    conn.execute(
+        """
+        UPDATE customer_billing
+        SET account_id = (
+            SELECT MIN(account_access_emails.account_id)
+            FROM account_access_emails
+            JOIN customer_users ON customer_users.email = account_access_emails.email
+            WHERE customer_users.id = customer_billing.customer_user_id
+        )
+        WHERE account_id IS NULL
+        """
+    )
+    if conn.execute("SELECT 1 FROM customer_billing WHERE account_id IS NULL LIMIT 1").fetchone() is not None:
+        # A payer with no account at all: keep the record under the legacy account, as before.
+        conn.execute("UPDATE customer_billing SET account_id = ? WHERE account_id IS NULL", (legacy_account_id(conn),))
+
+
 def migrate_database_postgres(conn: DatabaseConnection) -> None:
-    default_account_id = ensure_accounts_table(conn)
+    ensure_accounts_table(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS imported_files (
@@ -2724,7 +2751,7 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
     if not billing_columns:
         create_customer_billing_table(conn)
     elif "account_id" not in billing_columns:
-        migrate_legacy_customer_billing(conn, default_account_id)
+        migrate_legacy_customer_billing(conn)
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS payments_customer_id TEXT")
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS payments_order_id TEXT")
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS payments_checkout_session_id TEXT")
@@ -2738,22 +2765,7 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS stripe_currency TEXT")
     ensure_affiliate_tables(conn)
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS account_id BIGINT")
-    conn.execute(
-        """
-        UPDATE customer_billing
-        SET account_id = COALESCE(
-            (
-                SELECT MIN(account_access_emails.account_id)
-                FROM account_access_emails
-                JOIN customer_users ON customer_users.email = account_access_emails.email
-                WHERE customer_users.id = customer_billing.customer_user_id
-            ),
-            ?
-        )
-        WHERE account_id IS NULL
-        """,
-        (default_account_id,),
-    )
+    backfill_billing_accounts(conn)
     duplicate_account = conn.execute(
         """
         SELECT account_id
@@ -2772,6 +2784,12 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
 
 
 def migrate_database(conn: DatabaseConnection) -> None:
+    migrate_database_tables(conn)
+    # The blank "primary" account older versions kept in every database: gone once nothing is filed under it.
+    account_cleanup.remove_empty_placeholder(sys.modules[__name__], conn)
+
+
+def migrate_database_tables(conn: DatabaseConnection) -> None:
     national_grid.ensure_schema(conn)
     xcel.ensure_schema(conn)
     coned_oru.ensure_schema(conn)
@@ -2784,7 +2802,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
         ensure_interval_sources(conn)
         return
 
-    default_account_id = ensure_accounts_table(conn)
+    ensure_accounts_table(conn)
     imported_columns = table_columns(conn, "imported_files")
     needs_imported_migration = (
         not imported_columns
@@ -2807,7 +2825,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
             )
             """
         )
-        if imported_columns:
+        if imported_columns and conn.execute("SELECT 1 FROM imported_files LIMIT 1").fetchone() is not None:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO imported_files_new (
@@ -2816,8 +2834,9 @@ def migrate_database(conn: DatabaseConnection) -> None:
                 SELECT path, ?, modified_time, interval_count, imported_at, NULL
                 FROM imported_files
                 """,
-                (default_account_id,),
+                (legacy_account_id(conn),),
             )
+        if imported_columns:
             conn.execute("DROP TABLE imported_files")
         conn.execute("ALTER TABLE imported_files_new RENAME TO imported_files")
     else:
@@ -2852,7 +2871,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
             )
             """
         )
-        if interval_columns:
+        if interval_columns and conn.execute("SELECT 1 FROM interval_readings LIMIT 1").fetchone() is not None:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO interval_readings_new (
@@ -2861,8 +2880,9 @@ def migrate_database(conn: DatabaseConnection) -> None:
                 SELECT ?, start_epoch, duration_s, wh, source_path, imported_at
                 FROM interval_readings
                 """,
-                (default_account_id,),
+                (legacy_account_id(conn),),
             )
+        if interval_columns:
             conn.execute("DROP TABLE interval_readings")
         conn.execute("ALTER TABLE interval_readings_new RENAME TO interval_readings")
     else:
@@ -3456,7 +3476,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
         create_customer_billing_table(conn)
         billing_columns = table_columns(conn, "customer_billing")
     elif "account_id" not in billing_columns:
-        migrate_legacy_customer_billing(conn, default_account_id)
+        migrate_legacy_customer_billing(conn)
         billing_columns = table_columns(conn, "customer_billing")
     if "payments_customer_id" not in billing_columns:
         conn.execute("ALTER TABLE customer_billing ADD COLUMN payments_customer_id TEXT")
@@ -3483,22 +3503,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
     ensure_affiliate_tables(conn)
     if "account_id" not in billing_columns:
         conn.execute("ALTER TABLE customer_billing ADD COLUMN account_id INTEGER")
-        conn.execute(
-            """
-            UPDATE customer_billing
-            SET account_id = COALESCE(
-                (
-                    SELECT MIN(account_access_emails.account_id)
-                    FROM account_access_emails
-                    JOIN customer_users ON customer_users.email = account_access_emails.email
-                    WHERE customer_users.id = customer_billing.customer_user_id
-                ),
-                ?
-            )
-            WHERE account_id IS NULL
-            """,
-            (default_account_id,),
-        )
+        backfill_billing_accounts(conn)
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_billing_account_id ON customer_billing (account_id)")
     ensure_equipment_history_table(conn)
     seed_commission_registry(conn)
@@ -3913,7 +3918,7 @@ def get_bedrock_model_id() -> str:
 
 
 def build_household_question_context(account_number: str, question: str, target_date: str | None = None) -> dict[str, object]:
-    account = load_account(account_number) or {"account_number": account_number}
+    account = open_account(account_number)
     equipment = list_equipment_history(account_number)
     estimate = estimate_equipment_loads(equipment, target_date)
     context: dict[str, object] = {
@@ -7831,6 +7836,14 @@ def serialize_account_row(row: sqlite3.Row | tuple | None) -> dict[str, object] 
 ACCOUNT_FIELD_UNSET = object()
 
 
+class NoAccountChosen(ValueError):
+    """Work was asked for without saying which electric account it is for."""
+
+
+class AccountNotOnFile(NoAccountChosen):
+    """An account number was given, but no account with that number has been saved."""
+
+
 def set_account_disabled(account_number: str | None, disabled: bool) -> dict[str, object]:
     """Disabled accounts stay on file but customers cannot open them and they stop syncing."""
     normalized = normalize_account_number(account_number)
@@ -7863,6 +7876,9 @@ def get_or_create_account(
     meter_value: str | None | object = ACCOUNT_FIELD_UNSET,
 ) -> dict[str, object]:
     normalized_number = normalize_account_number(account_number)
+    if not normalized_number:
+        # Nothing is filed under a made-up account. The caller has to say which account it means.
+        raise NoAccountChosen("Choose an electric account first.")
     normalized_date = normalize_optional_date(baseline_date) if baseline_date is not None else None
     normalized_energy_company = clean_energy_company(energy_company)
     meter_value_supplied = meter_value is not ACCOUNT_FIELD_UNSET
@@ -7986,9 +8002,8 @@ def list_accounts() -> list[dict[str, object]]:
                    household_profiles.address
             FROM accounts
             LEFT JOIN household_profiles ON household_profiles.account_id = accounts.id
-            ORDER BY CASE WHEN account_number = ? THEN 0 ELSE 1 END, display_name, account_number
-            """,
-            (DEFAULT_ACCOUNT_NUMBER,),
+            ORDER BY display_name, account_number
+            """
         ).fetchall()
     accounts: list[dict[str, object]] = []
     for row in rows:
@@ -8039,11 +8054,10 @@ def list_account_page(search: str | None = None, page: int = 1, per_page: int = 
             FROM accounts
             LEFT JOIN household_profiles ON household_profiles.account_id = accounts.id
             {where_clause}
-            ORDER BY CASE WHEN accounts.account_number = ? THEN 0 ELSE 1 END,
-                     accounts.display_name, accounts.account_number
+            ORDER BY accounts.display_name, accounts.account_number
             LIMIT ? OFFSET ?
             """,
-            tuple([*params, DEFAULT_ACCOUNT_NUMBER, safe_per_page, offset]),
+            tuple([*params, safe_per_page, offset]),
         ).fetchall()
 
     accounts: list[dict[str, object]] = []
@@ -8232,10 +8246,7 @@ def remembered_customer_account_number(email: str) -> str | None:
 
 
 def best_customer_account_number(email: str) -> str | None:
-    """Without a remembered choice, open the account that actually has readings.
-
-    The built-in placeholder account ("primary") is chosen only when nothing else is available.
-    """
+    """Without a remembered choice, open an account that has readings before one that has none."""
     with get_db_connection() as conn:
         row = conn.execute(
             """
@@ -8246,11 +8257,10 @@ def best_customer_account_number(email: str) -> str | None:
             WHERE account_access_emails.email = ? AND accounts.disabled_at IS NULL
             ORDER BY
                 CASE WHEN (SELECT COUNT(*) FROM interval_readings WHERE interval_readings.account_id = accounts.id) > 0 THEN 0 ELSE 1 END,
-                CASE WHEN accounts.account_number = ? THEN 1 ELSE 0 END,
                 accounts.display_name, accounts.account_number
             LIMIT 1
             """,
-            (clean_email(email), DEFAULT_ACCOUNT_NUMBER),
+            (clean_email(email),),
         ).fetchone()
     return None if row is None else str(row["account_number"])
 
@@ -8260,18 +8270,26 @@ def choose_customer_account_number(email: str, requested_account_number: str | N
         normalized = normalize_account_number(requested_account_number)
         remember_customer_account(email, normalized)
         return normalized
-    remembered = remembered_customer_account_number(email)
-    if remembered and remembered != DEFAULT_ACCOUNT_NUMBER:
-        return remembered
-    # Never reopen the empty placeholder when an account with readings is available.
-    return best_customer_account_number(email) or remembered
+    return remembered_customer_account_number(email) or best_customer_account_number(email)
 
 
 def load_account(account_number: str | None = None) -> dict[str, object]:
+    """The account with this number, started if it is new. Use open_account to only look."""
     normalized = normalize_account_number(account_number)
     with get_db_connection() as conn:
         account = get_or_create_account(conn, normalized)
         conn.commit()
+    return account
+
+
+def open_account(account_number: str | None) -> dict[str, object]:
+    """The saved account with this number. Looking at a page never starts an account."""
+    normalized = normalize_account_number(account_number)
+    if not normalized:
+        raise NoAccountChosen("Choose an electric account first.")
+    account = find_account(normalized)
+    if account is None:
+        raise AccountNotOnFile("No electric account with that number is on file.")
     return account
 
 
@@ -14773,7 +14791,7 @@ def build_account_view(
     settings: dict[str, object],
     report_path: Path | None = None,
 ) -> tuple[dict[str, object], dict[str, object] | None]:
-    account = load_account(account_number)
+    account = open_account(account_number)
     accounts = list_accounts()
     household_profile = load_household_profile(account["account_number"])
     load_items = list_load_items(account["account_number"])
@@ -14818,7 +14836,7 @@ STAFF_LAST_ACCOUNT_SESSION_KEY = "staff_last_account"
 
 
 def busiest_account_number() -> str | None:
-    """The enabled account with the newest readings, so staff never land on an empty placeholder."""
+    """The enabled account with the newest readings, so staff land where there is something to see."""
     with get_db_connection() as conn:
         row = conn.execute(
             """
@@ -14838,14 +14856,23 @@ def choose_staff_account_number(account_number: str | None) -> str | None:
     """An explicit choice wins and is remembered; otherwise reopen the last one, then the busiest."""
     requested = (account_number or "").strip()
     if requested:
-        if has_request_context():
+        if has_request_context() and find_account(requested):
             session[STAFF_LAST_ACCOUNT_SESSION_KEY] = normalize_account_number(requested)
         return requested
     if has_request_context():
         remembered = session.get(STAFF_LAST_ACCOUNT_SESSION_KEY)
         if remembered and find_account(str(remembered)):
             return str(remembered)
-    return busiest_account_number() or account_number
+    return busiest_account_number() or first_account_number()
+
+
+def first_account_number() -> str | None:
+    """With no readings anywhere yet, the first enabled account in the order the list shows them."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT account_number FROM accounts WHERE disabled_at IS NULL ORDER BY display_name, account_number LIMIT 1"
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
 
 
 def build_account_scaffold(
@@ -14854,7 +14881,7 @@ def build_account_scaffold(
     account_page_number: int = 1,
 ) -> dict[str, object]:
     account_number = choose_staff_account_number(account_number)
-    account = load_account(account_number)
+    account = open_account(account_number)
     account_page = list_account_page(search=account_search, page=account_page_number, per_page=10)
     household_profile = load_household_profile(account["account_number"])
     load_items = list_load_items(account["account_number"])
@@ -15145,6 +15172,25 @@ def create_web_app() -> Flask:
                 duration_ms=duration_ms,
             )
         return response
+
+    @app.errorhandler(NoAccountChosen)
+    def no_account_chosen(exc):
+        """Something that needs an account was opened without one, or with a number that is not on file."""
+        missing = isinstance(exc, AccountNotOnFile)
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"error": str(exc)}), 404 if missing else 400
+        staff_user = current_staff_user()
+        if request.method == "GET" and staff_user is not None:
+            session.pop(STAFF_LAST_ACCOUNT_SESSION_KEY, None)
+            return render_template(
+                "staff_no_account.html",
+                page_title="Accounts",
+                active_account_number="",
+                missing=missing,
+                has_accounts=first_account_number() is not None,
+                can_start_account=staff_user["role"] != "Commissioner" and get_staff_commission_access(int(staff_user["id"])) is None,
+            ), 404 if missing else 200
+        return str(exc), 404 if missing else 400
 
     @app.errorhandler(Exception)
     def log_unhandled_exception(exc):
@@ -19494,7 +19540,7 @@ def create_web_app() -> Flask:
         return render_template(
             "comparison_report.html",
             comparison_packet=build_comparison_packet_context(comparison, report_path, csv_report_path),
-            account=load_account(account_number),
+            account=open_account(account_number),
             active_account_number=normalize_account_number(account_number),
             customer_mode=actor["kind"] == "customer",
             page_title="Comparison packet",
@@ -19535,7 +19581,7 @@ def create_web_app() -> Flask:
             settings = parse_settings(request.args)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-        account = load_account(request.args.get("account_number"))
+        account = open_account(request.args.get("account_number"))
         load_items = list_load_items(account["account_number"])
         load_summary = build_load_inventory_summary(load_items)
         load_overview = build_load_overview(load_items)
@@ -20662,6 +20708,12 @@ def main() -> None:
     if args.list_accounts:
         for item in account_cleanup.list_accounts_for_review(sys.modules[__name__]):
             print(json.dumps(item, sort_keys=True))
+        return
+
+    if args.placeholder_account_report:
+        with get_db_connection() as conn:
+            placeholder = account_cleanup.placeholder_report(sys.modules[__name__], conn)
+        print(json.dumps(placeholder or {"account_number": LEGACY_ACCOUNT_NUMBER, "present": False}, sort_keys=True))
         return
 
     if args.purge_accounts or args.purge_all_except is not None:
