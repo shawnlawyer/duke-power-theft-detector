@@ -13245,6 +13245,14 @@ def compute_alert_events(
     return events
 
 
+def instant_of(value: object) -> float:
+    """A reading's moment as a number, for putting readings in true time order across clock changes."""
+    try:
+        return pd.Timestamp(str(value)).timestamp()
+    except (TypeError, ValueError):
+        return float("-inf")
+
+
 def label_hour(hour: int) -> str:
     suffix = "a" if hour < 12 else "p"
     normalized = hour % 12 or 12
@@ -13378,6 +13386,7 @@ def find_top_jumps(df: pd.DataFrame, reading_date: ddate) -> list[dict[str, obje
     for row in top.head(5).itertuples(index=False):
         jumps.append(
             {
+                "timestamp": row.start.isoformat(),
                 "time": format_timestamp_label(row.start),
                 "previous_time": (
                     None if pd.isna(row.previous_start) else format_timestamp_label(row.previous_start)
@@ -13464,23 +13473,8 @@ def build_spike_intervals(alert_events: list[dict[str, object]]) -> list[dict[st
             }
         )
 
-    def sort_value(event: dict[str, object], key: str) -> float:
-        value = event.get(key)
-        if value in (None, ""):
-            return float("-inf")
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return float("-inf")
-
-    spike_intervals.sort(
-        key=lambda event: (
-            sort_value(event, "delta_kw"),
-            sort_value(event, "kw"),
-            str(event.get("timestamp") or ""),
-        ),
-        reverse=True,
-    )
+    # Newest first, by the moment of the reading. The page offers the other orders by name.
+    spike_intervals.sort(key=lambda event: instant_of(event.get("timestamp")), reverse=True)
     return spike_intervals
 
 
@@ -14543,14 +14537,27 @@ def list_input_files(limit: int = 100) -> list[str]:
     return sorted(files)[:limit]
 
 
+REPORT_FILE_STAMP = re.compile(r"-(\d{8}-\d{6}-\d{6})-[0-9a-f]{8}(?:\.[a-z]+)+$")
+
+
+def report_file_made_at(path: Path) -> str:
+    """When a report was made, from the time written into its name, so a copied or restored file keeps its place."""
+    stamp = REPORT_FILE_STAMP.search(path.name)
+    if stamp:
+        return stamp.group(1)
+    return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y%m%d-%H%M%S-%f")
+
+
 def list_report_files(limit: int = 20) -> list[str]:
+    """Saved reports, newest first by when each was made, not by the alphabet of their names."""
     ensure_data_dirs()
     files = [
-        path.name
+        path
         for path in OUTPUT_DIR.iterdir()
         if path.is_file() and path.suffix.lower() in {".csv", ".json", ".md"}
     ]
-    return sorted(files, reverse=True)[:limit]
+    files.sort(key=lambda path: (report_file_made_at(path), path.name), reverse=True)
+    return [path.name for path in files[:limit]]
 
 
 def resolve_input_file(relative_path: str) -> Path:

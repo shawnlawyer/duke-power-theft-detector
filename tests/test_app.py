@@ -5781,9 +5781,10 @@ def test_spike_table_renders_from_and_to_readings(tmp_path, monkeypatch):
     assert b"From kW" in response.data
     assert b"To kW" in response.data
     assert b"Above normal" in response.data
-    assert b"Largest jump" in response.data
-    assert b"Highest ending kW" in response.data
-    assert b"Most above normal" in response.data
+    # Sorting is by clicking the column headings, which replaced the Sort list.
+    assert b'data-spike-sort="delta_kw">Change</button>' in response.data
+    assert b'data-spike-sort="kw">To kW</button>' in response.data
+    assert b'data-spike-sort="excess_kw">Above normal</button>' in response.data
     assert b"id=\"spike-next\"" in response.data
     assert b"id=\"spike-interval-data\"" in response.data
     assert b"12:15 a.m." in response.data
