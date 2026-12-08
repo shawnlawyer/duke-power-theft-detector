@@ -77,7 +77,7 @@ def test_every_page_of_the_home_uses_its_rules(home):
     detail = home.get("/api/day-detail", query_string={"account_number": "acct-1", "date": "2024-02-10"}).get_json()
     assert detail["current_day"]["night_avg_kw"] == 3.0                  # The night window is the home's own.
     hourly = home.get("/hourly", query_string={"account_number": "acct-1"}).get_data(as_text=True)
-    assert hourly.count("profile-row overnight") == 2                     # 1 a.m. and 2 a.m.
+    assert hourly.count("hourly-column overnight") == 2                     # 1 a.m. and 2 a.m.
 
 
 def test_the_page_shows_saves_and_resets_the_rules(home):

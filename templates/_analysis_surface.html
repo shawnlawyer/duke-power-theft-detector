@@ -144,36 +144,42 @@
           </div>
         </div>
 
-        <div class="tool-panel-grid">
-          <div class="profile-panel">
-            <div class="profile-list dashboard-profile-list">
+        {% set hourly_peak = ranked_hours[0].kw if ranked_hours else 0 %}
+        {% set hourly_scale_max = hourly_peak if hourly_peak > 0 else 1 %}
+        <figure class="hourly-chart" aria-labelledby="hourly-chart-caption">
+          <figcaption id="hourly-chart-caption">
+            <span>Typical power use · kW</span>
+            <span class="hourly-legend"><i aria-hidden="true"></i> Night window</span>
+          </figcaption>
+          <div class="hourly-plot">
+            <div class="hourly-scale" aria-hidden="true"><span>{{ hourly_scale_max }}</span><span>{{ (hourly_scale_max / 2)|round(2) }}</span><span>0</span></div>
+            <ol class="hourly-columns" aria-label="Median power for each hour">
               {% for hour in analysis.hourly_profile %}
-                <div class="profile-row {% if (night_from < night_to and night_from <= hour.hour < night_to) or (night_from > night_to and (hour.hour >= night_from or hour.hour < night_to)) %}overnight{% endif %}">
-                  <span class="profile-label">{{ hour.label }}</span>
-                  <div class="profile-bar-track">
-                    <div class="profile-bar" style="width: {{ hour.pct }}%"></div>
-                  </div>
-                  <span class="profile-value">{{ hour.kw if hour.kw is not none else "n/a" }}</span>
-                </div>
+                {% set is_night = (night_from < night_to and night_from <= hour.hour < night_to) or (night_from > night_to and (hour.hour >= night_from or hour.hour < night_to)) %}
+                <li class="hourly-column{% if is_night %} overnight{% endif %}{% if hour.kw is none %} missing{% elif hour.kw == 0 %} zero{% endif %}" title="{{ hour.label }}: {{ (hour.kw|string ~ ' kW') if hour.kw is not none else 'No readings' }}{% if is_night %} · Night window{% endif %}">
+                  <span class="visually-hidden">{{ hour.label }}: {{ (hour.kw|string ~ ' kW') if hour.kw is not none else 'No readings' }}{% if is_night %}, night window{% endif %}.</span>
+                  <span class="hourly-column-track" aria-hidden="true">
+                    {% if hour.kw is not none %}<span class="hourly-column-bar" style="height: {{ hour.pct }}%"></span>{% else %}<span class="hourly-missing-mark">×</span>{% endif %}
+                  </span>
+                  <span class="hourly-time{% if hour.hour % 3 == 0 %} major{% endif %}" aria-hidden="true">{{ hour.label }}</span>
+                </li>
               {% endfor %}
-            </div>
+            </ol>
           </div>
+          <p class="hourly-chart-note">Midnight to 11 p.m. · {{ analysis.settings.tz }} · × means no readings</p>
+        </figure>
 
-          <div class="stack-panel">
-            <div class="mini-panel">
-              <h3>Heaviest hours</h3>
-              <div class="detail-list">
-                {% for hour in ranked_hours[:6] %}
-                  <article class="detail-list-item">
-                    <span>{{ hour.label }}</span>
-                    <strong>{{ hour.kw if hour.kw is not none else "n/a" }}{% if hour.kw is not none %} kW{% endif %}</strong>
-                  </article>
-                {% endfor %}
-              </div>
-            </div>
-
+        {% if ranked_hours %}
+          <p class="hourly-summary"><strong>Highest typical use: {{ ranked_hours[0].label|replace("a", " a.m.")|replace("p", " p.m.") }}, {{ ranked_hours[0].kw }} kW.</strong> Lowest: {{ ranked_hours[-1].label|replace("a", " a.m.")|replace("p", " p.m.") }}, {{ ranked_hours[-1].kw }} kW.</p>
+        {% endif %}
+        <details class="hourly-values">
+          <summary>See all hourly values</summary>
+          <div class="hourly-value-grid">
+            {% for hour in analysis.hourly_profile %}
+              <div><span>{{ hour.label }}</span><strong>{{ (hour.kw|string ~ ' kW') if hour.kw is not none else 'n/a' }}</strong></div>
+            {% endfor %}
           </div>
-        </div>
+        </details>
       </section>
 
       <section class="section-block">
@@ -185,7 +191,7 @@
           <li><strong>An hour with no readings shows n/a.</strong> Nothing is filled in.</li>
         </ol>
         <p><strong>Why the middle and not the average.</strong> If the 2 a.m. hour had readings of 0.3, 0.4 and 6.0 kW, the average would be 2.2 kW, which is not how the home behaved on any of those nights. The middle value is 0.4 kW, which is what a normal night there looked like. So one unusual night does not move this chart; it shows up on the Spike intervals and Daily report pages instead.</p>
-        <p class="plain-note">The length of each bar is relative to the tallest hour. The figures at the right are kilowatts.</p>
+        <p class="plain-note">The height of each bar shows typical power use in kilowatts, on the scale at the left. Open “See all hourly values” for the exact figures.</p>
       </section>
       {% endif %}
 
