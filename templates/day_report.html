@@ -135,6 +135,24 @@
 
     <section class="section-block">
       <div class="section-header"><div><p class="section-kicker">Ceiling</p><h2>Against the most this home could use</h2></div></div>
+      {% if report.panel %}
+        <p>
+          The main breaker is {{ report.panel.main_amps }} amps. At 240 volts it can deliver at most {{ report.panel.main_kw }} kW,
+          which is <strong>{{ report.panel.ceiling_kwh }} kWh</strong> in 24 hours. This day used {{ report.row.total_kwh }} kWh:
+          <strong>{{ report.panel.share_pct }}%</strong> of what the panel could physically deliver.
+        </p>
+        <svg class="ceiling-bar" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="{{ report.panel.share_pct }} percent of what the main breaker could deliver">
+          <rect class="ceiling-track" x="0" y="0" width="100" height="4" rx="2"/>
+          <rect class="ceiling-fill{{ ' over' if report.panel.over else '' }}" x="0" y="0" width="{{ [report.panel.share_pct, 100]|min }}" height="4" rx="2"/>
+        </svg>
+        {% if report.panel.over or report.panel.peak_over %}
+          <p class="plain-note"><strong>More than the main breaker could deliver.</strong> {% if report.panel.peak_over %}The highest reading ({{ report.row.max_kw }} kW) is above the main breaker's {{ report.panel.main_kw }} kW. {% endif %}A home cannot draw more than its main breaker allows for long, so this points to a question about the meter, the readings or the breaker size entered, not about what was switched on.</p>
+        {% else %}
+          <p class="plain-note">The highest reading ({{ report.row.max_kw }} kW) was {{ report.panel.peak_share_pct }}% of the main breaker's {{ report.panel.main_kw }} kW.</p>
+        {% endif %}
+      {% else %}
+        <p class="plain-note">Enter the main breaker size in the <a class="inline-link" href="{{ url_for('breaker_box_page', account_number=account.account_number) }}">breaker box</a> to see the most this home could physically draw in a day.</p>
+      {% endif %}
       {% if report.ceiling %}
         <p>
           Everything on this home's inventory list ({{ report.ceiling.item_count }} item{{ "" if report.ceiling.item_count == 1 else "s" }}, {{ report.ceiling.all_on_kw }} kW together),
@@ -173,6 +191,7 @@
             <p><strong>What the readings show.</strong> {{ pattern.evidence }}</p>
             <p><strong>What behaves this way.</strong> {{ pattern.fits }}</p>
             {% if pattern.inventory %}<p class="plain-note">{{ pattern.inventory }}</p>{% endif %}
+            {% if pattern.circuits %}<p class="plain-note">{{ pattern.circuits }}</p>{% endif %}
           </article>
         {% endfor %}
       {% else %}

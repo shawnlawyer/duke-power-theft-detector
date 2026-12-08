@@ -69,6 +69,7 @@ from werkzeug.utils import secure_filename
 
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
+import breaker_box
 import day_insight
 import day_report
 import affiliate_payments
@@ -1182,6 +1183,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     ops_queue.ensure_tables(sys.modules[__name__], conn)
     usage_alerts.ensure_tables(sys.modules[__name__], conn)
     day_insight.ensure_tables(sys.modules[__name__], conn)
+    breaker_box.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -19580,6 +19582,80 @@ def create_web_app() -> Flask:
             label_kinds=day_insight.LABEL_KINDS,
             page_title="Day report",
         )
+
+    def breaker_box_actor(write: bool = False):
+        account_number = request.values.get("account_number")
+        actor = require_account_actor(account_number, write=write)
+        if not isinstance(actor, dict):
+            return actor, None
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        return actor, account
+
+    @app.get("/breaker-box")
+    def breaker_box_page():
+        """The home's electrical panel as a virtual breaker box."""
+        actor, account = breaker_box_actor()
+        if account is None:
+            return actor
+        customer_mode = actor["kind"] == "customer"
+        load_items = list_load_items(account["account_number"])
+        return render_template(
+            "breaker_box.html",
+            panel=breaker_box.load(sys.modules[__name__], account, load_items),
+            load_items=load_items,
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=customer_mode,
+            commission_read_only=actor["kind"] == "commission",
+            can_edit=(actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner")
+            or (customer_mode and actor["account_access"]["access_level"] == "Manager"),
+            inventory_endpoint="customer_inventory_page" if customer_mode else "inventory_page",
+            page_title="Breaker box",
+        )
+
+    def breaker_box_change(action: str, work):
+        actor, account = breaker_box_actor(write=True)
+        if account is None:
+            return actor
+        try:
+            message = work(account)
+            record_actor_event(actor, f"panel.{action}", account_number=account["account_number"], target_type="panel", target_id=account["account_number"])
+            flash(message)
+        except ValueError as exc:
+            flash(str(exc))
+        return redirect(url_for("breaker_box_page", account_number=account["account_number"]))
+
+    @app.post("/breaker-box/main")
+    def save_breaker_box_main():
+        def work(account):
+            amps = breaker_box.save_main(sys.modules[__name__], account, request.form.get("main_amps"))
+            return f"Main breaker saved as {amps} amps."
+        return breaker_box_change("main_saved", work)
+
+    @app.post("/breaker-box/breakers")
+    def add_breaker_box_breaker():
+        def work(account):
+            saved = breaker_box.add_breaker(
+                sys.modules[__name__], account, request.form.get("slot"), request.form.get("amps"), request.form.get("poles"), request.form.get("label"))
+            return f"Added {saved['label']} in slot {saved['slot']}."
+        return breaker_box_change("breaker_added", work)
+
+    @app.post("/breaker-box/breakers/<int:breaker_id>/delete")
+    def remove_breaker_box_breaker(breaker_id: int):
+        def work(account):
+            if not breaker_box.remove_breaker(sys.modules[__name__], account, breaker_id):
+                raise ValueError("That breaker is no longer on the panel.")
+            return "Breaker removed."
+        return breaker_box_change("breaker_removed", work)
+
+    @app.post("/breaker-box/breakers/<int:breaker_id>/loads")
+    def set_breaker_box_loads(breaker_id: int):
+        def work(account):
+            count = breaker_box.set_loads(sys.modules[__name__], account, breaker_id, request.form.getlist("load_item_ids"))
+            return f"Saved. {count} inventory item{'' if count == 1 else 's'} on this breaker."
+        return breaker_box_change("loads_saved", work)
 
     @app.post("/day-report/labels")
     def add_day_label():

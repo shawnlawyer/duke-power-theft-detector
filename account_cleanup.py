@@ -32,6 +32,10 @@ ACCOUNT_TABLES = (
     "affiliate_commissions",
     "account_equipment_history",
     "household_assistant_interactions",
+    "day_labels",
+    "panel_breaker_loads",
+    "panel_breakers",
+    "electrical_panels",
     "audit_events",
 )
 CUSTOMER_TABLES = (

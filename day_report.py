@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import breaker_box
 import day_insight
 
 # The same keys the day table's column headings use.
@@ -134,6 +135,7 @@ def build(api, account: dict, target_date: str | None, sort: str | None, directi
                 break
 
     load_items = api.list_load_items(account_number)
+    panel = breaker_box.load(api, account, load_items)
     profile = api.load_household_profile(account_number)
     weather = api.load_day_weather(account_number, day.isoformat(), settings["tz"])
     readings = _day_readings(api, int(account["id"]), day, settings["tz"])
@@ -168,7 +170,10 @@ def build(api, account: dict, target_date: str | None, sort: str | None, directi
         "curve": _curve(series, None if baseline is None else float(baseline)),
         "everyday": day_insight.everyday_terms(row["total_kwh"], api.COMMON_LOAD_CATALOG, load_items, profile.get("occupant_count")),
         "ceiling": day_insight.ceiling(row["total_kwh"], row["max_kw"], load_items),
-        "patterns": day_insight.patterns(series, interval_minutes, float(row["min_kw"]), earlier_min, days_raised, load_items, weather),
+        "patterns": day_insight.patterns(
+            series, interval_minutes, float(row["min_kw"]), earlier_min, days_raised, load_items, weather,
+            circuits=lambda added_kw: breaker_box.circuits_for(panel, added_kw)),
+        "panel": breaker_box.against_day(panel, row["total_kwh"], row["max_kw"]),
         "caveat": day_insight.CAVEAT, "quiet_kw": round(quiet, 2),
         "spikes": spikes, "weather": weather, "notes": note_index.get(day.isoformat(), []),
         "labels": day_insight.labels_by_date(api, account).get(day.isoformat(), []),

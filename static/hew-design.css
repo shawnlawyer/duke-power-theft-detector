@@ -1786,6 +1786,31 @@ body.hew-app {
 .hew-app .fingerprint { font-size: 0.78rem; word-break: break-all; }
 .hew-app .report-link { white-space: nowrap; }
 
+/* The virtual breaker box: a main breaker over two columns of numbered slots. */
+.hew-app .panel-box { max-width: 520px; padding: 14px; border: 2px solid var(--hew-ink-2); border-radius: var(--hew-radius); background: #2b3936; }
+.hew-app .panel-main { display: grid; gap: 2px; justify-items: center; margin: 0 auto 12px; padding: 10px 14px; max-width: 300px;
+  border-radius: var(--hew-radius-sm); background: var(--hew-ink); color: #fff; border: 1px solid #55706a; }
+.hew-app .panel-main span { font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.8; }
+.hew-app .panel-main strong { font-size: 1.3rem; color: #fff; }
+.hew-app .panel-main small { font-size: 0.74rem; opacity: 0.85; }
+.hew-app .panel-main.unset { background: #55706a; }
+.hew-app .panel-slots { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.hew-app .panel-column { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.hew-app .breaker { display: grid; grid-template-columns: minmax(30px, auto) 36px minmax(0, 1fr); align-items: center; gap: 6px; padding: 0 8px;
+  border-radius: 6px; background: var(--hew-surface); border: 1px solid var(--hew-line-strong); min-width: 0; }
+.hew-app .breaker { height: 38px; flex: 0 0 auto; }
+.hew-app .breaker.double { height: 80px; border-left: 5px solid var(--hew-teal-500); }
+.hew-app .breaker.over { border-color: var(--hew-amber-500); }
+.hew-app .breaker.empty { background: transparent; border: 1px dashed #6d8882; color: #c9d6d3; }
+.hew-app .breaker.empty { grid-template-columns: minmax(30px, auto) minmax(0, 1fr); }
+.hew-app .breaker-slot { white-space: nowrap; }
+.hew-app .breaker-slot { font-size: 0.7rem; color: var(--hew-ink-3); }
+.hew-app .breaker.empty .breaker-slot, .hew-app .breaker.empty .breaker-label { color: #a9bbb7; }
+.hew-app .breaker-amps { font-weight: 700; font-size: 0.9rem; text-align: center; padding: 2px 0; border-radius: 4px; background: var(--hew-ink); color: #fff; }
+.hew-app .breaker-label { font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hew-app .check-row { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 4px 0; }
+.hew-app .check-row input { width: auto; }
+
 @media print {
   .hew-app .app-sidebar, .hew-app .app-topbar, .hew-app footer, .hew-app .report-nav, .hew-app .report-order,
   .hew-app .flash-list, .hew-app .skip-link, .hew-app .label-form, .hew-app .report-list .inline-form { display: none !important; }

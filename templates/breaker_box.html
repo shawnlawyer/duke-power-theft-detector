@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+
+{% macro slot_cell(cell) -%}
+  {% if cell.breaker and cell.first %}
+    <div class="breaker{{ ' double' if cell.breaker.poles == 2 else '' }}{{ ' over' if cell.breaker.over else '' }}" id="breaker-{{ cell.breaker.id }}">
+      <span class="breaker-slot">{{ cell.breaker.slot_label }}</span>
+      <span class="breaker-amps">{{ cell.breaker.amps }}</span>
+      <span class="breaker-label">{{ cell.breaker.label }}</span>
+    </div>
+  {% elif not cell.breaker %}
+    <div class="breaker empty"><span class="breaker-slot">{{ cell.slot }}</span><span class="breaker-label">Empty</span></div>
+  {% endif %}
+{%- endmacro %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">Breaker box</p>
+          <h2>This home's electrical panel</h2>
+          <p class="plain-note">Copy the panel as it is on the wall. The main breaker sets the most the home can draw; each breaker below shows what its circuit can carry. Day reports use this to set a day against a hard ceiling and to say which circuits could carry a jump.</p>
+        </div>
+      </div>
+
+      <div class="panel-box" role="group" aria-label="Electrical panel">
+        <div class="panel-main{{ '' if panel.main_amps else ' unset' }}">
+          <span>Main breaker</span>
+          <strong>{% if panel.main_amps %}{{ panel.main_amps }} A{% else %}Not entered{% endif %}</strong>
+          {% if panel.main_amps %}<small>{{ panel.main_kw }} kW at most · {{ panel.ceiling_kwh }} kWh in 24 hours</small>{% endif %}
+        </div>
+        <div class="panel-slots">
+          <div class="panel-column">{% for row in panel.rows %}{{ slot_cell(row.left) }}{% endfor %}</div>
+          <div class="panel-column">{% for row in panel.rows %}{{ slot_cell(row.right) }}{% endfor %}</div>
+        </div>
+      </div>
+      <p class="plain-note">Odd slots are on the left and even slots on the right, as on a real panel. A double breaker takes two slots, one above the other.</p>
+
+      {% if can_edit %}
+        <div class="report-columns">
+          <form action="{{ url_for('save_breaker_box_main') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <h3>Main breaker</h3>
+            <label>
+              <span>Size, in amps</span>
+              <select name="main_amps" required>
+                <option value="">Choose</option>
+                {% for size in panel.main_sizes %}<option value="{{ size }}"{% if size == panel.main_amps %} selected{% endif %}>{{ size }} A</option>{% endfor %}
+              </select>
+              <small>The number on the large breaker at the top of the panel.</small>
+            </label>
+            <div class="button-row"><button type="submit">Save main breaker</button></div>
+          </form>
+
+          <form action="{{ url_for('add_breaker_box_breaker') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <h3>Add a breaker</h3>
+            <div class="field-grid">
+              <label>
+                <span>Slot</span>
+                <select name="slot" required>
+                  {% for slot in panel.free_slots %}<option value="{{ slot }}">{{ slot }} ({{ "left" if slot % 2 else "right" }})</option>{% endfor %}
+                </select>
+              </label>
+              <label>
+                <span>Size, in amps</span>
+                <select name="amps" required>
+                  {% for size in panel.breaker_sizes %}<option value="{{ size }}"{% if size == 20 %} selected{% endif %}>{{ size }} A</option>{% endfor %}
+                </select>
+              </label>
+              <label>
+                <span>Single or double</span>
+                <select name="poles" required>
+                  <option value="1">Single (120 volts, one slot)</option>
+                  <option value="2">Double (240 volts, two slots)</option>
+                </select>
+              </label>
+              <label>
+                <span>What it feeds</span>
+                <input type="text" name="label" maxlength="80" placeholder="Range, water heater, kitchen outlets">
+              </label>
+            </div>
+            <div class="button-row"><button type="submit">Add breaker</button></div>
+          </form>
+        </div>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">Circuits</p>
+          <h2>{{ panel.breakers|length }} breaker{{ "" if panel.breakers|length == 1 else "s" }} entered</h2>
+          <p class="plain-note">What each circuit can carry is its size times its voltage. "On the list" is the inventory items placed on it, all switched on at once.</p>
+        </div>
+      </div>
+      {% if panel.breakers %}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Slot</th><th>What it feeds</th><th class="num">Size</th><th class="num">Can carry</th><th class="num">On the list</th><th>Inventory on this breaker</th>{% if can_edit %}<th></th>{% endif %}</tr></thead>
+            <tbody>
+              {% for breaker in panel.breakers %}
+                <tr>
+                  <td>{{ breaker.slot_label }}</td>
+                  <td><strong>{{ breaker.label }}</strong></td>
+                  <td class="num">{{ breaker.amps }} A {{ breaker.kind|lower }}</td>
+                  <td class="num">{{ breaker.capacity_kw }} kW</td>
+                  <td class="num">{% if breaker.loads %}{{ breaker.listed_kw }} kW{% if breaker.over %} <span class="pill warning">Over</span>{% endif %}{% else %}-{% endif %}</td>
+                  <td>
+                    {% if can_edit and load_items %}
+                      <details class="label-form">
+                        <summary>{% if breaker.loads %}{% for item in breaker.loads %}{{ item.label }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}Choose items{% endif %}</summary>
+                        <form action="{{ url_for('set_breaker_box_loads', breaker_id=breaker.id) }}" method="post">
+                          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                          <input type="hidden" name="account_number" value="{{ account.account_number }}">
+                          {% for item in load_items %}
+                            <label class="check-row"><input type="checkbox" name="load_item_ids" value="{{ item.id }}"{% if item.id in breaker.load_ids %} checked{% endif %}> {{ item.label }} ({{ item.quantity }} × {{ item.watts_each|round|int }} W)</label>
+                          {% endfor %}
+                          <button type="submit" class="button-secondary button-small">Save</button>
+                        </form>
+                      </details>
+                    {% else %}
+                      {% for item in breaker.loads %}{{ item.label }}{% if not loop.last %}, {% endif %}{% else %}-{% endfor %}
+                    {% endif %}
+                  </td>
+                  {% if can_edit %}
+                    <td class="num">
+                      <form action="{{ url_for('remove_breaker_box_breaker', breaker_id=breaker.id) }}" method="post">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="account_number" value="{{ account.account_number }}">
+                        <button type="submit" class="button-secondary button-small">Remove</button>
+                      </form>
+                    </td>
+                  {% endif %}
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if panel.main_amps %}
+          <p class="plain-note">The breaker sizes add up to {{ panel.breaker_amps }} amps under a {{ panel.main_amps }}-amp main breaker. Adding up to more than the main is normal: panels are built on the understanding that not everything runs at once, and the main breaker is the limit that counts.</p>
+        {% endif %}
+      {% else %}
+        <p class="plain-note">No breakers have been entered yet.</p>
+      {% endif %}
+      {% if panel.unplaced and panel.breakers %}
+        <p class="plain-note">Inventory not yet placed on a breaker: {% for item in panel.unplaced %}{{ item.label }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+      {% elif not load_items %}
+        <p class="plain-note">Nothing is on the <a class="inline-link" href="{{ url_for(inventory_endpoint, account_number=account.account_number) }}">inventory list</a> yet. Add the home's equipment there and it can be placed on breakers here.</p>
+      {% endif %}
+    </section>
+  </main>
+{% endblock %}

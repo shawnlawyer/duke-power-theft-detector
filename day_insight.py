@@ -171,7 +171,7 @@ def _inventory_line(added_kw: float, load_items) -> str:
     return f"Nothing on this home's inventory list is listed at about {added_kw:.1f} kW."
 
 
-def patterns(series: list[dict], interval_minutes: int, day_min_kw: float, earlier_min_kw: list[float], days_raised: int, load_items, weather: dict | None) -> list[dict]:
+def patterns(series: list[dict], interval_minutes: int, day_min_kw: float, earlier_min_kw: list[float], days_raised: int, load_items, weather: dict | None, circuits=None) -> list[dict]:
     """What the shape of the day is consistent with. Each entry carries the readings behind it."""
     if not series:
         return []
@@ -193,7 +193,7 @@ def patterns(series: list[dict], interval_minutes: int, day_min_kw: float, earli
                     "Equipment that is stuck on or left on: a heating element or thermostat that no longer switches off, a pump that"
                     " runs without stopping, a space heater or dehumidifier left running. A fault of this kind shows the same raised"
                     " level hour after hour and day after day, which is how it differs from something that runs and finishes."),
-                "inventory": _inventory_line(rise, load_items),
+                "inventory": _inventory_line(rise, load_items), "size_kw": rise,
             })
 
     if found:
@@ -214,7 +214,7 @@ def patterns(series: list[dict], interval_minutes: int, day_min_kw: float, earli
                 "evidence": (
                     f"From {run['start']} to {clock(run['end_minute'])} the home drew about {run['added_kw']:.1f} kW more than its quiet level"
                     f" of {quiet:.2f} kW, holding nearly level, then dropped back. That stretch used about {run['kwh']:.1f} kWh."),
-                "fits": fits, "inventory": _inventory_line(run["added_kw"], load_items),
+                "fits": fits, "inventory": _inventory_line(run["added_kw"], load_items), "size_kw": run["added_kw"],
             })
 
     bursts = [run for run in runs if BURST_MINUTES[0] <= run["minutes"] <= BURST_MINUTES[1] and BURST_KW[0] <= run["added_kw"] <= BURST_KW[1]]
@@ -231,7 +231,7 @@ def patterns(series: list[dict], interval_minutes: int, day_min_kw: float, earli
                 "fits": (
                     "Equipment that heats, rests and heats again: an electric water heater reheating its tank (about 4.5 kW for 20 to 60"
                     " minutes at a time), an electric oven or dryer cycling, a heat pump or air conditioner starting and stopping."),
-                "inventory": _inventory_line(typical_size, load_items),
+                "inventory": _inventory_line(typical_size, load_items), "size_kw": typical_size,
             })
 
     if not found and runs:
@@ -242,8 +242,12 @@ def patterns(series: list[dict], interval_minutes: int, day_min_kw: float, earli
                 f"From {biggest['start']} to {clock(biggest['end_minute'])} ({length(biggest['minutes'])}) the home drew about"
                 f" {biggest['added_kw']:.1f} kW more than its quiet level of {quiet:.2f} kW."),
             "fits": "Something used briefly: cooking, a clothes dryer, a kettle, or a large motor starting.",
-            "inventory": _inventory_line(biggest["added_kw"], load_items),
+            "inventory": _inventory_line(biggest["added_kw"], load_items), "size_kw": biggest["added_kw"],
         })
+
+    for item in found:
+        # With a breaker box entered, say which circuits are large enough to carry what was measured.
+        item["circuits"] = circuits(item["size_kw"]) if circuits is not None else ""
 
     summary = (weather or {}).get("summary") or {}
     if found and (weather or {}).get("available"):
@@ -251,10 +255,10 @@ def patterns(series: list[dict], interval_minutes: int, day_min_kw: float, earli
         station = ((weather or {}).get("station") or {}).get("name") or "the nearest weather station"
         if low is not None and float(low) <= 32:
             found.append({"kind": "weather", "title": "It was a freezing day", "evidence": f"{station} recorded a low of {float(low):.0f} F.",
-                          "fits": "Electric heat, heat strips and water heaters all run longer on a day like that.", "inventory": ""})
+                          "fits": "Electric heat, heat strips and water heaters all run longer on a day like that.", "inventory": "", "circuits": ""})
         elif high is not None and float(high) >= 90:
             found.append({"kind": "weather", "title": "It was a hot day", "evidence": f"{station} recorded a high of {float(high):.0f} F.",
-                          "fits": "Air conditioning runs longer on a day like that.", "inventory": ""})
+                          "fits": "Air conditioning runs longer on a day like that.", "inventory": "", "circuits": ""})
     return found
 
 
