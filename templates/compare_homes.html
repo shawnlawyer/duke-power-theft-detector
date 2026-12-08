@@ -36,9 +36,14 @@
             </ul>
             {% if more_choices %}<p class="plain-note">{{ more_choices }} more homes are not listed here. Open one of them first and it will be included.</p>{% endif %}
           </fieldset>
-          <div class="field-grid">
-            <label><span>From</span><input type="date" name="start" value="{{ range_start or '' }}"></label>
-            <label><span>To</span><input type="date" name="end" value="{{ range_end or '' }}"></label>
+          <div class="range-field" data-range-picker data-optional data-start-name="start" data-end-name="end">
+            <p class="range-title">Days to compare</p>
+            <p class="range-summary" data-range-summary aria-live="polite"></p>
+            <div class="range-calendar" data-range-calendar hidden></div>
+            <div class="field-grid range-fallback" data-range-fallback>
+              <label><span>From</span><input type="date" name="start" value="{{ range_start or '' }}"></label>
+              <label><span>To</span><input type="date" name="end" value="{{ range_end or '' }}"></label>
+            </div>
           </div>
           <button type="submit">Compare</button>
         </form>

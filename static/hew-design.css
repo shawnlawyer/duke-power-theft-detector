@@ -1900,3 +1900,51 @@ body.hew-app {
 .hew-app .homes-table td { white-space: nowrap; }
 .hew-app .homes-table td:first-child { white-space: normal; }
 .hew-app .homes-pairs td { white-space: nowrap; }
+
+/* One calendar everywhere: a date shows as a button, the calendar opens under it. */
+.hew-app .date-field { position: relative; display: block; }
+.hew-app .date-field.is-range { margin-top: 6px; }
+.hew-app .date-trigger {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; width: 100%; min-height: 44px; padding: 9px 14px;
+  border: 1px solid var(--hew-line-strong); border-radius: var(--hew-radius); background: #fff; color: var(--hew-ink);
+  font: inherit; text-align: left; cursor: pointer; box-shadow: none;
+}
+.hew-app .date-trigger:hover { border-color: var(--hew-forest-900); background: #fff; color: var(--hew-ink); }
+.hew-app .date-trigger strong { font-family: var(--hew-font-display); font-weight: 600; font-size: 1rem; color: var(--hew-forest-900); }
+.hew-app .date-trigger strong.is-empty { font-family: inherit; font-weight: 500; color: var(--hew-ink-3); }
+.hew-app .date-trigger span { font-size: 0.85rem; color: var(--hew-ink-2); }
+.hew-app .date-trigger.is-error { border-color: var(--hew-red-500); }
+.hew-app .date-field.is-open .date-trigger { border-color: var(--hew-forest-900); }
+.hew-app .date-panel {
+  position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; width: max-content; max-width: calc(100vw - 32px);
+  padding: 12px 14px 14px; border: 1px solid var(--hew-line-strong); border-radius: var(--hew-radius);
+  background: var(--hew-surface, #fff); box-shadow: 0 12px 32px rgba(15, 45, 40, 0.18);
+}
+.hew-app .date-field.opens-left .date-panel { left: auto; right: 0; }
+.hew-app .date-panel .range-months.is-single { grid-template-columns: minmax(252px, 1fr); }
+.hew-app .date-panel .range-months { grid-template-columns: repeat(2, 252px); }
+.hew-app .date-panel .range-nav { align-items: center; gap: 4px; margin-bottom: 4px; }
+.hew-app .range-nav-space { flex: 1; }
+.hew-app .range-step {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0;
+  border: 1px solid var(--hew-line); border-radius: 50%; background: #fff; color: var(--hew-forest-900); cursor: pointer; box-shadow: none;
+}
+.hew-app .range-step:hover { background: var(--hew-teal-100); color: var(--hew-forest-900); }
+.hew-app .range-step svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.hew-app .range-clear, .hew-app .range-preset {
+  min-height: 30px; height: 30px; padding: 0 12px; border: 1px solid var(--hew-line); border-radius: 15px;
+  background: #fff; color: var(--hew-forest-900); font-size: 0.8rem; font-weight: 600; cursor: pointer; box-shadow: none;
+}
+.hew-app .range-clear:hover, .hew-app .range-preset:hover:not(:disabled) { background: var(--hew-teal-100); color: var(--hew-forest-900); }
+.hew-app .range-preset:disabled { color: var(--hew-ink-3); background: transparent; border-style: dashed; cursor: not-allowed; }
+.hew-app .range-presets { margin: 4px 0 14px; }
+.hew-app .range-presets[hidden] { display: none; }
+.hew-app .range-preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.hew-app .range-day:focus-visible { outline: 2px solid var(--hew-forest-900); outline-offset: -2px; }
+.hew-app .range-summary[hidden] { display: none; }
+@media (min-width: 900px) { .hew-app .range-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) {
+  .hew-app .date-panel .range-months { grid-template-columns: minmax(0, 1fr); }
+  .hew-app .date-panel { width: calc(100vw - 32px); max-width: 340px; }
+}
+@media print { .hew-app .date-panel { display: none; } }

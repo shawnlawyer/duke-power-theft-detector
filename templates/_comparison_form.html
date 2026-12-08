@@ -33,7 +33,7 @@
       {% for period, period_label in [('left', 'Earlier period'), ('right', 'Later period')] %}
         <div class="range-field" data-range-picker data-min="{{ saved_range.start or '' }}" data-max="{{ saved_range.end or '' }}" data-start-name="{{ period }}_start" data-end-name="{{ period }}_end">
           <p class="range-title">{{ period_label }}</p>
-          <p class="range-summary" data-range-summary aria-live="polite">Click a start day, then an end day.</p>
+          <p class="range-summary" data-range-summary aria-live="polite"></p>
           <div class="range-calendar" data-range-calendar hidden></div>
           <div class="comparison-file-grid range-fallback" data-range-fallback>
             <label class="upload-field">
@@ -47,6 +47,11 @@
           </div>
         </div>
       {% endfor %}
+    </div>
+    <div class="range-presets" data-range-presets data-source-start="right_start" data-target-start="left_start" hidden>
+      <p class="range-title">Quick comparisons</p>
+      <p class="plain-note" data-preset-note aria-live="polite"></p>
+      <div class="range-preset-row" data-preset-buttons></div>
     </div>
 
     <details class="advanced">
