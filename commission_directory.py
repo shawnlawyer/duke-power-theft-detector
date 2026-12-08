@@ -10,7 +10,7 @@ alone, and the page showing them is recorded in `domain_source`. Many agencies u
 the whole state government (ky.gov, nd.gov, wyo.gov, delaware.gov, wisconsin.gov). A shared domain
 says nothing about which agency a person works for, so those are left empty on purpose, and so is
 every agency whose mail domain has not been checked. An empty list means nobody can sign in for
-that commission yet; it does not stop a household from being asked.
+that commission yet.
 
 Matching a domain only lets a person ask. The site owner still approves each reviewer by name.
 
@@ -19,8 +19,8 @@ this product sends mail to it.
 
 A state commission mainly oversees investor-owned utilities. City-owned utilities and electric
 cooperatives are often outside its authority over rates, and that differs from state to state.
-COVERAGE says so wherever a household is asked, and an entry adds its own note where the state is
-known to be different.
+COVERAGE says so on each home's page, and an entry adds its own note where the state is known to be
+different.
 """
 from __future__ import annotations
 
@@ -121,9 +121,8 @@ def listing(api) -> list[dict[str, object]]:
         rows = conn.execute(
             """
             SELECT commission_organizations.registry_key,
-                   (SELECT COUNT(*) FROM commission_consents
-                     WHERE commission_consents.commission_id = commission_organizations.id
-                       AND commission_consents.revoked_at IS NULL) AS homes,
+                   (SELECT COUNT(*) FROM household_profiles
+                     WHERE household_profiles.jurisdiction_code = commission_organizations.jurisdiction_code) AS homes,
                    (SELECT COUNT(*) FROM staff_commission_access
                      WHERE staff_commission_access.commission_id = commission_organizations.id) AS reviewers
             FROM commission_organizations

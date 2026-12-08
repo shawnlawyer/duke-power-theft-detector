@@ -11,8 +11,8 @@
               <h2>Your access is waiting for approval.</h2>
               <p class="plain-note">You signed in with an address at {{ commission_wait.name }}. A person at Home Energy Watch confirms each reviewer before any home can be opened. Nothing more is needed from you; sign in again once you hear back.</p>
             {% else %}
-              <h2>No home has been shared with {{ commission_wait.name }} yet.</h2>
-              <p class="plain-note">A home appears here only after the people who manage it choose to let {{ commission_wait.name }} view it. They can stop at any time, and the home then leaves this list.</p>
+              <h2>No home in {{ commission_wait.name }}'s state has an account here yet.</h2>
+              <p class="plain-note">A home appears here when its service address is in the state {{ commission_wait.name }} covers.</p>
             {% endif %}
           {% elif has_disabled_account %}
             <h2>This account has been disabled.</h2>

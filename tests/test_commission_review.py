@@ -1,4 +1,4 @@
-"""Utility commission review: off until the household turns it on, read-only, and gone the moment it is turned off."""
+"""Utility commission review: a commission reads the homes in its own state, read-only, and every look is recorded."""
 import re
 
 import pandas as pd
@@ -8,7 +8,7 @@ import app
 import commission_directory
 import commission_review
 import home_compare
-from test_access_control import COMMISSION_EMAIL, commission_sign_in, nc_account, sc_account, share_with_commission
+from test_access_control import COMMISSION_EMAIL, commission_sign_in, nc_account, sc_account
 from test_app import authorize_account, bootstrap_staff, configure_tmp_paths, customer_sign_in, email_token_sign_in, sign_in
 
 
@@ -43,42 +43,77 @@ def actions():
     return [event["action"] for event in app.list_audit_events(page=1)["events"]]
 
 
-# --- Off unless the household turns it on ---------------------------------------------------
+def reviews(**wanted):
+    """What the review record holds, oldest first, optionally only the entries matching some fields."""
+    found = [event for event in reversed(app.list_audit_events(action="commission.review", per_page=100)["events"])]
+    return [event["metadata"] | {"account_number": event["account_number"], "actor_type": event["actor_type"]}
+            for event in found if all(event["metadata"].get(key) == value for key, value in wanted.items())]
 
 
-def test_a_home_in_the_commissions_state_is_not_visible_until_its_owner_allows_it(site):
-    nc_account("acct-raleigh", share=False)
-    app.save_account_profile("acct-raleigh", display_name="Maple House")
+# --- A commission reads the homes in its own state; nobody is asked ----------------------------
+
+
+def test_a_reviewer_sees_every_home_in_their_state_without_anyone_opting_in(site):
+    nc_account("acct-raleigh")
+    nc_account("acct-asheville")
+    sc_account("acct-columbia")
     client = app.web_app.test_client()
     reviewer = commission_sign_in(client)
 
-    assert app.commission_can_view_account(int(reviewer["id"]), "acct-raleigh") is False
-    assert app.list_commission_accounts(int(reviewer["id"])) == []
-    landing = client.get("/")
-    assert b"No home has been shared with North Carolina Utilities Commission yet" in landing.data
-    assert b"acct-raleigh" not in landing.data and b"Edenton" not in landing.data and b"Maple House" not in landing.data
-    for path in ("/days", "/day-report", "/inventory", "/breaker-box", "/compare-homes", "/period-report/month", "/alert-rules"):
-        response = client.get(path, query_string={"account_number": "acct-raleigh"})
-        assert response.status_code in (200, 403), path
-        assert b"Edenton" not in response.data and b"Maple House" not in response.data, path
-        assert b"acct-raleigh" not in response.data, path        # Not even the number they typed is shown back as an open account.
-
-    share_with_commission("acct-raleigh")
+    listed = {item["account_number"] for item in app.list_commission_accounts(int(reviewer["id"]))}
+    assert listed == {"acct-raleigh", "acct-asheville"}
     assert app.commission_can_view_account(int(reviewer["id"]), "acct-raleigh") is True
-    assert b"acct-raleigh" in client.get("/").data
     assert b"1 E Edenton St" in client.get("/account", query_string={"account_number": "acct-raleigh"}).data
+    # There is no permission to give: no table for it, and nothing on the home's page to tick.
+    with app.get_db_connection() as conn:
+        assert not app.table_exists(conn, "commission_consents")
+
+
+def test_a_home_in_another_state_is_out_of_reach(site):
+    nc_account("acct-raleigh")
+    sc_account("acct-columbia")
+    app.save_account_profile("acct-columbia", display_name="Palmetto House")
+    client = app.web_app.test_client()
+    reviewer = commission_sign_in(client)
+
+    assert app.commission_can_view_account(int(reviewer["id"]), "acct-columbia") is False
+    for path in ("/", "/days", "/account", "/inventory", "/notes"):
+        response = client.get(path, query_string={"account_number": "acct-columbia"})
+        assert response.status_code == 200, path          # They are shown their own first home instead.
+        assert b"Gervais" not in response.data and b"Palmetto House" not in response.data, path
+    for path in ("/day-report", "/breaker-box", "/compare-homes", "/period-report/month", "/whats-normal", "/alert-rules"):
+        response = client.get(path, query_string={"account_number": "acct-columbia"})
+        assert response.status_code == 403, path
+        assert b"Gervais" not in response.data and b"Palmetto House" not in response.data, path
+    assert client.get("/api/day-detail", query_string={"account_number": "acct-columbia", "date": "2024-04-01"}).status_code == 403
+
+
+def test_a_home_with_no_state_or_a_closed_account_is_on_no_commissions_list(site):
+    authorize_account("acct-nowhere", email="owner@example.com")
+    app.save_household_profile("acct-nowhere", {"address": "9 Pine Rd", "zip_code": "27601"})      # A ZIP code alone picks nobody.
+    nc_account("acct-closed")
+    nc_account("acct-open")
+    app.set_account_disabled("acct-closed", True)
+    client = app.web_app.test_client()
+    reviewer = commission_sign_in(client)
+
+    assert [item["account_number"] for item in app.list_commission_accounts(int(reviewer["id"]))] == ["acct-open"]
+    assert app.commission_can_view_account(int(reviewer["id"]), "acct-nowhere") is False
+    assert app.commission_can_view_account(int(reviewer["id"]), "acct-closed") is False
+    assert client.get("/breaker-box", query_string={"account_number": "acct-closed"}).status_code == 403
 
 
 def test_an_address_at_the_commission_is_not_enough_without_approval(site):
-    nc_account("acct-raleigh")                      # The owner has turned sharing on.
+    nc_account("acct-raleigh")
     client = app.web_app.test_client()
     reviewer = commission_sign_in(client, approve=False)
 
     assert app.commission_can_view_account(int(reviewer["id"]), "acct-raleigh") is False
+    assert app.list_commission_accounts(int(reviewer["id"])) == []
     waiting = client.get("/")
     assert b"Your access is waiting for approval" in waiting.data
     assert b"acct-raleigh" not in waiting.data and b"Edenton" not in waiting.data
-    assert client.get("/days", query_string={"account_number": "acct-raleigh"}).status_code in (200, 403)
+    assert client.get("/breaker-box", query_string={"account_number": "acct-raleigh"}).status_code == 403
     assert b"Edenton" not in client.get("/account", query_string={"account_number": "acct-raleigh"}).data
 
     commission_review.approve(app, int(reviewer["id"]), by_email="owner@example.com")
@@ -96,111 +131,62 @@ def test_lookalike_and_shared_domains_match_no_commission(site):
         assert app.get_commission_for_email(email) is None, email
 
 
-# --- The household decides -------------------------------------------------------------------
+# --- The household is told, not asked ----------------------------------------------------------
 
 
-def test_the_owner_turns_sharing_on_and_off_from_their_own_sign_in(site):
-    nc_account("acct-raleigh", email="owner@example.com", share=False)
+def test_the_homes_page_says_which_commission_can_read_it_and_what_it_sees(site):
+    nc_account("acct-raleigh", email="owner@example.com")
     client = app.web_app.test_client()
     customer_sign_in(client)
 
     page = client.get("/commission-review", query_string={"account_number": "acct-raleigh"})
     assert page.status_code == 200
-    assert b"North Carolina Utilities Commission" in page.data
-    assert b"Cannot view this home" in page.data
-    assert b"Allow North Carolina Utilities Commission to view my data" in page.data
+    assert b"North Carolina Utilities Commission" in page.data and b"Can read this home" in page.data
     assert b"South Carolina" not in page.data                       # Only the commission for the home's own state.
     for line in commission_review.VISIBLE + commission_review.HIDDEN:
         assert line.split(":")[0][:40].replace("'", "&#39;").encode() in page.data
-
-    unread = client.post("/commission-review", data={"account_number": "acct-raleigh", "commission_id": nc_commission_id(), "action": "allow"}, follow_redirects=True)
-    assert b"Tick the box" in unread.data
-    assert commission_review.for_account(app, "acct-raleigh")["commissions"][0]["allowed"] is False
-
-    allowed = client.post("/commission-review", data={"account_number": "acct-raleigh", "commission_id": nc_commission_id(), "action": "allow", "understood": "yes"}, follow_redirects=True)
-    assert b"Can view this home" in allowed.data
-    state = commission_review.for_account(app, "acct-raleigh")["commissions"][0]
-    assert state["allowed"] is True and state["allowed_by"] == "owner@example.com"
-    with app.get_db_connection() as conn:
-        consent = conn.execute("SELECT consent_version, granted_by_kind, revoked_at FROM commission_consents").fetchone()
-    assert (consent["consent_version"], consent["granted_by_kind"], consent["revoked_at"]) == (commission_review.CONSENT_VERSION, "customer", None)
-
-    stopped = client.post("/commission-review", data={"account_number": "acct-raleigh", "commission_id": nc_commission_id(), "action": "stop"}, follow_redirects=True)
-    assert b"Cannot view this home" in stopped.data and b"Turned off" in stopped.data
-    with app.get_db_connection() as conn:
-        rows = conn.execute("SELECT revoked_at, revoked_by_email FROM commission_consents").fetchall()
-    assert len(rows) == 1 and rows[0]["revoked_at"] and rows[0]["revoked_by_email"] == "owner@example.com"     # The history is kept.
-    assert "commission.sharing_allowed" in actions() and "commission.sharing_stopped" in actions()
+    assert b"Every page a reviewer opens is recorded" in page.data
+    # Nothing to tick, allow or stop: the page has no form of its own and takes no changes.
+    assert b"Allow North Carolina" not in page.data and b'name="commission_id"' not in page.data
+    assert client.post("/commission-review", data={"account_number": "acct-raleigh", "action": "stop"}).status_code == 405
+    assert app.commission_can_view_account(int(commission_sign_in(app.web_app.test_client())["id"]), "acct-raleigh") is True
 
 
-def test_only_someone_who_manages_the_home_can_decide(site):
-    nc_account("acct-raleigh", email="owner@example.com", share=False)
+def test_staff_and_viewers_see_the_same_notice_and_strangers_do_not(site):
+    nc_account("acct-raleigh", email="owner@example.com")
     app.create_customer_user("viewer@example.com", "A Viewer", "customer-password-123")
     app.add_account_access_email("acct-raleigh", "viewer@example.com", access_level="Viewer")
-    form = {"account_number": "acct-raleigh", "commission_id": nc_commission_id(), "action": "allow", "understood": "yes"}
+    query = {"account_number": "acct-raleigh"}
 
     viewer = app.web_app.test_client()
     customer_sign_in(viewer, email="viewer@example.com")
-    assert b"Only someone with Manager access" in viewer.get("/commission-review", query_string={"account_number": "acct-raleigh"}).data
-    assert viewer.post("/commission-review", data=form).status_code == 403
-
+    assert b"Can read this home" in viewer.get("/commission-review", query_string=query).data
     staff = app.web_app.test_client()
     sign_in(staff)
-    staff_page = staff.get("/commission-review", query_string={"account_number": "acct-raleigh"})
-    assert staff_page.status_code == 200 and b"Staff cannot do it for them" in staff_page.data
-    assert b"Allow North Carolina Utilities Commission to view my data" not in staff_page.data
-    assert staff.post("/commission-review", data=form).status_code == 403
+    assert b"Can read this home" in staff.get("/commission-review", query_string=query).data
 
     stranger = app.web_app.test_client()
     authorize_account("acct-elsewhere", email="stranger@example.com")
     customer_sign_in(stranger, email="stranger@example.com")
-    assert stranger.post("/commission-review", data=form, follow_redirects=False).status_code in (302, 403, 404)
-
-    assert commission_review.for_account(app, "acct-raleigh")["commissions"][0]["allowed"] is False
-
-
-def test_a_commission_can_only_be_allowed_for_a_home_in_its_state(site):
-    sc_account("acct-columbia", email="owner@example.com", share=False)
-    with pytest.raises(ValueError, match="does not cover"):
-        commission_review.allow(app, "acct-columbia", nc_commission_id(), by_kind="customer", by_email="owner@example.com")
-    client = app.web_app.test_client()
-    customer_sign_in(client)
-    refused = client.post("/commission-review", data={"account_number": "acct-columbia", "commission_id": nc_commission_id(), "action": "allow", "understood": "yes"}, follow_redirects=True)
-    assert b"does not cover" in refused.data
-    with app.get_db_connection() as conn:
-        assert conn.execute("SELECT COUNT(*) AS n FROM commission_consents").fetchone()["n"] == 0
-
-    page = client.get("/commission-review", query_string={"account_number": "acct-columbia"})
-    assert b"Public Service Commission of South Carolina" in page.data and b"North Carolina" not in page.data
+    response = stranger.get("/commission-review", query_string=query, follow_redirects=False)
+    assert response.status_code in (302, 403, 404) and b"North Carolina" not in response.data
 
 
-def test_a_home_with_no_state_in_its_address_is_told_what_to_add(site):
+def test_a_home_with_no_state_in_its_address_is_told_no_commission_can_read_it(site):
     authorize_account("acct-nowhere", email="owner@example.com")
     app.save_household_profile("acct-nowhere", {"address": "9 Pine Rd", "zip_code": "27601"})
     client = app.web_app.test_client()
     customer_sign_in(client)
     page = client.get("/commission-review", query_string={"account_number": "acct-nowhere"})
-    assert b"We cannot tell which state this home is in" in page.data
-    assert b"Utilities Commission" not in page.data          # A ZIP code alone picks nobody.
+    assert b"We cannot tell which state this home is in, so no commission can read it" in page.data
+    assert b"Can read this home" not in page.data
+
+    sc_account("acct-columbia", email="owner@example.com")
+    other = client.get("/commission-review", query_string={"account_number": "acct-columbia"})
+    assert b"Public Service Commission of South Carolina" in other.data and b"North Carolina" not in other.data
 
 
-# --- Turning it off, moving, or withdrawing a reviewer takes effect at once -----------------
-
-
-def test_stopping_ends_access_for_a_reviewer_who_is_already_signed_in(site):
-    nc_account("acct-raleigh")
-    client = app.web_app.test_client()
-    commission_sign_in(client)
-    assert client.get("/days", query_string={"account_number": "acct-raleigh"}).status_code == 200
-
-    commission_review.stop(app, "acct-raleigh", nc_commission_id(), by_kind="customer", by_email="owner@example.com")
-
-    assert client.get("/day-report", query_string={"account_number": "acct-raleigh"}).status_code == 403
-    assert client.get("/breaker-box", query_string={"account_number": "acct-raleigh"}).status_code == 403
-    assert client.get("/api/day-detail", query_string={"account_number": "acct-raleigh", "date": "2024-04-01"}).status_code == 403
-    again = client.get("/")
-    assert b"acct-raleigh" not in again.data and b"No home has been shared" in again.data
-    assert "private" in again.headers["Cache-Control"] and "no-store" in again.headers["Cache-Control"]
+# --- Moving away, or a reviewer's approval being taken back, takes effect at once ---------------
 
 
 def test_a_home_that_moves_to_another_state_leaves_the_old_commission(site):
@@ -292,7 +278,7 @@ def test_a_reviewer_cannot_change_take_away_or_administer_anything(site):
         ("/alert-rules", {**account_field, "tz": "America/Chicago"}),
         ("/breaker-box/main", {**account_field, "main_amps": "200"}),
         ("/day-report/labels", {**account_field, "date": "2024-04-01", "kind": "laundry"}),
-        ("/commission-review", {**account_field, "commission_id": nc_commission_id(), "action": "stop"}),
+        ("/commission-review", account_field),
         ("/account-access", {**account_field, "email": "friend@example.com"}),
         ("/household-profile", {**account_field, "address": "2 Other St, Raleigh, NC"}),
         ("/setup", {**account_field, "step": "home", "address": "2 Other St, Raleigh, NC"}),
@@ -301,7 +287,6 @@ def test_a_reviewer_cannot_change_take_away_or_administer_anything(site):
     ]
     for path, form in writes:
         assert client.post(path, data=form).status_code in (403, 404, 405), path
-    assert commission_review.for_account(app, "acct-raleigh")["commissions"][0]["allowed"] is True
     assert app.load_household_profile("acct-raleigh")["address"] == "1 E Edenton St, Raleigh, NC"
     assert app.alert_rules.for_account(app, "acct-raleigh")["tz"] == "America/New_York"
 
@@ -326,37 +311,115 @@ def test_the_three_kinds_of_sign_in_stay_separate(site):
     client = app.web_app.test_client()
     commission_sign_in(client)
 
-    blocked = client.post("/commission-review", data={"account_number": "acct-raleigh", "commission_id": nc_commission_id(), "action": "stop"})
-    assert blocked.status_code == 403
+    assert client.post("/alert-rules", data={"account_number": "acct-raleigh", "tz": "America/Chicago"}).status_code == 403
     assert client.get("/customer", follow_redirects=False).status_code in (302, 403)
-    assert commission_review.for_account(app, "acct-raleigh")["commissions"][0]["allowed"] is True
+    assert client.get("/admin/commission-preview", follow_redirects=False).status_code in (302, 403)
+    assert app.alert_rules.for_account(app, "acct-raleigh")["tz"] == "America/New_York"
+
+
+# --- Every look is written down ----------------------------------------------------------------
+
+
+def test_each_page_a_reviewer_opens_is_recorded_with_who_what_and_which_days(site):
+    account = nc_account("acct-raleigh")
+    behind = nc_account("acct-behind")
+    sc_account("acct-columbia")
+    add_readings(account)
+    add_readings(behind, first="2024-04-03")
+    client = app.web_app.test_client()
+    reviewer = commission_sign_in(client)
+    query = {"account_number": "acct-raleigh"}
+
+    client.get("/day-report", query_string={**query, "date": "2024-04-04"})
+    client.get("/day-report", query_string=query)                                        # No day named: the latest one is shown.
+    client.get("/period-report/month", query_string=query)
+    client.get("/compare", query_string={**query, "left_start": "2024-04-01", "left_end": "2024-04-03", "right_start": "2024-04-05", "right_end": "2024-04-07"})
+    client.get("/compare-homes", query_string={**query, "home": ["acct-behind"]})
+    client.get("/inventory", query_string=query)
+    client.get("/breaker-box", query_string={"account_number": "acct-columbia"})          # Another state: refused.
+    client.get("/people", query_string=query)                                             # Closed to reviewers: refused.
+    client.post("/alert-rules", data={**query, "tz": "America/Chicago"})                   # A change: refused.
+    client.get("/inventory", query_string={"account_number": "acct-columbia"})            # Shown their own home instead.
+
+    seen = reviews()
+    assert all(entry["reviewer"] == COMMISSION_EMAIL and entry["commission"] == "North Carolina Utilities Commission" for entry in seen)
+    assert all(entry["commission_id"] == nc_commission_id() and entry["actor_type"] == "commission" for entry in seen)
+    by_page = {}
+    for entry in seen:
+        by_page.setdefault(entry["page"], []).append(entry)
+
+    named, latest = by_page["day_report_page"]
+    assert (named["account"], named["from"], named["to"], named["outcome"]) == ("acct-raleigh", "2024-04-04", "2024-04-04", "shown")
+    assert (latest["from"], latest["to"]) == ("2024-04-10", "2024-04-10")                 # The day that was actually on the screen.
+    month = by_page["period_report_page"][0]
+    assert (month["period"], month["outcome"], month["account_number"]) == ("month", "shown", "acct-raleigh") and "from" not in month
+    assert (by_page["compare_page"][0]["from"], by_page["compare_page"][0]["to"]) == ("2024-04-01", "2024-04-07")
+    homes = by_page["compare_homes_page"][0]
+    assert homes["homes"] == ["acct-raleigh", "acct-behind"] and (homes["from"], homes["to"]) == ("2024-04-03", "2024-04-10")
+
+    refused = by_page["breaker_box_page"][0]
+    assert (refused["account"], refused["outcome"], refused["status"]) == ("acct-columbia", "refused", 403)
+    assert (by_page["people_page"][0]["outcome"], by_page["people_page"][0]["status"]) == ("refused", 403)
+    change = by_page["alert_rules_page"][0]
+    assert (change["method"], change["outcome"]) == ("POST", "refused")
+    own, swapped = by_page["inventory_page"]
+    assert (own["account"], own["outcome"]) == ("acct-raleigh", "shown") and "asked_for" not in own
+    assert (swapped["asked_for"], swapped["outcome"]) == ("acct-columbia", "shown") and swapped["account"] in ("acct-raleigh", "acct-behind")
+
+    # Names, numbers and dates only: nothing from the readings or the profile is copied into the record.
+    assert not any("Edenton" in str(entry) or "kWh" in str(entry) for entry in seen)
+    assert app.verify_audit_chain()["valid"] is True
+
+    owner = app.web_app.test_client()
+    sign_in(owner)
+    history = owner.get("/admin/commission-preview").data.decode()
+    assert "Review history" in history and COMMISSION_EMAIL in history
+    assert "/day-report" in history and "2024-04-04" in history and "2024-04-03 to 2024-04-10" in history
+    assert "<strong>Refused</strong>" in history and "asked for acct-columbia" in history
+    assert len(reviews()) == len(seen)                     # The owner reading the history is not itself a review.
+    assert reviewer["email"] == COMMISSION_EMAIL
+
+
+def test_a_reviewer_waiting_for_approval_and_an_owner_previewing_are_told_apart(site):
+    nc_account("acct-raleigh")
+    waiting = app.web_app.test_client()
+    commission_sign_in(waiting, approve=False)
+    waiting.get("/", query_string={"account_number": "acct-raleigh"})
+    waiting.get("/breaker-box", query_string={"account_number": "acct-raleigh"})
+    assert [entry["outcome"] for entry in reviews(reviewer=COMMISSION_EMAIL)][-2:] == ["waiting for approval", "refused"]
+
+    before = len(reviews())
+    owner = app.web_app.test_client()
+    sign_in(owner)
+    owner.post("/admin/commission-preview", data={"commission_id": nc_commission_id()})
+    owner.get("/", query_string={"account_number": "acct-raleigh"})
+    owner.get("/inventory", query_string={"account_number": "acct-raleigh"})
+    assert len(reviews()) == before                         # The owner trying the commission view is not a reviewer.
 
 
 # --- Comparing homes, with pins ---------------------------------------------------------------
 
 
-def test_a_reviewer_compares_only_homes_that_were_shared(site):
+def test_a_reviewer_compares_only_homes_in_their_state(site):
     first = nc_account("acct-front")
     second = nc_account("acct-behind")
-    hidden = nc_account("acct-private", share=False)
     elsewhere = sc_account("acct-columbia")
-    for account, watts in ((first, 1000), (second, 3000), (hidden, 500), (elsewhere, 500)):
+    for account, watts in ((first, 1000), (second, 3000), (elsewhere, 500)):
         add_readings(account, watts=watts)
-    app.save_account_profile("acct-private", display_name="The Private House")
+    app.save_account_profile("acct-columbia", display_name="Palmetto House")
     app.save_household_weather_location("acct-front", 35.78050, -78.63900, "Raleigh")
     app.save_household_weather_location("acct-behind", 35.78085, -78.63900, "Raleigh")     # About 130 ft due north.
-    app.save_household_weather_location("acct-private", 35.78100, -78.63950, "Raleigh")
+    app.save_household_weather_location("acct-columbia", 34.00070, -81.03480, "Columbia")
     client = app.web_app.test_client()
     commission_sign_in(client)
 
-    page = client.get("/compare-homes", query_string={"account_number": "acct-front", "home": ["acct-behind", "acct-private", "acct-columbia"]})
+    page = client.get("/compare-homes", query_string={"account_number": "acct-front", "home": ["acct-behind", "acct-columbia"]})
     text = page.data.decode()
 
     assert page.status_code == 200
     assert "2 homes side by side" in text
     assert "Account acct-front" in text and "Account acct-behind" in text
-    assert "The Private House" not in text and "acct-private" not in text       # Asked for by number, still not shown.
-    assert "acct-columbia" not in text and "Gervais" not in text
+    assert "Palmetto House" not in text and "acct-columbia" not in text and "Gervais" not in text   # Asked for by number, still not shown.
     assert text.count('class="map-pin"') == 2
     assert "basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/16/" in text
     assert re.search(r"1[23]0 ft", text) and "2 is north of 1" in text
@@ -367,9 +430,9 @@ def test_a_reviewer_compares_only_homes_that_were_shared(site):
 
 
 def test_staff_and_households_get_the_same_page_for_the_homes_they_can_open(site):
-    mine = nc_account("acct-mine", email="owner@example.com", share=False)
-    other = nc_account("acct-rental", email="owner@example.com", share=False)
-    nc_account("acct-stranger", email="someone@example.com", share=False)
+    mine = nc_account("acct-mine", email="owner@example.com")
+    other = nc_account("acct-rental", email="owner@example.com")
+    nc_account("acct-stranger", email="someone@example.com")
     add_readings(mine)
     add_readings(other, first="2024-04-05", watts=2000)
     app.save_household_weather_location("acct-mine", 35.7805, -78.6390, "Raleigh")
@@ -476,9 +539,8 @@ def test_every_state_and_dc_has_one_commission_with_a_recorded_source(site):
         domains = {row["domain"] for row in conn.execute("SELECT domain FROM commission_domains").fetchall()}
     assert len(rows) == 51 and all(row["website"] and row["source_url"] and row["verified_on"] for row in rows)
     assert domains == {"ncuc.gov", "psncuc.gov", "psc.dc.gov", "occ.ok.gov", "scc.virginia.gov"}
-    # Listing the commissions gives nobody access to anything.
+    # Listing the commissions makes nobody a reviewer.
     with app.get_db_connection() as conn:
-        assert conn.execute("SELECT COUNT(*) AS n FROM commission_consents").fetchone()["n"] == 0
         assert conn.execute("SELECT COUNT(*) AS n FROM staff_commission_access").fetchone()["n"] == 0
 
 
@@ -513,4 +575,3 @@ def test_homes_saved_before_every_state_was_known_get_their_state_filled_in(site
         conn.commit()
     sharing = commission_review.for_account(app, "acct-older")
     assert sharing["state"] == "OR" and sharing["commissions"][0]["name"] == "Oregon Public Utility Commission"
-    assert sharing["commissions"][0]["allowed"] is False

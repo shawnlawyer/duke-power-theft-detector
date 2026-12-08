@@ -1,30 +1,30 @@
-"""Utility commission review: the account holder decides, the reviewer only reads.
+"""Utility commission review: a commission reads the homes in its own state, and only reads.
 
-Three things have to be true before a reviewer can open a home:
+Two things have to be true before a reviewer can open a home:
 
-1. The home's service address is in the state the commission covers.
-2. Someone who manages the home has turned sharing on for that commission, and has not turned it off.
-3. The reviewer was approved by the site owner. An email address at the commission's domain is what
+1. The home's service address is in the state the commission covers. Nobody at the household is
+   asked; the home's page says which commission can look and what it sees.
+2. The reviewer was approved by the site owner. An email address at the commission's domain is what
    lets a person ask; it is not the approval.
 
-Every check is made against the database on each request, so turning sharing off or removing a
-reviewer takes effect on their next click, whatever session they already hold.
+Both are checked against the database on each request, so a home that moves to another state, or a
+reviewer whose approval is taken back, is closed on the next click whatever session is held.
+
+Every page a reviewer opens, and every one they are refused, is written to the signed audit record
+with who they are, their commission, the home, the page, the dates asked for and the outcome.
 """
 from __future__ import annotations
 
 import re
 
-# Bump when the list in VISIBLE changes, so each permission records which wording was agreed to.
-CONSENT_VERSION = "2026-12-07"
-
-# Shown to the account holder before they decide. Keep in step with what a reviewer can open.
+# Shown on the home's own page. Keep in step with what a reviewer can open.
 VISIBLE = (
     "Every reading on file for this home and every report built from them: daily, weekly, monthly, "
     "yearly, hourly pattern, spike intervals and side-by-side comparisons",
     "The home's profile: service address, utility, people in the home, size, heating, cooling and water heater",
     "Everything listed in the home: appliances and other loads, and the breaker box",
     "Dated notes and day labels written for this home, and the rules used to flag days",
-    "Where the home is on a map, and how it compares with other homes whose owners also allowed this commission",
+    "Where the home is on a map, and how it compares with other homes in the same state",
 )
 HIDDEN = (
     "Your sign-in, password, email address and the other people you gave access to",
@@ -80,18 +80,6 @@ def state_from_address(address: str | None) -> str | None:
 
 
 def ensure_tables(api, conn) -> None:
-    id_type = "BIGSERIAL PRIMARY KEY" if conn.kind == "postgres" else "INTEGER PRIMARY KEY AUTOINCREMENT"
-    number = "BIGINT" if conn.kind == "postgres" else "INTEGER"
-    conn.execute(f"""
-        CREATE TABLE IF NOT EXISTS commission_consents (
-            id {id_type}, account_id {number} NOT NULL, commission_id {number} NOT NULL,
-            consent_version TEXT NOT NULL, granted_by_kind TEXT NOT NULL, granted_by_email TEXT NOT NULL,
-            granted_at TEXT NOT NULL, revoked_at TEXT, revoked_by_kind TEXT, revoked_by_email TEXT
-        )
-    """)
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_commission_consents_account ON commission_consents (account_id, commission_id)"
-    )
     organization_columns = api.table_columns(conn, "commission_organizations")
     for column in ("website", "source_url", "verified_on", "coverage_note"):
         if organization_columns and column not in organization_columns:
@@ -111,11 +99,11 @@ def ensure_tables(api, conn) -> None:
             conn.execute(f"ALTER TABLE staff_commission_access ADD COLUMN {column} TEXT")
 
 
-# --- What the account holder sees and decides ---------------------------------------------
+# --- What the household is shown -----------------------------------------------------------
 
 
 def for_account(api, account_number: str) -> dict[str, object]:
-    """The commissions that cover this home, each with whether sharing is on."""
+    """The commission that can read this home: the one for the state in its service address."""
     with api.get_db_connection() as conn:
         account = conn.execute(
             """
@@ -140,34 +128,11 @@ def for_account(api, account_number: str) -> dict[str, object]:
                 (state,),
             ).fetchall()
             for row in rows:
-                consent = conn.execute(
-                    """
-                    SELECT granted_at, granted_by_email, consent_version FROM commission_consents
-                    WHERE account_id = ? AND commission_id = ? AND revoked_at IS NULL
-                    ORDER BY id DESC LIMIT 1
-                    """,
-                    (int(account["id"]), int(row["id"])),
-                ).fetchone()
-                last_off = conn.execute(
-                    """
-                    SELECT revoked_at FROM commission_consents
-                    WHERE account_id = ? AND commission_id = ? AND revoked_at IS NOT NULL
-                    ORDER BY id DESC LIMIT 1
-                    """,
-                    (int(account["id"]), int(row["id"])),
-                ).fetchone()
-                reviewers = conn.execute(
+                approved = conn.execute(
                     "SELECT COUNT(*) AS count FROM staff_commission_access WHERE commission_id = ? AND approved_at IS NOT NULL",
                     (int(row["id"]),),
                 ).fetchone()
-                commissions.append({
-                    **dict(row),
-                    "allowed": consent is not None,
-                    "allowed_at": None if consent is None else consent["granted_at"],
-                    "allowed_by": None if consent is None else consent["granted_by_email"],
-                    "stopped_at": None if last_off is None else last_off["revoked_at"],
-                    "reviewer_count": int(reviewers["count"] or 0),
-                })
+                commissions.append({**dict(row), "reviewer_count": int(approved["count"] or 0)})
     return {
         "state": state,
         "state_name": STATES.get(state or ""),
@@ -176,75 +141,17 @@ def for_account(api, account_number: str) -> dict[str, object]:
     }
 
 
-def allow(api, account_number: str, commission_id: int, *, by_kind: str, by_email: str) -> dict[str, object]:
-    """Turn sharing on for one commission. Only a commission that covers the home's state can be chosen."""
-    with api.get_db_connection() as conn:
-        row = conn.execute(
-            """
-            SELECT accounts.id AS account_id, commission_organizations.id AS commission_id, commission_organizations.name
-            FROM accounts
-            JOIN household_profiles ON household_profiles.account_id = accounts.id
-            JOIN commission_organizations
-              ON commission_organizations.jurisdiction_code = household_profiles.jurisdiction_code
-            WHERE accounts.account_number = ? AND commission_organizations.id = ? AND commission_organizations.is_active = 1
-            """,
-            (str(account_number), int(commission_id)),
-        ).fetchone()
-        if row is None:
-            raise ValueError("That commission does not cover this home's state.")
-        active = conn.execute(
-            "SELECT id FROM commission_consents WHERE account_id = ? AND commission_id = ? AND revoked_at IS NULL",
-            (int(row["account_id"]), int(row["commission_id"])),
-        ).fetchone()
-        if active is None:
-            conn.execute(
-                """
-                INSERT INTO commission_consents (
-                    account_id, commission_id, consent_version, granted_by_kind, granted_by_email, granted_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (int(row["account_id"]), int(row["commission_id"]), CONSENT_VERSION, str(by_kind), str(by_email),
-                 api.timestamp_now()),
-            )
-            conn.commit()
-    return {"id": int(row["commission_id"]), "name": str(row["name"]), "changed": active is None}
-
-
-def stop(api, account_number: str, commission_id: int, *, by_kind: str, by_email: str) -> dict[str, object]:
-    """Turn sharing off. The record of when it was on is kept; the access is gone at once."""
-    with api.get_db_connection() as conn:
-        row = conn.execute(
-            """
-            SELECT accounts.id AS account_id, commission_organizations.name
-            FROM accounts, commission_organizations
-            WHERE accounts.account_number = ? AND commission_organizations.id = ?
-            """,
-            (str(account_number), int(commission_id)),
-        ).fetchone()
-        if row is None:
-            raise ValueError("That commission is not on file.")
-        changed = conn.execute(
-            """
-            UPDATE commission_consents SET revoked_at = ?, revoked_by_kind = ?, revoked_by_email = ?
-            WHERE account_id = ? AND commission_id = ? AND revoked_at IS NULL
-            """,
-            (api.timestamp_now(), str(by_kind), str(by_email), int(row["account_id"]), int(commission_id)),
-        ).rowcount
-        conn.commit()
-    return {"id": int(commission_id), "name": str(row["name"]), "changed": bool(changed)}
-
-
 # --- What a reviewer may open --------------------------------------------------------------
 
+# A home belongs to a commission's list when its state matches, and for no other reason.
 _ALLOWED_ACCOUNTS = """
-    FROM commission_consents
-    JOIN accounts ON accounts.id = commission_consents.account_id
-    JOIN commission_organizations ON commission_organizations.id = commission_consents.commission_id
+    FROM accounts
     JOIN household_profiles ON household_profiles.account_id = accounts.id
-    WHERE commission_consents.commission_id = ?
-      AND commission_consents.revoked_at IS NULL
+    JOIN commission_organizations
+      ON commission_organizations.jurisdiction_code = household_profiles.jurisdiction_code
+    WHERE commission_organizations.id = ?
       AND commission_organizations.is_active = 1
-      AND household_profiles.jurisdiction_code = commission_organizations.jurisdiction_code
+      AND (accounts.disabled_at IS NULL OR accounts.disabled_at = '')
 """
 
 

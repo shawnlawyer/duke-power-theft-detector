@@ -31,7 +31,6 @@ ACCOUNT_TABLES = (
     "weather_daily_cache",
     "account_access_emails",
     "account_commission_access",
-    "commission_consents",
     "account_notes",
     "report_artifacts",
     "account_data_authorizations",

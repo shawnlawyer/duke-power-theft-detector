@@ -1900,3 +1900,4 @@ body.hew-app {
 .hew-app .homes-table td { white-space: nowrap; }
 .hew-app .homes-table td:first-child { white-space: normal; }
 .hew-app .homes-pairs td { white-space: nowrap; }
+.hew-app #review-history td:last-child, .hew-app #review-history td:first-child { white-space: nowrap; }
