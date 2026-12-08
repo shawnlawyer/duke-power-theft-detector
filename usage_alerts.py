@@ -228,6 +228,31 @@ def unusual_email(api, subscription: dict, nights: list[dict], base_url: str) ->
     return subject, body + _footer(api, subscription, "unusual_usage", base_url)
 
 
+STALE_REASONS = {
+    "upload": "This account gets its data from files you upload, and no newer file has been uploaded.",
+    "customer_reconnect": "Your utility connection needs to be connected again before new data can arrive. Open Utility in your account to reconnect.",
+    "not_switched_on": "Automatic updates from your utility are not available yet, so new data arrives only when you upload a file.",
+    "failing": "The automatic connection to your utility has not been able to bring in new data. That part is on our side or the utility's, not something you did. You can upload a newer file in the meantime.",
+    "quiet": "Your utility connection reports no problem, so the utility may simply be late publishing new data.",
+}
+
+
+def stale_reason(api, account_id: int) -> str:
+    """Why data probably stopped, from this account's own connection records. The same rules for every provider."""
+    with api.get_db_connection() as conn:
+        connections = [dict(row) for row in conn.execute(
+            "SELECT last_sync_status, last_sync_error FROM utility_connections WHERE account_id = ?", (int(account_id),),
+        ).fetchall()]
+    if not connections:
+        return "upload"
+    kinds = {api.ops_queue.classify_sync_error(str(row["last_sync_error"] or "")) for row in connections if row["last_sync_status"] == "failed"}
+    if any(row["last_sync_status"] == "authorization_revoked" for row in connections) or "customer_reconnect" in kinds:
+        return "customer_reconnect"
+    if kinds == {"not_switched_on"}:
+        return "not_switched_on"
+    return "failing" if kinds else "quiet"
+
+
 def stale_email(api, subscription: dict, last_reading, base_url: str) -> tuple[str, str]:
     home = home_label(subscription)
     subject = f"No new electricity data for {home} since {_day(last_reading)}"
@@ -236,8 +261,7 @@ def stale_email(api, subscription: dict, last_reading, base_url: str) -> tuple[s
         f"The last reading we have for {home} is from {_day(last_reading)}. Nothing newer has arrived.\n\n"
         "This is about missing data, not about how much electricity you used. Until new readings arrive, "
         "your report and any unusual-use alerts cannot cover the days since then.\n\n"
-        "Common reasons: the utility connection needs to be reconnected, the utility is late publishing data, "
-        "or no new file has been uploaded.\n\n"
+        f"{STALE_REASONS[stale_reason(api, int(subscription['account_id']))]}\n\n"
         f"Check the connection or upload a newer file (you will be asked to sign in):\n{base_url}/customer"
     )
     return subject, body + _footer(api, subscription, "stale_data", base_url)

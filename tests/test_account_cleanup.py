@@ -25,7 +25,7 @@ def test_list_shows_what_is_needed_to_spot_fakes(db):
     rows = {row["account_number"]: row for row in account_cleanup.list_accounts_for_review(app)}
     assert rows["fake-1"]["address"].startswith("33 Test Lane")
     assert rows["fake-1"]["emails"] == ["tester@example.com"]
-    assert "primary" in rows
+    assert set(rows) == {"fake-1"}                          # No built-in placeholder beside it.
 
 
 def test_dry_run_deletes_nothing(db):
@@ -65,11 +65,12 @@ def test_sign_in_with_another_account_is_kept(db):
     assert app.get_customer_user_by_email("owner@example.com") is not None
 
 
-def test_primary_placeholder_is_emptied_not_removed(db):
+def test_an_account_numbered_primary_is_purged_like_any_other_and_stays_gone(db):
     app.save_household_profile("primary", {"address": "33 Test Lane, Candler NC 28715", "zip_code": "28715"})
     account_cleanup.purge_accounts(app, ["primary"], confirm=True)
-    assert app.find_account("primary") is not None
-    assert not app.find_account("primary")["address"]
+    assert app.find_account("primary") is None
+    app.SCHEMA_READY_TARGETS.clear()                        # The next start-up does not bring it back.
+    assert app.find_account("primary") is None and count("accounts") == 0
 
 
 def test_paid_unknown_and_held_accounts_are_refused(db):
@@ -104,7 +105,7 @@ def test_purge_all_except_keeps_named_and_real_looking_accounts(db):
     assert app.get_customer_user_by_email("bot1@example.com") is None
     assert app.find_account("910046647361")["address"] == "33 Real Lane"
     assert app.find_account("has-data") is not None
-    assert not app.find_account("primary")["address"]
+    assert app.find_account("primary") is None
 
 
 def test_purge_all_except_requires_a_real_keep(db):
@@ -200,8 +201,8 @@ def test_purge_all_except_keeps_every_account_an_email_can_reach(db):
     app.record_audit_event("auth.login_link_requested", actor_type="customer", account_number="910046647361")
 
     dry = account_cleanup.purge_all_except(app, keep_emails=["Owner@Example.com"])
-    assert sorted(dry["accounts"]) == ["bot-1", "bot-2", "primary"]
-    assert dry["kept"] == ["910046647361", "second-home"] and dry["accounts_count"] == 3
+    assert sorted(dry["accounts"]) == ["bot-1", "bot-2"]
+    assert dry["kept"] == ["910046647361", "second-home"] and dry["accounts_count"] == 2
     assert app.find_account("bot-1") is not None
 
     account_cleanup.purge_all_except(app, keep_emails=["owner@example.com"], confirm=True)

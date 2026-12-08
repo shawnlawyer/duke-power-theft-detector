@@ -55,7 +55,7 @@ def paid(tmp_path, monkeypatch):
     monkeypatch.setattr(FakeStripe, "Subscription", FakeStripeSubscription, raising=False)
     monkeypatch.setenv("POWER_PUBLIC_BASE_URL", "https://app.homeenergywatch.com")
     global BASELINE
-    BASELINE = row_counts()  # The app seeds a placeholder "primary" account.
+    BASELINE = row_counts()
     return app.web_app.test_client()
 
 

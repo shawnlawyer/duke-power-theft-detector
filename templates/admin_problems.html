@@ -16,7 +16,7 @@
                 <td>{{ item.provider_name }}<div class="table-note">{{ item.connection_label }}</div></td>
                 <td class="cell-nowrap">{{ (item.last_sync_attempt_at or "")[:16]|replace("T", " ") }}</td>
                 <td class="cell-nowrap">{{ (item.last_sync_at or "")[:16]|replace("T", " ") or "Never" }}</td>
-                <td>{{ item.last_sync_error or "No reason recorded." }}{% if item.advice %}<div class="table-note">{{ item.advice }}</div>{% endif %}</td>
+                <td><strong>{{ item.kind_label }}.</strong> {{ item.last_sync_error or "No reason recorded." }}{% if item.advice %}<div class="table-note">{{ item.advice }}</div>{% endif %}</td>
                 <td class="cell-action">
                   {% if item.can_retry %}
                     <form method="post" action="{{ url_for('admin_problem_retry_utility', connection_id=item.id) }}" class="inline-form">

@@ -1,0 +1,333 @@
+{% extends "base.html" %}
+
+{% macro day_link(date, label, sort=none, direction=none) -%}
+  {{ url_for('day_report_page', account_number=account.account_number, date=date, sort=sort or report.sort, dir=direction or report.direction) }}
+{%- endmacro %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block report-head">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">Day report</p>
+          <h2>{{ report.long_date }}</h2>
+          <p class="plain-note">
+            {{ account.display_name }} · account {{ account.account_number }}{% if account.energy_company %} · {{ account.energy_company }}{% endif %}{% if account.meter_value %} · meter {{ account.meter_value }}{% endif %}
+            {% if household_profile.address %}<br>{{ household_profile.address }}{% endif %}
+          </p>
+        </div>
+        <div class="report-status">
+          {% if report.row.suspicious %}<span class="pill danger">Flagged</span>{% else %}<span class="pill secondary">Not flagged</span>{% endif %}
+          {% if report.labels %}<span class="pill secondary">Explained</span>{% elif report.row.suspicious %}<span class="pill warning">Unknown</span>{% endif %}
+        </div>
+      </div>
+
+      <nav class="report-nav" aria-label="Move between days">
+        {% if report.previous_date %}
+          <a class="button-secondary button-small" rel="prev" href="{{ day_link(report.previous_date, 'Previous') }}">← Previous</a>
+        {% else %}
+          <span class="button-secondary button-small is-disabled" aria-disabled="true">← Previous</span>
+        {% endif %}
+        <span class="report-position">Day {{ report.position }} of {{ report.total_days }}, {{ report.order_words }}</span>
+        {% if report.next_date %}
+          <a class="button-secondary button-small" rel="next" href="{{ day_link(report.next_date, 'Next') }}">Next →</a>
+        {% else %}
+          <span class="button-secondary button-small is-disabled" aria-disabled="true">Next →</span>
+        {% endif %}
+        <span class="report-nav-gap"></span>
+        <a class="button-secondary button-small" href="{{ url_for(days_endpoint, account_number=account.account_number) }}">All days</a>
+        <button type="button" class="button-secondary button-small" data-print-page>Print</button>
+      </nav>
+      <p class="report-order" aria-label="Order of days">
+        <span>Step through days by</span>
+        {% for choice in report.sort_choices %}
+          {% if choice.active %}
+            <a class="order-pill active" aria-current="true" href="{{ day_link(report.date, '', choice.key, 'asc' if report.direction == 'desc' else 'desc') }}">{{ choice.label }} {{ "↓" if report.direction == "desc" else "↑" }}</a>
+          {% else %}
+            <a class="order-pill" href="{{ day_link(report.date, '', choice.key, 'desc') }}">{{ choice.label }}</a>
+          {% endif %}
+        {% endfor %}
+      </p>
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">The meter</p><h2>What was measured</h2></div></div>
+      <div class="report-figures">
+        <article><span>Energy used</span><strong>{{ report.row.total_kwh }} kWh</strong></article>
+        <article><span>Average draw</span><strong>{{ report.row.avg_kw }} kW</strong></article>
+        <article><span>Highest reading</span><strong>{{ report.row.max_kw }} kW</strong>{% if report.peak %}<small>at {{ report.peak.label }}</small>{% endif %}</article>
+        <article><span>Lowest reading</span><strong>{{ report.row.min_kw }} kW</strong>{% if report.low %}<small>at {{ report.low.label }}</small>{% endif %}</article>
+        <article><span>Overnight average</span><strong>{% if report.row.night_avg_kw is not none %}{{ report.row.night_avg_kw }} kW{% else %}Not available{% endif %}</strong><small>{{ report.settings.night_start }} to {{ report.settings.night_end }}</small></article>
+        <article><span>Usual overnight level</span><strong>{% if report.baseline_kw is not none %}{{ report.baseline_kw }} kW{% else %}Not available{% endif %}</strong><small>across this home's history</small></article>
+      </div>
+      {% if report.row.reasons %}<p class="plain-note"><strong>Why the rules flagged it:</strong> {{ report.row.reasons }}.</p>{% endif %}
+
+      {% if report.curve %}
+        <figure class="report-curve">
+          <svg viewBox="0 0 {{ report.curve.width }} {{ report.curve.height }}" role="img" aria-label="Power drawn through the day, in kilowatts, from midnight to midnight">
+            {% for level in report.curve.levels %}
+              <line x1="{{ report.curve.left }}" x2="{{ report.curve.right }}" y1="{{ level.y }}" y2="{{ level.y }}" class="curve-grid"/>
+              <text x="{{ report.curve.left - 6 }}" y="{{ level.y + 3 }}" class="curve-label" text-anchor="end">{{ level.label }}</text>
+            {% endfor %}
+            {% if report.curve.quiet_y is not none %}
+              <line x1="{{ report.curve.left }}" x2="{{ report.curve.right }}" y1="{{ report.curve.quiet_y }}" y2="{{ report.curve.quiet_y }}" class="curve-usual"/>
+            {% endif %}
+            <polyline points="{{ report.curve.points }}" class="curve-line"/>
+            {% for tick in report.curve.ticks %}
+              <text x="{{ tick.x }}" y="{{ report.curve.height - 6 }}" class="curve-label" text-anchor="{{ 'start' if loop.first else 'end' if loop.last else 'middle' }}">{{ tick.label }}</text>
+            {% endfor %}
+          </svg>
+          <figcaption class="plain-note">Kilowatts through the day, midnight to midnight ({{ report.record.time_zone }}).{% if report.curve.quiet_y is not none %} The dashed line is the usual overnight level.{% endif %}</figcaption>
+        </figure>
+      {% endif %}
+
+      {% if report.detail.vs_previous_day or report.detail.vs_baseline_day %}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Compared with</th><th class="num">Energy</th><th class="num">Change</th><th class="num">Highest reading</th><th class="num">Overnight average</th></tr></thead>
+            <tbody>
+              {% for label, other, delta in [("The day before", report.detail.previous_day, report.detail.vs_previous_day), ("Reference day", report.detail.baseline_day, report.detail.vs_baseline_day)] %}
+                {% if other and delta %}
+                  <tr>
+                    <td>{{ label }} ({{ other.label }})</td>
+                    <td class="num">{{ other.total_kwh }} kWh</td>
+                    <td class="num">{{ "%+.1f"|format(report.row.total_kwh - other.total_kwh) }} kWh</td>
+                    <td class="num">{{ other.max_kw }} kW</td>
+                    <td class="num">{% if other.night_avg_kw is not none %}{{ other.night_avg_kw }} kW{% else %}n/a{% endif %}</td>
+                  </tr>
+                {% endif %}
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">Scale</p>
+          <h2>{{ report.everyday.total_kwh }} kWh in everyday terms</h2>
+          <p class="plain-note">Spread evenly over the day, that is {{ "{:,}".format(report.everyday.average_watts) }} watts in use every minute for 24 hours.</p>
+        </div>
+      </div>
+      <div class="report-columns">
+        <div>
+          <h3>As homes</h3>
+          <ul class="report-list">
+            {% for home in report.everyday.homes %}
+              <li><strong>{{ home.times }} times</strong> what {{ home.label[0]|lower }}{{ home.label[1:] }} uses in a day ({{ home.daily_kwh }} kWh).</li>
+            {% endfor %}
+          </ul>
+          <p class="plain-note">Typical figures: {{ report.everyday.source }}. <a class="inline-link" href="{{ url_for('whats_normal_page', account_number=account.account_number) }}">What's normal for a home</a></p>
+        </div>
+        <div>
+          <h3>As appliances left on for all 24 hours</h3>
+          <ul class="report-list">
+            {% for item in report.everyday.appliances %}
+              <li><strong>{{ item.count }}</strong> × {{ item.label }} ({{ "{:,}".format(item.watts) }} W each{% if item.from_inventory %}, from this home's inventory, which lists {{ item.owned }}{% endif %}).</li>
+            {% endfor %}
+          </ul>
+          <p class="plain-note">Each line is the whole day's energy by itself, not a mix. Wattages are typical figures unless marked as from this home's inventory.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Ceiling</p><h2>Against the most this home could use</h2></div></div>
+      {% if report.panel %}
+        <p>
+          The main breaker is {{ report.panel.main_amps }} amps. At 240 volts it can deliver at most {{ report.panel.main_kw }} kW,
+          which is <strong>{{ report.panel.ceiling_kwh }} kWh</strong> in 24 hours. This day used {{ report.row.total_kwh }} kWh:
+          <strong>{{ report.panel.share_pct }}%</strong> of what the panel could physically deliver.
+        </p>
+        <svg class="ceiling-bar" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="{{ report.panel.share_pct }} percent of what the main breaker could deliver">
+          <rect class="ceiling-track" x="0" y="0" width="100" height="4" rx="2"/>
+          <rect class="ceiling-fill{{ ' over' if report.panel.over else '' }}" x="0" y="0" width="{{ [report.panel.share_pct, 100]|min }}" height="4" rx="2"/>
+        </svg>
+        {% if report.panel.over or report.panel.peak_over %}
+          <p class="plain-note"><strong>More than the main breaker could deliver.</strong> {% if report.panel.peak_over %}The highest reading ({{ report.row.max_kw }} kW) is above the main breaker's {{ report.panel.main_kw }} kW. {% endif %}A home cannot draw more than its main breaker allows for long, so this points to a question about the meter, the readings or the breaker size entered, not about what was switched on.</p>
+        {% else %}
+          <p class="plain-note">The highest reading ({{ report.row.max_kw }} kW) was {{ report.panel.peak_share_pct }}% of the main breaker's {{ report.panel.main_kw }} kW.</p>
+        {% endif %}
+      {% else %}
+        <p class="plain-note">Enter the main breaker size in the <a class="inline-link" href="{{ url_for('breaker_box_page', account_number=account.account_number) }}">breaker box</a> to see the most this home could physically draw in a day.</p>
+      {% endif %}
+      {% if report.ceiling %}
+        <p>
+          Everything on this home's inventory list ({{ report.ceiling.item_count }} item{{ "" if report.ceiling.item_count == 1 else "s" }}, {{ report.ceiling.all_on_kw }} kW together),
+          left on for all 24 hours, would use <strong>{{ report.ceiling.limit_kwh }} kWh</strong>.
+          This day used {{ report.row.total_kwh }} kWh: <strong>{{ report.ceiling.share_pct }}%</strong> of that.
+        </p>
+        <svg class="ceiling-bar" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="{{ report.ceiling.share_pct }} percent of the everything-on ceiling">
+          <rect class="ceiling-track" x="0" y="0" width="100" height="4" rx="2"/>
+          <rect class="ceiling-fill{{ ' over' if report.ceiling.over else '' }}" x="0" y="0" width="{{ [report.ceiling.share_pct, 100]|min }}" height="4" rx="2"/>
+        </svg>
+        {% if report.ceiling.over %}
+          <p class="plain-note"><strong>More than the list can account for.</strong> The day's energy is above what every listed item could use running non-stop. Either the inventory is missing equipment, or the wattages on it are too low, or the readings include power the listed equipment did not use.</p>
+        {% endif %}
+        {% if report.ceiling.peak_over %}
+          <p class="plain-note"><strong>The highest reading ({{ report.row.max_kw }} kW) is above everything on the list switched on at once ({{ report.ceiling.all_on_kw }} kW).</strong></p>
+        {% else %}
+          <p class="plain-note">The highest reading ({{ report.row.max_kw }} kW) was {{ report.ceiling.peak_share_pct }}% of everything on the list switched on at once.</p>
+        {% endif %}
+      {% else %}
+        <p class="plain-note">No inventory has been entered for this home, so there is no ceiling to compare with. Add the home's equipment under Inventory and this section fills in.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">Pattern</p>
+          <h2>What the shape of the day is consistent with</h2>
+          <p class="plain-note analysis-caveat">{{ report.caveat }}</p>
+        </div>
+      </div>
+      {% if report.patterns %}
+        {% for pattern in report.patterns %}
+          <article class="report-pattern">
+            <h3>{{ pattern.title }}</h3>
+            <p><strong>What the readings show.</strong> {{ pattern.evidence }}</p>
+            <p><strong>What behaves this way.</strong> {{ pattern.fits }}</p>
+            {% if pattern.inventory %}<p class="plain-note">{{ pattern.inventory }}</p>{% endif %}
+            {% if pattern.circuits %}<p class="plain-note">{{ pattern.circuits }}</p>{% endif %}
+          </article>
+        {% endfor %}
+      {% else %}
+        <p class="plain-note">No stretch of the day stood at least 1 kW above the home's quiet level of {{ report.quiet_kw }} kW, and the lowest reading was not raised above earlier days.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block" id="labels">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">Explanation</p>
+          <h2>{% if report.labels %}What the household says it was{% elif report.row.suspicious %}Unknown: nobody has said what this was{% else %}Nothing has been said about this day{% endif %}</h2>
+          <p class="plain-note">A label records what someone who knows the home says was going on. It does not change the readings, and a flagged day without one stays Unknown.</p>
+        </div>
+      </div>
+      {% if report.labels %}
+        <ul class="report-list">
+          {% for label in report.labels %}
+            <li>
+              <strong>{{ label.kind_label }}</strong>{% if label.time_label %} around {{ label.time_label }}{% endif %}{% if label.detail %}: {{ label.detail }}{% endif %}
+              <br><span class="plain-note">Said by {{ label.author_label }} on {{ label.created_at[:10] }}</span>
+              {% if can_label %}
+                <form class="inline-form" action="{{ url_for('remove_day_label', label_id=label.id) }}" method="post">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="account_number" value="{{ account.account_number }}">
+                  <input type="hidden" name="label_date" value="{{ report.date }}">
+                  <input type="hidden" name="sort" value="{{ report.sort }}"><input type="hidden" name="dir" value="{{ report.direction }}">
+                  <button type="submit" class="button-secondary button-small">Remove</button>
+                </form>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+      {% if can_label %}
+        <details class="label-form"{% if not report.labels and report.row.suspicious %} open{% endif %}>
+          <summary>Say what it was</summary>
+          <form action="{{ url_for('add_day_label') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <input type="hidden" name="label_date" value="{{ report.date }}">
+            <input type="hidden" name="sort" value="{{ report.sort }}"><input type="hidden" name="dir" value="{{ report.direction }}">
+            <div class="field-grid">
+              <label>
+                <span>What was it?</span>
+                <select name="kind" required>
+                  <option value="">Choose one</option>
+                  {% for key, words in label_kinds %}<option value="{{ key }}">{{ words }}</option>{% endfor %}
+                </select>
+              </label>
+              <label>
+                <span>About what time? (optional)</span>
+                <input type="time" name="at_time">
+              </label>
+              <label class="wide-field">
+                <span>In your words (optional)</span>
+                <input type="text" name="detail" maxlength="300" placeholder="Ran two loads of laundry and the dryer">
+              </label>
+            </div>
+            <div class="button-row"><button type="submit">Save</button></div>
+          </form>
+        </details>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Readings</p><h2>Flagged readings, in time order</h2></div></div>
+      {% if report.spikes %}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Reading before</th><th class="num">kW</th><th>Flagged reading</th><th class="num">kW</th><th class="num">Change</th><th class="num">Expected</th><th>Rule</th></tr></thead>
+            <tbody>
+              {% for event in report.spikes %}
+                <tr>
+                  <td>{{ event.previous_timestamp_full or "First reading held" }}</td>
+                  <td class="num">{{ event.previous_kw if event.previous_kw is not none else "n/a" }}</td>
+                  <td>{{ event.timestamp_label }}</td>
+                  <td class="num">{{ event.kw }}</td>
+                  <td class="num">{% if event.delta_kw is not none %}{{ "%+.3f"|format(event.delta_kw) }}{% else %}n/a{% endif %}</td>
+                  <td class="num">{{ event.expected_kw }}</td>
+                  <td>{{ event.reasons }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="plain-note">No reading on this day was flagged by the current rules.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Weather</p><h2>What the nearest weather station recorded</h2></div></div>
+      {% if report.weather.available %}
+        <div class="report-figures">
+          <article><span>High / low</span><strong>{{ report.weather.summary.high_temp_f }} F / {{ report.weather.summary.low_temp_f }} F</strong></article>
+          <article><span>Rain</span><strong>{% if report.weather.summary.precipitation_in is not none %}{{ report.weather.summary.precipitation_in }} in{% else %}Not reported{% endif %}</strong></article>
+          {% if report.weather.summary.max_wind_mph is not none %}<article><span>Strongest wind</span><strong>{{ report.weather.summary.max_wind_mph }} mph</strong></article>{% endif %}
+          <article><span>Conditions</span><strong>{{ report.weather.summary.conditions }}</strong></article>
+        </div>
+        {% if report.weather.source_note %}<p class="plain-note">{{ report.weather.source_note }}</p>{% else %}<p class="plain-note">{{ report.weather.location_name }}</p>{% endif %}
+      {% else %}
+        <p class="plain-note">{{ report.weather.reason }}</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Notes</p><h2>Notes written for this day</h2></div></div>
+      {% if report.notes %}
+        <ul class="report-list">
+          {% for note in report.notes %}
+            <li>{{ note.body }}<br><span class="plain-note">{{ note.author_label or "" }}{% if note.created_at %} · written {{ note.created_at[:10] }}{% endif %}</span></li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="plain-note">No notes were written for this day.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block report-record">
+      <div class="section-header"><div><p class="section-kicker">The record</p><h2>Where these readings came from</h2></div></div>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><th scope="row">Readings held for this day</th><td>{{ report.record.readings }}, one about every {{ report.record.interval_minutes }} minutes, covering {{ report.record.hours_covered }} of the day's {{ report.record.hours_in_day }} hours{% if not report.record.complete %} <strong>(incomplete day)</strong>{% endif %}</td></tr>
+            <tr><th scope="row">Time zone used</th><td>{{ report.record.time_zone }}</td></tr>
+            {% for source in report.record.sources %}
+              <tr><th scope="row">Source file</th><td>{{ source.file }} · {{ source.readings }} reading{{ "" if source.readings == 1 else "s" }} · brought in {{ source.imported_at|replace("T", " ") }}</td></tr>
+            {% endfor %}
+            <tr><th scope="row">Record fingerprint</th><td><code class="fingerprint">{{ report.record.fingerprint }}</code></td></tr>
+            <tr><th scope="row">Report prepared</th><td>{{ report.record.prepared_at|replace("T", " ") }} by Home Energy Watch</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="plain-note">The fingerprint is a SHA-256 code calculated from every reading of this day (start time, length and energy). If any reading is added, removed or changed, the code changes, so two copies of this report with the same code were made from the same readings.</p>
+      <p class="plain-note analysis-caveat">This report states what the meter data shows and how it was checked. Flagged readings are prompts for review. They are not proof of theft, tampering, a fault or a billing error, and this report does not determine the cause of any usage.</p>
+    </section>
+  </main>
+{% endblock %}

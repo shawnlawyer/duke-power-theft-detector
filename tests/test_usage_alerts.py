@@ -244,3 +244,40 @@ def test_the_link_in_the_email_stops_that_kind_only_without_signing_in(env):
     for bad in ("", "nonsense", token[:-4] + "abcd"):
         assert visitor.get(f"/alerts/unsubscribe?token={bad}").status_code == 400
         assert visitor.post("/alerts/unsubscribe", data={"token": bad}).status_code == 400
+
+
+# --- the missing-data email explains itself the same way for every provider --------------------
+
+import ops_queue
+
+SITUATIONS = [
+    ("no connection, files uploaded by hand", None, None, "no newer file has been uploaded"),
+    ("connection needs the customer", "failed", "The utility did not return a usable connection. Connect again.", "needs to be connected again"),
+    ("permission withdrawn at the utility", "authorization_revoked", "Permission withdrawn", "needs to be connected again"),
+    ("utility not switched on", "failed", "Xcel automatic updates are not available yet. You can still upload your history.", "are not available yet, so new data arrives only when you upload"),
+    ("utility unavailable", "failed", "National Grid is unavailable. Please try again later.", "not something you did"),
+    ("utility sent unusable data", "failed", "National Grid returned paginated data. No partial history was imported.", "not something you did"),
+    ("connection healthy but quiet", "success", None, "may simply be late publishing"),
+]
+
+
+@pytest.mark.parametrize("method", ["customer_api_key", app.DUKE_OAUTH_ACCESS_METHOD, app.national_grid.METHOD, app.xcel.METHOD, app.coned_oru.METHOD])
+@pytest.mark.parametrize("situation, status, error, expected", SITUATIONS)
+def test_missing_data_email_says_why_for_every_connection_type(env, method, situation, status, error, expected):
+    readings(env["account"], 20, 6)
+    opt_in(env, stale_data=True)
+    if status is not None:
+        connection = app.save_utility_connection("acct-1", {
+            "provider_name": "Utility", "connection_label": "Main", "access_method": "customer_api_key",
+            "access_identifier": "https://utility.example.test/meter.xml", "access_secret": "customer-approved-key-1234",
+        })
+        with app.get_db_connection() as conn:
+            conn.execute("UPDATE utility_connections SET access_method = ?, last_sync_status = ?, last_sync_error = ? WHERE id = ?", (method, status, error, connection["id"]))
+            conn.commit()
+
+    assert run()["stale_data"] == 1, situation
+
+    body = app.EMAIL_OUTBOX[0]["text_body"]
+    assert expected in body, situation
+    assert sum(text in body for text in usage_alerts.STALE_REASONS.values()) == 1      # Exactly one explanation.
+    assert (error or "no-error-text") not in body and "customer-approved-key" not in body  # Never the raw error or a secret.

@@ -69,13 +69,18 @@ from werkzeug.utils import secure_filename
 
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
+import breaker_box
+import day_insight
+import day_report
 import affiliate_payments
 import affiliate_payouts
 import billing_support
 import ops_queue
+import provider_status
 import signup_recovery
 import submit_guard
 import usage_alerts
+import weather_noaa
 import audit_repair
 import coned_oru
 import national_grid
@@ -482,9 +487,8 @@ INPUT_DIR = DEFAULT_INPUT_DIR
 OUTPUT_DIR = DEFAULT_OUTPUT_DIR
 DB_PATH = DEFAULT_DB_PATH
 DATABASE_URL = DEFAULT_DATABASE_URL
-DEFAULT_ACCOUNT_NUMBER = "primary"
-OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
-OPEN_METEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+# Where rows from before accounts existed are filed. Never created for any other reason.
+LEGACY_ACCOUNT_NUMBER = "primary"
 SCHEMA_READY_TARGETS: set[str] = set()
 POSTGRES_SCHEMA_LOCK_KEY = 104251906
 POSTGRES_AUDIT_LOCK_KEY = 104251907
@@ -823,6 +827,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Re-encrypt all sealed secrets with the first POWER_DATA_ENCRYPTION_KEY and exit",
     )
     parser.add_argument("--list-accounts", action="store_true", help="Print every account with its address, emails, billing and readings, then exit")
+    parser.add_argument("--placeholder-account-report", action="store_true", help="Print what, if anything, is filed under the old blank \"primary\" account, then exit")
     parser.add_argument("--purge-accounts", nargs="+", metavar="ACCOUNT_NUMBER", help="Permanently delete these accounts (dry run unless --confirm-purge)")
     parser.add_argument("--purge-all-except", nargs="*", metavar="ACCOUNT_NUMBER", help="Purge every account except these, skipping paid, held or data-bearing accounts (dry run unless --confirm-purge)")
     parser.add_argument("--keep-email", action="append", default=[], metavar="EMAIL", help="With --purge-all-except: also keep every account this sign-in can reach")
@@ -853,8 +858,8 @@ def is_safe_local_path(value: str | None) -> bool:
 
 
 def normalize_account_number(value: str | None) -> str:
-    normalized = (value or "").strip()
-    return normalized or DEFAULT_ACCOUNT_NUMBER
+    """Trim an account number. Blank stays blank: no account is ever assumed or made up."""
+    return (value or "").strip()
 
 
 def clean_account_number(value: str | None) -> str:
@@ -1179,6 +1184,8 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     billing_support.ensure_tables(sys.modules[__name__], conn)
     ops_queue.ensure_tables(sys.modules[__name__], conn)
     usage_alerts.ensure_tables(sys.modules[__name__], conn)
+    day_insight.ensure_tables(sys.modules[__name__], conn)
+    breaker_box.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -2050,7 +2057,7 @@ def format_cents(amount: object, currency: str = "USD") -> str:
     return f"{symbol}{value:,.2f}"
 
 
-def migrate_legacy_customer_billing(conn: DatabaseConnection, default_account_id: int) -> None:
+def migrate_legacy_customer_billing(conn: DatabaseConnection) -> None:
     """Migrate only unambiguous billing mappings, retaining the original records."""
     legacy_table = "customer_billing_legacy"
     if table_exists(conn, legacy_table):
@@ -2101,7 +2108,7 @@ def migrate_legacy_customer_billing(conn: DatabaseConnection, default_account_id
     conn.execute("ALTER TABLE customer_billing_account_migration RENAME TO customer_billing")
 
 
-def ensure_accounts_table(conn: DatabaseConnection) -> int:
+def ensure_accounts_table(conn: DatabaseConnection) -> None:
     id_column = "BIGSERIAL PRIMARY KEY" if conn.kind == "postgres" else "INTEGER PRIMARY KEY AUTOINCREMENT"
     conn.execute(
         f"""
@@ -2124,6 +2131,13 @@ def ensure_accounts_table(conn: DatabaseConnection) -> int:
         conn.execute("ALTER TABLE accounts ADD COLUMN meter_value TEXT")
     if "disabled_at" not in account_columns:
         conn.execute("ALTER TABLE accounts ADD COLUMN disabled_at TEXT")
+
+
+def legacy_account_id(conn: DatabaseConnection) -> int:
+    """The account that rows saved before accounts existed are filed under.
+
+    Called only while moving such rows, so a database without them never gets this account.
+    """
     timestamp = timestamp_now()
     conn.execute(
         """
@@ -2131,17 +2145,35 @@ def ensure_accounts_table(conn: DatabaseConnection) -> int:
         VALUES (?, ?, NULL, NULL, ?, ?)
         ON CONFLICT(account_number) DO NOTHING
         """,
-        (DEFAULT_ACCOUNT_NUMBER, "Primary account", timestamp, timestamp),
+        (LEGACY_ACCOUNT_NUMBER, "Earlier readings", timestamp, timestamp),
     )
-    row = conn.execute(
-        "SELECT id FROM accounts WHERE account_number = ?",
-        (DEFAULT_ACCOUNT_NUMBER,),
-    ).fetchone()
+    row = conn.execute("SELECT id FROM accounts WHERE account_number = ?", (LEGACY_ACCOUNT_NUMBER,)).fetchone()
     return int(row["id"] if conn.kind == "postgres" else row[0])
 
 
+def backfill_billing_accounts(conn: DatabaseConnection) -> None:
+    """Give billing rows from before billing was per account the account their payer can open."""
+    if conn.execute("SELECT 1 FROM customer_billing WHERE account_id IS NULL LIMIT 1").fetchone() is None:
+        return
+    conn.execute(
+        """
+        UPDATE customer_billing
+        SET account_id = (
+            SELECT MIN(account_access_emails.account_id)
+            FROM account_access_emails
+            JOIN customer_users ON customer_users.email = account_access_emails.email
+            WHERE customer_users.id = customer_billing.customer_user_id
+        )
+        WHERE account_id IS NULL
+        """
+    )
+    if conn.execute("SELECT 1 FROM customer_billing WHERE account_id IS NULL LIMIT 1").fetchone() is not None:
+        # A payer with no account at all: keep the record under the legacy account, as before.
+        conn.execute("UPDATE customer_billing SET account_id = ? WHERE account_id IS NULL", (legacy_account_id(conn),))
+
+
 def migrate_database_postgres(conn: DatabaseConnection) -> None:
-    default_account_id = ensure_accounts_table(conn)
+    ensure_accounts_table(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS imported_files (
@@ -2724,7 +2756,7 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
     if not billing_columns:
         create_customer_billing_table(conn)
     elif "account_id" not in billing_columns:
-        migrate_legacy_customer_billing(conn, default_account_id)
+        migrate_legacy_customer_billing(conn)
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS payments_customer_id TEXT")
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS payments_order_id TEXT")
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS payments_checkout_session_id TEXT")
@@ -2738,22 +2770,7 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS stripe_currency TEXT")
     ensure_affiliate_tables(conn)
     conn.execute("ALTER TABLE customer_billing ADD COLUMN IF NOT EXISTS account_id BIGINT")
-    conn.execute(
-        """
-        UPDATE customer_billing
-        SET account_id = COALESCE(
-            (
-                SELECT MIN(account_access_emails.account_id)
-                FROM account_access_emails
-                JOIN customer_users ON customer_users.email = account_access_emails.email
-                WHERE customer_users.id = customer_billing.customer_user_id
-            ),
-            ?
-        )
-        WHERE account_id IS NULL
-        """,
-        (default_account_id,),
-    )
+    backfill_billing_accounts(conn)
     duplicate_account = conn.execute(
         """
         SELECT account_id
@@ -2772,6 +2789,12 @@ def migrate_database_postgres(conn: DatabaseConnection) -> None:
 
 
 def migrate_database(conn: DatabaseConnection) -> None:
+    migrate_database_tables(conn)
+    # The blank "primary" account older versions kept in every database: gone once nothing is filed under it.
+    account_cleanup.remove_empty_placeholder(sys.modules[__name__], conn)
+
+
+def migrate_database_tables(conn: DatabaseConnection) -> None:
     national_grid.ensure_schema(conn)
     xcel.ensure_schema(conn)
     coned_oru.ensure_schema(conn)
@@ -2784,7 +2807,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
         ensure_interval_sources(conn)
         return
 
-    default_account_id = ensure_accounts_table(conn)
+    ensure_accounts_table(conn)
     imported_columns = table_columns(conn, "imported_files")
     needs_imported_migration = (
         not imported_columns
@@ -2807,7 +2830,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
             )
             """
         )
-        if imported_columns:
+        if imported_columns and conn.execute("SELECT 1 FROM imported_files LIMIT 1").fetchone() is not None:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO imported_files_new (
@@ -2816,8 +2839,9 @@ def migrate_database(conn: DatabaseConnection) -> None:
                 SELECT path, ?, modified_time, interval_count, imported_at, NULL
                 FROM imported_files
                 """,
-                (default_account_id,),
+                (legacy_account_id(conn),),
             )
+        if imported_columns:
             conn.execute("DROP TABLE imported_files")
         conn.execute("ALTER TABLE imported_files_new RENAME TO imported_files")
     else:
@@ -2852,7 +2876,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
             )
             """
         )
-        if interval_columns:
+        if interval_columns and conn.execute("SELECT 1 FROM interval_readings LIMIT 1").fetchone() is not None:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO interval_readings_new (
@@ -2861,8 +2885,9 @@ def migrate_database(conn: DatabaseConnection) -> None:
                 SELECT ?, start_epoch, duration_s, wh, source_path, imported_at
                 FROM interval_readings
                 """,
-                (default_account_id,),
+                (legacy_account_id(conn),),
             )
+        if interval_columns:
             conn.execute("DROP TABLE interval_readings")
         conn.execute("ALTER TABLE interval_readings_new RENAME TO interval_readings")
     else:
@@ -3456,7 +3481,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
         create_customer_billing_table(conn)
         billing_columns = table_columns(conn, "customer_billing")
     elif "account_id" not in billing_columns:
-        migrate_legacy_customer_billing(conn, default_account_id)
+        migrate_legacy_customer_billing(conn)
         billing_columns = table_columns(conn, "customer_billing")
     if "payments_customer_id" not in billing_columns:
         conn.execute("ALTER TABLE customer_billing ADD COLUMN payments_customer_id TEXT")
@@ -3483,22 +3508,7 @@ def migrate_database(conn: DatabaseConnection) -> None:
     ensure_affiliate_tables(conn)
     if "account_id" not in billing_columns:
         conn.execute("ALTER TABLE customer_billing ADD COLUMN account_id INTEGER")
-        conn.execute(
-            """
-            UPDATE customer_billing
-            SET account_id = COALESCE(
-                (
-                    SELECT MIN(account_access_emails.account_id)
-                    FROM account_access_emails
-                    JOIN customer_users ON customer_users.email = account_access_emails.email
-                    WHERE customer_users.id = customer_billing.customer_user_id
-                ),
-                ?
-            )
-            WHERE account_id IS NULL
-            """,
-            (default_account_id,),
-        )
+        backfill_billing_accounts(conn)
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_billing_account_id ON customer_billing (account_id)")
     ensure_equipment_history_table(conn)
     seed_commission_registry(conn)
@@ -3913,7 +3923,7 @@ def get_bedrock_model_id() -> str:
 
 
 def build_household_question_context(account_number: str, question: str, target_date: str | None = None) -> dict[str, object]:
-    account = load_account(account_number) or {"account_number": account_number}
+    account = open_account(account_number)
     equipment = list_equipment_history(account_number)
     estimate = estimate_equipment_loads(equipment, target_date)
     context: dict[str, object] = {
@@ -7831,6 +7841,14 @@ def serialize_account_row(row: sqlite3.Row | tuple | None) -> dict[str, object] 
 ACCOUNT_FIELD_UNSET = object()
 
 
+class NoAccountChosen(ValueError):
+    """Work was asked for without saying which electric account it is for."""
+
+
+class AccountNotOnFile(NoAccountChosen):
+    """An account number was given, but no account with that number has been saved."""
+
+
 def set_account_disabled(account_number: str | None, disabled: bool) -> dict[str, object]:
     """Disabled accounts stay on file but customers cannot open them and they stop syncing."""
     normalized = normalize_account_number(account_number)
@@ -7863,6 +7881,9 @@ def get_or_create_account(
     meter_value: str | None | object = ACCOUNT_FIELD_UNSET,
 ) -> dict[str, object]:
     normalized_number = normalize_account_number(account_number)
+    if not normalized_number:
+        # Nothing is filed under a made-up account. The caller has to say which account it means.
+        raise NoAccountChosen("Choose an electric account first.")
     normalized_date = normalize_optional_date(baseline_date) if baseline_date is not None else None
     normalized_energy_company = clean_energy_company(energy_company)
     meter_value_supplied = meter_value is not ACCOUNT_FIELD_UNSET
@@ -7986,9 +8007,8 @@ def list_accounts() -> list[dict[str, object]]:
                    household_profiles.address
             FROM accounts
             LEFT JOIN household_profiles ON household_profiles.account_id = accounts.id
-            ORDER BY CASE WHEN account_number = ? THEN 0 ELSE 1 END, display_name, account_number
-            """,
-            (DEFAULT_ACCOUNT_NUMBER,),
+            ORDER BY display_name, account_number
+            """
         ).fetchall()
     accounts: list[dict[str, object]] = []
     for row in rows:
@@ -8039,11 +8059,10 @@ def list_account_page(search: str | None = None, page: int = 1, per_page: int = 
             FROM accounts
             LEFT JOIN household_profiles ON household_profiles.account_id = accounts.id
             {where_clause}
-            ORDER BY CASE WHEN accounts.account_number = ? THEN 0 ELSE 1 END,
-                     accounts.display_name, accounts.account_number
+            ORDER BY accounts.display_name, accounts.account_number
             LIMIT ? OFFSET ?
             """,
-            tuple([*params, DEFAULT_ACCOUNT_NUMBER, safe_per_page, offset]),
+            tuple([*params, safe_per_page, offset]),
         ).fetchall()
 
     accounts: list[dict[str, object]] = []
@@ -8232,10 +8251,7 @@ def remembered_customer_account_number(email: str) -> str | None:
 
 
 def best_customer_account_number(email: str) -> str | None:
-    """Without a remembered choice, open the account that actually has readings.
-
-    The built-in placeholder account ("primary") is chosen only when nothing else is available.
-    """
+    """Without a remembered choice, open an account that has readings before one that has none."""
     with get_db_connection() as conn:
         row = conn.execute(
             """
@@ -8246,11 +8262,10 @@ def best_customer_account_number(email: str) -> str | None:
             WHERE account_access_emails.email = ? AND accounts.disabled_at IS NULL
             ORDER BY
                 CASE WHEN (SELECT COUNT(*) FROM interval_readings WHERE interval_readings.account_id = accounts.id) > 0 THEN 0 ELSE 1 END,
-                CASE WHEN accounts.account_number = ? THEN 1 ELSE 0 END,
                 accounts.display_name, accounts.account_number
             LIMIT 1
             """,
-            (clean_email(email), DEFAULT_ACCOUNT_NUMBER),
+            (clean_email(email),),
         ).fetchone()
     return None if row is None else str(row["account_number"])
 
@@ -8260,18 +8275,26 @@ def choose_customer_account_number(email: str, requested_account_number: str | N
         normalized = normalize_account_number(requested_account_number)
         remember_customer_account(email, normalized)
         return normalized
-    remembered = remembered_customer_account_number(email)
-    if remembered and remembered != DEFAULT_ACCOUNT_NUMBER:
-        return remembered
-    # Never reopen the empty placeholder when an account with readings is available.
-    return best_customer_account_number(email) or remembered
+    return remembered_customer_account_number(email) or best_customer_account_number(email)
 
 
 def load_account(account_number: str | None = None) -> dict[str, object]:
+    """The account with this number, started if it is new. Use open_account to only look."""
     normalized = normalize_account_number(account_number)
     with get_db_connection() as conn:
         account = get_or_create_account(conn, normalized)
         conn.commit()
+    return account
+
+
+def open_account(account_number: str | None) -> dict[str, object]:
+    """The saved account with this number. Looking at a page never starts an account."""
+    normalized = normalize_account_number(account_number)
+    if not normalized:
+        raise NoAccountChosen("Choose an electric account first.")
+    account = find_account(normalized)
+    if account is None:
+        raise AccountNotOnFile("No electric account with that number is on file.")
     return account
 
 
@@ -10975,7 +10998,9 @@ def save_household_profile(account_number: str | None, form_like) -> dict[str, o
         jurisdiction_code = infer_jurisdiction_code(address, account.get("energy_company"))
         if not jurisdiction_code and existing is not None:
             jurisdiction_code = existing["jurisdiction_code"] or None
-        if existing_address != address:
+        existing_zip = "" if existing is None else (existing["zip_code"] or "")
+        if existing_address != address or existing_zip != (zip_code or ""):
+            # The place changed, so the saved map position no longer describes it.
             latitude = None
             longitude = None
             weather_location = None
@@ -11270,6 +11295,14 @@ def create_customer_signup(
 
 def fetch_json(url: str) -> dict[str, object]:
     with urlopen(url, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def fetch_public_json(url: str):
+    """Read JSON from a government open-data service, saying who is asking as those services require."""
+    contact = (os.getenv("POWER_WEATHER_CONTACT") or "support@homeenergywatch.com").strip()
+    request = Request(url, headers={"User-Agent": f"(homeenergywatch.com, {contact})", "Accept": "application/geo+json, application/json"})
+    with urlopen(request, timeout=20) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -11570,36 +11603,6 @@ def lookup_candidate_energy_company(form_like) -> str:
     raise ValueError("Choose your electric company from the list, or leave it blank to find it from your ZIP code.")
 
 
-def geocode_address(address: str, zip_code: str | None = None) -> dict[str, object] | None:
-    search_parts = [part.strip() for part in (address, zip_code, "USA") if part and part.strip()]
-    if not search_parts:
-        return None
-    params = urlencode(
-        {
-            "name": ", ".join(search_parts),
-            "count": 1,
-            "language": "en",
-            "format": "json",
-        }
-    )
-    payload = fetch_json(f"{OPEN_METEO_GEOCODE_URL}?{params}")
-    results = payload.get("results") or []
-    if not results:
-        return None
-
-    top = results[0]
-    name_parts: list[str] = []
-    for key in ("name", "admin1", "country"):
-        value = top.get(key)
-        if value and value not in name_parts:
-            name_parts.append(str(value))
-    return {
-        "latitude": float(top["latitude"]),
-        "longitude": float(top["longitude"]),
-        "weather_location": ", ".join(name_parts),
-    }
-
-
 def save_household_weather_location(
     account_number: str | None,
     latitude: float,
@@ -11633,104 +11636,19 @@ def resolve_household_weather_location(account_number: str | None) -> dict[str, 
     if not profile["address"] and not profile.get("zip_code"):
         return None
 
-    resolved = geocode_address(profile.get("address") or "", profile.get("zip_code"))
+    resolved = weather_noaa.locate(sys.modules[__name__], profile.get("address") or "", profile.get("zip_code"))
     if resolved is None:
         return None
+    if not resolved.get("save"):
+        # Found by the map service whose free use does not allow keeping the answer: use it, do not store it.
+        return {**profile, "latitude": float(resolved["latitude"]), "longitude": float(resolved["longitude"]),
+                "weather_location": str(resolved["weather_location"])}
     return save_household_weather_location(
         account_number,
         latitude=float(resolved["latitude"]),
         longitude=float(resolved["longitude"]),
         weather_location=str(resolved["weather_location"]),
     )
-
-
-def describe_weather_code(code: int | None) -> str:
-    mapping = {
-        0: "Clear",
-        1: "Mostly clear",
-        2: "Partly cloudy",
-        3: "Cloudy",
-        45: "Fog",
-        48: "Rime fog",
-        51: "Light drizzle",
-        53: "Drizzle",
-        55: "Heavy drizzle",
-        56: "Light freezing drizzle",
-        57: "Freezing drizzle",
-        61: "Light rain",
-        63: "Rain",
-        65: "Heavy rain",
-        66: "Light freezing rain",
-        67: "Freezing rain",
-        71: "Light snow",
-        73: "Snow",
-        75: "Heavy snow",
-        77: "Snow grains",
-        80: "Rain showers",
-        81: "Heavy rain showers",
-        82: "Violent rain showers",
-        85: "Snow showers",
-        86: "Heavy snow showers",
-        95: "Thunderstorm",
-        96: "Thunderstorm with hail",
-        99: "Severe thunderstorm with hail",
-    }
-    return mapping.get(code or 0, "Weather")
-
-
-def build_weather_payload(hourly: dict[str, list[object]], location_name: str, weather_date: str) -> dict[str, object]:
-    rows: list[dict[str, object]] = []
-    times = hourly.get("time", [])
-    for index, time_value in enumerate(times):
-        temp = hourly.get("temperature_2m", [None] * len(times))[index]
-        apparent = hourly.get("apparent_temperature", [None] * len(times))[index]
-        precipitation = hourly.get("precipitation", [None] * len(times))[index]
-        wind_speed = hourly.get("wind_speed_10m", [None] * len(times))[index]
-        cloud_cover = hourly.get("cloud_cover", [None] * len(times))[index]
-        weather_code = hourly.get("weather_code", [None] * len(times))[index]
-        hour_label = time_value.split("T", 1)[-1] if isinstance(time_value, str) and "T" in time_value else str(time_value)
-        rows.append(
-            {
-                "time": time_value,
-                "hour": hour_label,
-                "temperature_f": round_value(temp, 1),
-                "apparent_temperature_f": round_value(apparent, 1),
-                "precipitation_in": round_value(precipitation, 2),
-                "wind_mph": round_value(wind_speed, 1),
-                "cloud_cover_pct": round_value(cloud_cover, 0),
-                "weather_code": None if weather_code is None else int(weather_code),
-                "weather_label": describe_weather_code(None if weather_code is None else int(weather_code)),
-            }
-        )
-
-    if not rows:
-        return {"available": False, "reason": "Weather data is not available for that day."}
-
-    temperatures = [row["temperature_f"] for row in rows if row["temperature_f"] is not None]
-    apparent = [row["apparent_temperature_f"] for row in rows if row["apparent_temperature_f"] is not None]
-    precipitation = [row["precipitation_in"] or 0.0 for row in rows if row["precipitation_in"] is not None]
-    wind = [row["wind_mph"] for row in rows if row["wind_mph"] is not None]
-
-    weather_counts: dict[str, int] = {}
-    for row in rows:
-        label = row["weather_label"]
-        weather_counts[label] = weather_counts.get(label, 0) + 1
-    top_weather = max(weather_counts, key=weather_counts.get) if weather_counts else "Weather"
-
-    return {
-        "available": True,
-        "date": weather_date,
-        "location_name": location_name,
-        "summary": {
-            "high_temp_f": round(max(temperatures), 1) if temperatures else None,
-            "low_temp_f": round(min(temperatures), 1) if temperatures else None,
-            "high_apparent_f": round(max(apparent), 1) if apparent else None,
-            "precipitation_in": round(sum(precipitation), 2),
-            "max_wind_mph": round(max(wind), 1) if wind else None,
-            "conditions": top_weather,
-        },
-        "hourly": rows,
-    }
 
 
 def join_natural(items: list[str]) -> str:
@@ -11857,77 +11775,69 @@ def build_weather_context(weather: dict[str, object] | None) -> dict[str, object
     }
 
 
-def fetch_historical_weather(latitude: float, longitude: float, weather_date: str, tz_name: str) -> dict[str, object]:
-    params = urlencode(
-        {
-            "latitude": latitude,
-            "longitude": longitude,
-            "start_date": weather_date,
-            "end_date": weather_date,
-            "hourly": ",".join(
-                [
-                    "temperature_2m",
-                    "apparent_temperature",
-                    "precipitation",
-                    "weather_code",
-                    "cloud_cover",
-                    "wind_speed_10m",
-                ]
-            ),
-            "temperature_unit": "fahrenheit",
-            "wind_speed_unit": "mph",
-            "precipitation_unit": "inch",
-            "timezone": tz_name,
-        }
-    )
-    payload = fetch_json(f"{OPEN_METEO_ARCHIVE_URL}?{params}")
-    return payload
+def weather_today(tz_name: str) -> ddate:
+    """Today's date where the meter is, so "not yet" and "too recent" follow the customer's calendar."""
+    try:
+        return pd.Timestamp.now(tz=tz_name).date()
+    except Exception:
+        return datetime.now(timezone.utc).date()
 
 
 def load_day_weather(account_number: str | None, weather_date: str | None, tz_name: str) -> dict[str, object]:
+    """What the nearest official weather station recorded that day. See weather_noaa for the sources."""
     normalized_date = normalize_optional_date(weather_date)
     if normalized_date is None:
         return {"available": False, "reason": "Choose a day to load the weather."}
+    today = weather_today(tz_name)
+    weather_day = ddate.fromisoformat(normalized_date)
+    if weather_day > today:
+        return {"available": False, "reason": "That day has not happened yet, so there is no weather to show."}
 
     try:
         location = resolve_household_weather_location(account_number)
-    except Exception:
-        return {"available": False, "reason": "Weather could not be looked up right now."}
+    except Exception as exc:
+        log_handled_exception("weather.location_lookup_failed", exc)
+        return {"available": False, "reason": "The service address could not be looked up right now. Try again in a few minutes."}
     if location is None:
+        profile = load_household_profile(account_number)
+        if profile.get("address") or profile.get("zip_code"):
+            return {
+                "available": False,
+                "reason": "We could not find the saved service address on the map. Check the address and ZIP code in Account.",
+            }
         return {"available": False, "reason": "Add the service address or ZIP code in Account to pull weather for that day."}
+    latitude, longitude = float(location["latitude"]), float(location["longitude"])
 
     with get_db_connection() as conn:
         account = get_or_create_account(conn, account_number)
         cached = conn.execute(
-            """
-            SELECT data_json, latitude, longitude, timezone
-            FROM weather_daily_cache
-            WHERE account_id = ? AND weather_date = ?
-            """,
+            "SELECT data_json, latitude, longitude FROM weather_daily_cache WHERE account_id = ? AND weather_date = ?",
             (account["id"], normalized_date),
         ).fetchone()
-        if (
-            cached is not None
-            and round(float(cached["latitude"]), 4) == round(float(location["latitude"]), 4)
-            and round(float(cached["longitude"]), 4) == round(float(location["longitude"]), 4)
-            and cached["timezone"] == tz_name
-        ):
-            return json.loads(cached["data_json"])
+    if (
+        cached is not None
+        and round(float(cached["latitude"]), 4) == round(latitude, 4)
+        and round(float(cached["longitude"]), 4) == round(longitude, 4)
+    ):
+        try:
+            kept = json.loads(cached["data_json"])
+        except ValueError:
+            kept = {}
+        # Only a station's own daily record is shown from what was kept. Anything else is looked up again.
+        if weather_noaa.is_station_record(kept):
+            return kept
 
-    try:
-        payload = fetch_historical_weather(
-            latitude=float(location["latitude"]),
-            longitude=float(location["longitude"]),
-            weather_date=normalized_date,
-            tz_name=tz_name,
-        )
-    except Exception:
-        return {"available": False, "reason": "Weather could not be loaded for that day."}
-    weather = build_weather_payload(
-        payload.get("hourly", {}),
-        location.get("weather_location") or location.get("address") or "Weather",
-        normalized_date,
-    )
+    weather, failed = weather_noaa.day_record(sys.modules[__name__], latitude, longitude, weather_day, today, tz_name)
+    if weather is None:
+        if failed:
+            return {"available": False, "reason": "The weather service could not be reached. Try again in a few minutes."}
+        if (today - weather_day).days <= weather_noaa.RECENT_DAYS:
+            return {"available": False, "reason": "No nearby weather station has published that day yet. It usually appears within a few days."}
+        return {"available": False, "reason": "No weather station within 40 miles has a record for that day."}
+    if not weather_noaa.can_keep(weather, weather_day, today):
+        # Early readings and a newly published day can still be corrected, so they are asked for again next time.
+        return weather
+
     with get_db_connection() as conn:
         account = get_or_create_account(conn, account_number)
         conn.execute(
@@ -11944,16 +11854,7 @@ def load_day_weather(account_number: str | None, weather_date: str | None, tz_na
                 data_json = excluded.data_json,
                 fetched_at = excluded.fetched_at
             """,
-            (
-                account["id"],
-                normalized_date,
-                float(location["latitude"]),
-                float(location["longitude"]),
-                tz_name,
-                location.get("weather_location") or location.get("address"),
-                json.dumps(weather),
-                timestamp_now(),
-            ),
+            (account["id"], normalized_date, latitude, longitude, tz_name, weather["location_name"], json.dumps(weather), timestamp_now()),
         )
         conn.commit()
     return weather
@@ -13245,6 +13146,14 @@ def compute_alert_events(
     return events
 
 
+def instant_of(value: object) -> float:
+    """A reading's moment as a number, for putting readings in true time order across clock changes."""
+    try:
+        return pd.Timestamp(str(value)).timestamp()
+    except (TypeError, ValueError):
+        return float("-inf")
+
+
 def label_hour(hour: int) -> str:
     suffix = "a" if hour < 12 else "p"
     normalized = hour % 12 or 12
@@ -13378,6 +13287,7 @@ def find_top_jumps(df: pd.DataFrame, reading_date: ddate) -> list[dict[str, obje
     for row in top.head(5).itertuples(index=False):
         jumps.append(
             {
+                "timestamp": row.start.isoformat(),
                 "time": format_timestamp_label(row.start),
                 "previous_time": (
                     None if pd.isna(row.previous_start) else format_timestamp_label(row.previous_start)
@@ -13464,23 +13374,8 @@ def build_spike_intervals(alert_events: list[dict[str, object]]) -> list[dict[st
             }
         )
 
-    def sort_value(event: dict[str, object], key: str) -> float:
-        value = event.get(key)
-        if value in (None, ""):
-            return float("-inf")
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return float("-inf")
-
-    spike_intervals.sort(
-        key=lambda event: (
-            sort_value(event, "delta_kw"),
-            sort_value(event, "kw"),
-            str(event.get("timestamp") or ""),
-        ),
-        reverse=True,
-    )
+    # Newest first, by the moment of the reading. The page offers the other orders by name.
+    spike_intervals.sort(key=lambda event: instant_of(event.get("timestamp")), reverse=True)
     return spike_intervals
 
 
@@ -14543,14 +14438,27 @@ def list_input_files(limit: int = 100) -> list[str]:
     return sorted(files)[:limit]
 
 
+REPORT_FILE_STAMP = re.compile(r"-(\d{8}-\d{6}-\d{6})-[0-9a-f]{8}(?:\.[a-z]+)+$")
+
+
+def report_file_made_at(path: Path) -> str:
+    """When a report was made, from the time written into its name, so a copied or restored file keeps its place."""
+    stamp = REPORT_FILE_STAMP.search(path.name)
+    if stamp:
+        return stamp.group(1)
+    return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y%m%d-%H%M%S-%f")
+
+
 def list_report_files(limit: int = 20) -> list[str]:
+    """Saved reports, newest first by when each was made, not by the alphabet of their names."""
     ensure_data_dirs()
     files = [
-        path.name
+        path
         for path in OUTPUT_DIR.iterdir()
         if path.is_file() and path.suffix.lower() in {".csv", ".json", ".md"}
     ]
-    return sorted(files, reverse=True)[:limit]
+    files.sort(key=lambda path: (report_file_made_at(path), path.name), reverse=True)
+    return [path.name for path in files[:limit]]
 
 
 def resolve_input_file(relative_path: str) -> Path:
@@ -14773,7 +14681,7 @@ def build_account_view(
     settings: dict[str, object],
     report_path: Path | None = None,
 ) -> tuple[dict[str, object], dict[str, object] | None]:
-    account = load_account(account_number)
+    account = open_account(account_number)
     accounts = list_accounts()
     household_profile = load_household_profile(account["account_number"])
     load_items = list_load_items(account["account_number"])
@@ -14818,7 +14726,7 @@ STAFF_LAST_ACCOUNT_SESSION_KEY = "staff_last_account"
 
 
 def busiest_account_number() -> str | None:
-    """The enabled account with the newest readings, so staff never land on an empty placeholder."""
+    """The enabled account with the newest readings, so staff land where there is something to see."""
     with get_db_connection() as conn:
         row = conn.execute(
             """
@@ -14838,14 +14746,23 @@ def choose_staff_account_number(account_number: str | None) -> str | None:
     """An explicit choice wins and is remembered; otherwise reopen the last one, then the busiest."""
     requested = (account_number or "").strip()
     if requested:
-        if has_request_context():
+        if has_request_context() and find_account(requested):
             session[STAFF_LAST_ACCOUNT_SESSION_KEY] = normalize_account_number(requested)
         return requested
     if has_request_context():
         remembered = session.get(STAFF_LAST_ACCOUNT_SESSION_KEY)
         if remembered and find_account(str(remembered)):
             return str(remembered)
-    return busiest_account_number() or account_number
+    return busiest_account_number() or first_account_number()
+
+
+def first_account_number() -> str | None:
+    """With no readings anywhere yet, the first enabled account in the order the list shows them."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT account_number FROM accounts WHERE disabled_at IS NULL ORDER BY display_name, account_number LIMIT 1"
+        ).fetchone()
+    return None if row is None else str(row["account_number"])
 
 
 def build_account_scaffold(
@@ -14854,7 +14771,7 @@ def build_account_scaffold(
     account_page_number: int = 1,
 ) -> dict[str, object]:
     account_number = choose_staff_account_number(account_number)
-    account = load_account(account_number)
+    account = open_account(account_number)
     account_page = list_account_page(search=account_search, page=account_page_number, per_page=10)
     household_profile = load_household_profile(account["account_number"])
     load_items = list_load_items(account["account_number"])
@@ -15145,6 +15062,25 @@ def create_web_app() -> Flask:
                 duration_ms=duration_ms,
             )
         return response
+
+    @app.errorhandler(NoAccountChosen)
+    def no_account_chosen(exc):
+        """Something that needs an account was opened without one, or with a number that is not on file."""
+        missing = isinstance(exc, AccountNotOnFile)
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"error": str(exc)}), 404 if missing else 400
+        staff_user = current_staff_user()
+        if request.method == "GET" and staff_user is not None:
+            session.pop(STAFF_LAST_ACCOUNT_SESSION_KEY, None)
+            return render_template(
+                "staff_no_account.html",
+                page_title="Accounts",
+                active_account_number="",
+                missing=missing,
+                has_accounts=first_account_number() is not None,
+                can_start_account=staff_user["role"] != "Commissioner" and get_staff_commission_access(int(staff_user["id"])) is None,
+            ), 404 if missing else 200
+        return str(exc), 404 if missing else 400
 
     @app.errorhandler(Exception)
     def log_unhandled_exception(exc):
@@ -16249,8 +16185,10 @@ def create_web_app() -> Flask:
             "xcel_provider_matches": xcel.provider_matches,
             "coned_oru_provider_key": coned_oru.provider_key,
             "coned_oru_available": coned_oru.available,
+            "utility_provider_status": lambda account: provider_status.for_account(sys.modules[__name__], dict(account)),
             "csrf_token": get_csrf_token,
             "today_iso": ddate.today().isoformat(),
+            "explained_days": lambda account: set(day_insight.labels_by_date(sys.modules[__name__], account)) if account and account.get("id") else set(),
             "app_base_url": build_public_base_url(),
             "marketing_base_url": build_marketing_base_url(),
             "request_on_marketing_host": is_marketing_host(current_request_host()),
@@ -19494,7 +19432,7 @@ def create_web_app() -> Flask:
         return render_template(
             "comparison_report.html",
             comparison_packet=build_comparison_packet_context(comparison, report_path, csv_report_path),
-            account=load_account(account_number),
+            account=open_account(account_number),
             active_account_number=normalize_account_number(account_number),
             customer_mode=actor["kind"] == "customer",
             page_title="Comparison packet",
@@ -19526,6 +19464,210 @@ def create_web_app() -> Flask:
             return jsonify({"error": "The electric company lookup is unavailable right now. Please try again."}), 503
         return jsonify(match)
 
+    @app.get("/day-report")
+    def day_report_page():
+        """Everything held about one day on one printable page, stepped through in the reader's chosen order."""
+        account_number = request.args.get("account_number")
+        actor = require_account_actor(account_number)
+        if not isinstance(actor, dict):
+            return actor
+        customer_mode = actor["kind"] == "customer"
+        days_endpoint = "customer_days_page" if customer_mode else "days_page"
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        try:
+            settings = parse_settings(request.args)
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for(days_endpoint, account_number=account["account_number"]))
+        notes = (
+            list_account_notes(account["account_number"], {"kind": "customer", "user": actor["user"]})
+            if customer_mode
+            else list_account_notes(account["account_number"])
+        )
+        report = day_report.build(
+            sys.modules[__name__], account, request.args.get("date"), request.args.get("sort"), request.args.get("dir"), settings, notes,
+        )
+        if report is None:
+            flash("There are no readings for that day on this account.")
+            return redirect(url_for(days_endpoint, account_number=account["account_number"]))
+        record_actor_event(actor, "report.day_viewed", account_number=account["account_number"], target_type="day", target_id=report["date"])
+        return render_template(
+            "day_report.html",
+            report=report,
+            account=account,
+            household_profile=load_household_profile(account["account_number"]),
+            active_account_number=account["account_number"],
+            customer_mode=customer_mode,
+            commission_read_only=actor["kind"] == "commission",
+            days_endpoint=days_endpoint,
+            can_label=(actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner")
+            or (customer_mode and actor["account_access"]["access_level"] == "Manager"),
+            label_kinds=day_insight.LABEL_KINDS,
+            page_title="Day report",
+        )
+
+    def breaker_box_actor(write: bool = False):
+        account_number = request.values.get("account_number")
+        actor = require_account_actor(account_number, write=write)
+        if not isinstance(actor, dict):
+            return actor, None
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        return actor, account
+
+    @app.get("/breaker-box")
+    def breaker_box_page():
+        """The home's electrical panel as a virtual breaker box."""
+        actor, account = breaker_box_actor()
+        if account is None:
+            return actor
+        customer_mode = actor["kind"] == "customer"
+        load_items = list_load_items(account["account_number"])
+        return render_template(
+            "breaker_box.html",
+            panel=breaker_box.load(sys.modules[__name__], account, load_items),
+            load_items=load_items,
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=customer_mode,
+            commission_read_only=actor["kind"] == "commission",
+            can_edit=(actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner")
+            or (customer_mode and actor["account_access"]["access_level"] == "Manager"),
+            inventory_endpoint="customer_inventory_page" if customer_mode else "inventory_page",
+            page_title="Breaker box",
+        )
+
+    def breaker_box_change(action: str, work):
+        actor, account = breaker_box_actor(write=True)
+        if account is None:
+            return actor
+        try:
+            message = work(account)
+            record_actor_event(actor, f"panel.{action}", account_number=account["account_number"], target_type="panel", target_id=account["account_number"])
+            flash(message)
+        except ValueError as exc:
+            flash(str(exc))
+        return redirect(url_for("breaker_box_page", account_number=account["account_number"]))
+
+    @app.post("/breaker-box/main")
+    def save_breaker_box_main():
+        def work(account):
+            amps = breaker_box.save_main(sys.modules[__name__], account, request.form.get("main_amps"))
+            return f"Main breaker saved as {amps} amps."
+        return breaker_box_change("main_saved", work)
+
+    @app.post("/breaker-box/breakers")
+    def add_breaker_box_breaker():
+        def work(account):
+            saved = breaker_box.add_breaker(
+                sys.modules[__name__], account, request.form.get("slot"), request.form.get("amps"), request.form.get("poles"), request.form.get("label"))
+            return f"Added {saved['label']} in slot {saved['slot']}."
+        return breaker_box_change("breaker_added", work)
+
+    @app.post("/breaker-box/breakers/<int:breaker_id>/delete")
+    def remove_breaker_box_breaker(breaker_id: int):
+        def work(account):
+            if not breaker_box.remove_breaker(sys.modules[__name__], account, breaker_id):
+                raise ValueError("That breaker is no longer on the panel.")
+            return "Breaker removed."
+        return breaker_box_change("breaker_removed", work)
+
+    @app.post("/breaker-box/breakers/<int:breaker_id>/loads")
+    def set_breaker_box_loads(breaker_id: int):
+        def work(account):
+            count = breaker_box.set_loads(sys.modules[__name__], account, breaker_id, request.form.getlist("load_item_ids"))
+            return f"Saved. {count} inventory item{'' if count == 1 else 's'} on this breaker."
+        return breaker_box_change("loads_saved", work)
+
+    @app.post("/day-report/labels")
+    def add_day_label():
+        """Someone who knows the home says what a day's usage was. Unlabelled flagged days stay Unknown."""
+        account_number = request.form.get("account_number")
+        actor = require_account_actor(account_number, write=True)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        back = url_for("day_report_page", account_number=account["account_number"], date=request.form.get("label_date"),
+                       sort=request.form.get("sort"), dir=request.form.get("dir"))
+        try:
+            saved = day_insight.add_label(
+                sys.modules[__name__], account, actor, request.form.get("label_date"), request.form.get("kind"),
+                request.form.get("detail"), request.form.get("at_time"),
+            )
+            record_actor_event(actor, "day.label_added", account_number=account["account_number"], target_type="day",
+                               target_id=saved["date"], metadata={"kind": saved["kind"]})
+            flash("Saved. This day now shows what it was.")
+        except ValueError as exc:
+            flash(str(exc))
+        return redirect(back + "#labels")
+
+    @app.post("/day-report/labels/<int:label_id>/delete")
+    def remove_day_label(label_id: int):
+        account_number = request.form.get("account_number")
+        actor = require_account_actor(account_number, write=True)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        if day_insight.remove_label(sys.modules[__name__], account, label_id):
+            record_actor_event(actor, "day.label_removed", account_number=account["account_number"], target_type="day",
+                               target_id=request.form.get("label_date"))
+            flash("Removed. The day is back to Unknown unless another label explains it.")
+        return redirect(url_for("day_report_page", account_number=account["account_number"], date=request.form.get("label_date"),
+                                sort=request.form.get("sort"), dir=request.form.get("dir")) + "#labels")
+
+    @app.get("/whats-normal")
+    def whats_normal_page():
+        """What homes of different sizes typically use, with the sources, beside this home's own average."""
+        account_number = request.args.get("account_number")
+        actor = require_account_actor(account_number)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        profile = load_household_profile(account["account_number"])
+        own = None
+        try:
+            settings = parse_settings(request.args)
+            _frame, summary, _baseline, _events = analyze_history_store(
+                account_number=account["account_number"], tz_name=settings["tz"], night_start_str=settings["night_start"],
+                night_end_str=settings["night_end"], min_night_kw=settings["min_night_kw"],
+                night_multiplier=settings["night_multiplier"], baseline_date=account.get("baseline_date"),
+            )
+            if not summary.empty:
+                own = {
+                    "days": int(len(summary)), "average_kwh": round(float(summary["total_kwh"].mean()), 1),
+                    "highest_kwh": round(float(summary["total_kwh"].max()), 1), "highest_date": str(summary["total_kwh"].idxmax()),
+                    "lowest_kwh": round(float(summary["total_kwh"].min()), 1),
+                    "first": str(summary.index.min()), "last": str(summary.index.max()),
+                }
+        except ValueError:
+            own = None
+        sizes = [day_insight.typical_daily_kwh(count) for count in range(1, 7)]
+        return render_template(
+            "whats_normal.html",
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=actor["kind"] == "customer",
+            commission_read_only=actor["kind"] == "commission",
+            sizes=sizes,
+            all_homes=day_insight.typical_daily_kwh(None),
+            here=day_insight.typical_daily_kwh(profile.get("occupant_count")),
+            homes=[{"label": label, "annual_kwh": annual, "daily_kwh": round(annual / 365, 1)} for label, annual in day_insight.TYPICAL_BY_HOME],
+            state_range=day_insight.STATE_RANGE,
+            insight=day_insight,
+            own=own,
+            big_loads=[item for item in COMMON_LOAD_CATALOG if item["label"] in day_insight.EVERYDAY_ITEMS + ("EV charger", "Central air conditioner", "Heat pump", "Electric heat strips", "Pool pump")],
+            page_title="What's normal",
+        )
+
     @app.get("/api/day-detail")
     def api_day_detail():
         actor = require_account_actor(request.args.get("account_number"), api=True)
@@ -19535,7 +19677,7 @@ def create_web_app() -> Flask:
             settings = parse_settings(request.args)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-        account = load_account(request.args.get("account_number"))
+        account = open_account(request.args.get("account_number"))
         load_items = list_load_items(account["account_number"])
         load_summary = build_load_inventory_summary(load_items)
         load_overview = build_load_overview(load_items)
@@ -20662,6 +20804,12 @@ def main() -> None:
     if args.list_accounts:
         for item in account_cleanup.list_accounts_for_review(sys.modules[__name__]):
             print(json.dumps(item, sort_keys=True))
+        return
+
+    if args.placeholder_account_report:
+        with get_db_connection() as conn:
+            placeholder = account_cleanup.placeholder_report(sys.modules[__name__], conn)
+        print(json.dumps(placeholder or {"account_number": LEGACY_ACCOUNT_NUMBER, "present": False}, sort_keys=True))
         return
 
     if args.purge_accounts or args.purge_all_except is not None:

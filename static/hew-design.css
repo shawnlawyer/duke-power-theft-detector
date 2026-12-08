@@ -1292,6 +1292,19 @@ body.hew-app {
   font-weight: 700;
   color: var(--hew-ink-3);
 }
+/* A column heading that sorts its table. The arrow shows which column is in charge and which way. */
+.hew-app .sort-header {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 28px; margin: -4px -6px; padding: 4px 6px;
+  border: 0; border-radius: 6px; background: none; box-shadow: none;
+  font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer;
+}
+.hew-app .sort-header::after { content: "\2195"; font-size: 0.9em; opacity: 0.35; }
+.hew-app th[aria-sort="descending"] .sort-header::after { content: "\2193"; opacity: 1; }
+.hew-app th[aria-sort="ascending"] .sort-header::after { content: "\2191"; opacity: 1; }
+.hew-app th[aria-sort="descending"] .sort-header,
+.hew-app th[aria-sort="ascending"] .sort-header { color: var(--hew-ink); }
+.hew-app .sort-header:hover { background: var(--hew-line); color: var(--hew-ink); transform: none; }
+.hew-app .sort-header:focus-visible { outline: 2px solid var(--hew-teal-500); outline-offset: 1px; }
 .hew-app thead th:first-child { border-top-left-radius: var(--hew-radius-sm); }
 .hew-app thead th:last-child { border-top-right-radius: var(--hew-radius-sm); }
 .hew-app tbody td { padding: 10px 12px; border-bottom-color: var(--hew-line); }
@@ -1725,3 +1738,99 @@ body.hew-app {
 .hew-app .table-wrap td.cell-action,
 .hew-app .table-wrap td.cell-action button { white-space: nowrap; }
 .hew-app .table-wrap td.cell-nowrap { white-space: nowrap; }
+
+
+/* Day report and What's normal: one readable column that also prints cleanly. */
+.hew-app .pill.warning { border-color: var(--hew-amber-500); background: var(--hew-amber-100); color: #7a4b00; }
+.hew-app .label-form { margin-top: 10px; }
+.hew-app .label-form summary { cursor: pointer; font-weight: 600; color: var(--hew-ink); }
+.hew-app .label-form form { margin-top: 10px; }
+.hew-app .report-list .inline-form { display: inline-flex; margin-left: 8px; }
+.hew-app .day-report { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 980px; }
+.hew-app .day-report > * { min-width: 0; }
+.hew-app .day-report .table-wrap { overflow-x: auto; }
+.hew-app .day-report h3 { margin: 18px 0 8px; font-size: 1rem; }
+.hew-app .report-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.hew-app .report-nav .report-position { font-weight: 600; color: var(--hew-ink-2); padding: 0 4px; }
+.hew-app .report-nav .report-nav-gap { flex: 1 1 auto; }
+.hew-app .report-nav .is-disabled { opacity: 0.45; cursor: default; pointer-events: none; }
+.hew-app .report-order { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 0; font-size: 0.82rem; color: var(--hew-ink-3); }
+.hew-app .order-pill {
+  padding: 3px 10px; border: 1px solid var(--hew-line-strong); border-radius: var(--hew-radius-pill);
+  color: var(--hew-ink-2); text-decoration: none; background: var(--hew-surface);
+}
+.hew-app .order-pill:hover { border-color: var(--hew-teal-500); color: var(--hew-ink); }
+.hew-app .order-pill.active { border-color: var(--hew-teal-500); background: var(--hew-teal-50); color: var(--hew-ink); font-weight: 600; }
+.hew-app .report-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 6px 0 12px; }
+.hew-app .report-figures article { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--hew-line); border-radius: var(--hew-radius-sm); background: var(--hew-surface-2); }
+.hew-app .report-figures span { font-size: 0.74rem; color: var(--hew-ink-3); }
+.hew-app .report-figures strong { font-size: 1.05rem; color: var(--hew-ink); }
+.hew-app .report-figures small { font-size: 0.74rem; color: var(--hew-ink-3); }
+.hew-app .report-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px 28px; }
+.hew-app .report-list { margin: 0 0 8px; padding-left: 18px; display: grid; gap: 6px; }
+.hew-app .report-pattern { padding: 12px 0; border-top: 1px solid var(--hew-line); }
+.hew-app .report-pattern:first-of-type { border-top: 0; padding-top: 0; }
+.hew-app .report-pattern h3 { margin: 0 0 6px; }
+.hew-app .report-pattern p { margin: 0 0 6px; }
+.hew-app .report-curve { margin: 8px 0 12px; }
+.hew-app .report-curve svg { width: 100%; height: auto; display: block; }
+.hew-app .curve-line { fill: none; stroke: var(--hew-teal-500); stroke-width: 1.6; stroke-linejoin: round; }
+.hew-app .curve-grid { stroke: var(--hew-line); stroke-width: 1; }
+.hew-app .curve-usual { stroke: var(--hew-amber-500); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.hew-app .curve-label { font-size: 10px; fill: var(--hew-ink-3); font-family: var(--hew-font-body); }
+.hew-app .ceiling-bar { width: 100%; height: 12px; display: block; margin: 4px 0 10px; }
+.hew-app .ceiling-track { fill: var(--hew-surface-3); }
+.hew-app .ceiling-fill { fill: var(--hew-teal-500); }
+.hew-app .ceiling-fill.over { fill: var(--hew-red-500); }
+.hew-app .report-record th[scope="row"] { width: 30%; text-align: left; font-weight: 600; color: var(--hew-ink-2); background: none; text-transform: none; letter-spacing: 0; font-size: 0.86rem; }
+.hew-app .fingerprint { font-size: 0.78rem; word-break: break-all; }
+.hew-app .report-link { white-space: nowrap; }
+
+/* Compact pill controls. Dropdowns in toolbars and headers, and buttons that are not part of a form
+   (section headers, toolbars, paging, report navigation), are small pills. The full-size button and
+   field are kept for filling in and sending a form. */
+.hew-app :is(.sort-field, .table-toolbar, .account-switcher, .section-header, .pagination-row, .report-nav) select {
+  width: auto; min-width: 0; min-height: 30px; height: 30px; padding: 0 30px 0 12px;
+  border-radius: var(--hew-radius-pill); font-size: 0.8rem; line-height: 1; background-position: right 10px center;
+}
+.hew-app :is(button, a.button-secondary, a.button-primary, a.button-link, span.button-secondary):not(form *):not(.sort-header):not(.filter-chip):not(.day-select):not(.note-marker):not(.hew-btn),
+.hew-app :is(.app-topbar, .account-switcher, .section-header, .table-toolbar, .pagination-row) :is(button, a.button-secondary, a.button-primary):not(.sort-header):not(.filter-chip),
+.hew-app .button-small {
+  min-height: 30px; padding: 0 14px; border-radius: var(--hew-radius-pill); font-size: 0.8rem; line-height: 1.2;
+}
+.hew-app .section-header :is(button, a.button-secondary, a.button-primary) { align-self: center; }
+
+/* The virtual breaker box: a main breaker over two columns of numbered slots. */
+.hew-app .panel-box { max-width: 520px; padding: 14px; border: 2px solid var(--hew-ink-2); border-radius: var(--hew-radius); background: #2b3936; }
+.hew-app .panel-main { display: grid; gap: 2px; justify-items: center; margin: 0 auto 12px; padding: 10px 14px; max-width: 300px;
+  border-radius: var(--hew-radius-sm); background: var(--hew-ink); color: #fff; border: 1px solid #55706a; }
+.hew-app .panel-main span { font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.8; }
+.hew-app .panel-main strong { font-size: 1.3rem; color: #fff; }
+.hew-app .panel-main small { font-size: 0.74rem; opacity: 0.85; }
+.hew-app .panel-main.unset { background: #55706a; }
+.hew-app .panel-slots { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.hew-app .panel-column { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.hew-app .breaker { display: grid; grid-template-columns: minmax(30px, auto) 36px minmax(0, 1fr); align-items: center; gap: 6px; padding: 0 8px;
+  border-radius: 6px; background: var(--hew-surface); border: 1px solid var(--hew-line-strong); min-width: 0; }
+.hew-app .breaker { height: 38px; flex: 0 0 auto; }
+.hew-app .breaker.double { height: 80px; border-left: 5px solid var(--hew-teal-500); }
+.hew-app .breaker.over { border-color: var(--hew-amber-500); }
+.hew-app .breaker.empty { background: transparent; border: 1px dashed #6d8882; color: #c9d6d3; }
+.hew-app .breaker.empty { grid-template-columns: minmax(30px, auto) minmax(0, 1fr); }
+.hew-app .breaker-slot { white-space: nowrap; }
+.hew-app .breaker-slot { font-size: 0.7rem; color: var(--hew-ink-3); }
+.hew-app .breaker.empty .breaker-slot, .hew-app .breaker.empty .breaker-label { color: #a9bbb7; }
+.hew-app .breaker-amps { font-weight: 700; font-size: 0.9rem; text-align: center; padding: 2px 0; border-radius: 4px; background: var(--hew-ink); color: #fff; }
+.hew-app .breaker-label { font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hew-app .check-row { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 4px 0; }
+.hew-app .check-row input { width: auto; }
+
+@media print {
+  .hew-app .app-sidebar, .hew-app .app-topbar, .hew-app footer, .hew-app .report-nav, .hew-app .report-order,
+  .hew-app .flash-list, .hew-app .skip-link, .hew-app .label-form, .hew-app .report-list .inline-form { display: none !important; }
+  .hew-app, .hew-app .app-main, .hew-app .app-main-shell, .hew-app .app-shell { display: block !important; background: #fff !important; margin: 0 !important; padding: 0 !important; }
+  .hew-app .day-report { max-width: none; gap: 10px; }
+  .hew-app .day-report .section-block { box-shadow: none; border: 0; border-top: 1px solid #999; border-radius: 0; padding: 10px 0; break-inside: avoid-page; }
+  .hew-app .report-head { border-top: 0 !important; }
+  .hew-app .day-report a { color: inherit; text-decoration: none; }
+}

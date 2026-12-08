@@ -154,6 +154,15 @@ def test_recorded_verification_requires_full_gates_but_never_activates(client):
                "reviewed_on": date.today().isoformat(), "requirements": "", "blocker": "",
                "evidence_note": "Synthetic test only: authorized import and free route verified.",
                "next_action": "Monitor for changes."}
+    # Every utility also has itemised requirements, and Complete cannot run ahead of them.
+    refused = client.post("/staff/utilities/xcel", data=payload)
+    assert refused.status_code == 400 and b"the utility has not accepted" in refused.data
+    with app.get_db_connection() as conn:
+        conn.execute(
+            """UPDATE utility_requirements SET applicability = 'applies', status = 'approved', owner = 'Test owner',
+               evidence = 'Synthetic test only.', reviewed_on = ? WHERE utility_id = 'xcel'""", (date.today().isoformat(),),
+        )
+        conn.commit()
     assert client.post("/staff/utilities/xcel", data=payload).status_code == 302
     assert b"Showing 1 of 72" in client.get("/staff/utilities?connection=verified&queue=complete").data
     with app.get_db_connection() as conn:

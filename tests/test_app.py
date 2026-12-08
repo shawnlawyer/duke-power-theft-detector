@@ -2203,7 +2203,7 @@ def test_account_page_filters_by_name_or_address_and_paginates(tmp_path, monkeyp
     search_page = app.list_account_page(search="pine", page=1, per_page=10)
 
     assert len(first_page["accounts"]) == 10
-    assert first_page["total"] == 26
+    assert first_page["total"] == 25                        # Only the accounts that were saved.
     assert first_page["has_next"] is True
     assert search_page["total"] == 1
     assert search_page["accounts"][0]["account_number"] == "acct-17"
@@ -2479,6 +2479,7 @@ def test_account_forms_keep_zip_lookup_and_allow_manual_provider_names(tmp_path,
     client = app.web_app.test_client()
 
     sign_in(client)
+    app.save_account_profile("acct-1", display_name="Maple Street")
     home = client.get("/account")
     signup = client.get("/signup")
 
@@ -2744,6 +2745,7 @@ def test_setup_sections_are_separate_menu_pages(tmp_path, monkeypatch):
     client = app.web_app.test_client()
 
     sign_in(client)
+    app.save_account_profile("acct-1", display_name="Maple Street")
     review = client.get("/")
 
     assert review.status_code == 200
@@ -5019,109 +5021,6 @@ def test_utility_access_guides_cover_manual_connect_and_ncuc_paths():
     assert any("NCUC" in guide["action_label"] for guide in guides)
 
 
-def test_load_day_weather_uses_geocoded_address_and_cache(tmp_path, monkeypatch):
-    configure_tmp_paths(tmp_path, monkeypatch)
-    app.save_account_profile("acct-1", display_name="Test Home")
-    app.save_household_profile(
-        "acct-1",
-        {
-            "address": "123 Main St Charlotte NC",
-            "occupant_count": "3",
-            "year_built": "1989",
-            "square_footage": "2200",
-            "heating_system": "Heat pump",
-            "cooling_system": "Central air",
-            "water_heater": "Electric tank",
-            "notes": "Pool pump and garage fridge",
-        },
-    )
-
-    calls = {"count": 0}
-
-    def fake_fetch_json(url):
-        calls["count"] += 1
-        if "geocoding-api" in url:
-            return {
-                "results": [
-                    {
-                        "latitude": 35.2271,
-                        "longitude": -80.8431,
-                        "name": "Charlotte",
-                        "admin1": "North Carolina",
-                        "country": "United States",
-                    }
-                ]
-            }
-        return {
-            "hourly": {
-                "time": ["2024-01-01T00:00", "2024-01-01T01:00"],
-                "temperature_2m": [41.2, 40.1],
-                "apparent_temperature": [39.7, 38.4],
-                "precipitation": [0.0, 0.1],
-                "weather_code": [3, 61],
-                "cloud_cover": [84, 90],
-                "wind_speed_10m": [7.2, 8.4],
-            }
-        }
-
-    monkeypatch.setattr(app, "fetch_json", fake_fetch_json)
-
-    weather = app.load_day_weather("acct-1", "2024-01-01", "America/New_York")
-    cached_weather = app.load_day_weather("acct-1", "2024-01-01", "America/New_York")
-    profile = app.load_household_profile("acct-1")
-
-    assert weather["available"] is True
-    assert weather["location_name"] == "Charlotte, North Carolina, United States"
-    assert weather["summary"]["high_temp_f"] == 41.2
-    assert len(weather["hourly"]) == 2
-    assert cached_weather["summary"]["conditions"] == "Cloudy"
-    assert calls["count"] == 2
-    assert round(float(profile["latitude"]), 4) == 35.2271
-    assert profile["weather_location"] == "Charlotte, North Carolina, United States"
-
-
-def test_load_day_weather_can_use_saved_zip_when_address_is_missing(tmp_path, monkeypatch):
-    configure_tmp_paths(tmp_path, monkeypatch)
-    app.save_account_profile("acct-1", display_name="Test Home")
-    app.save_household_profile("acct-1", {"zip_code": "28202"})
-
-    seen_queries = []
-
-    def fake_fetch_json(url):
-        seen_queries.append(url)
-        if "geocoding-api" in url:
-            assert "28202" in url
-            return {
-                "results": [
-                    {
-                        "latitude": 35.2271,
-                        "longitude": -80.8431,
-                        "name": "Charlotte",
-                        "admin1": "North Carolina",
-                        "country": "United States",
-                    }
-                ]
-            }
-        return {
-            "hourly": {
-                "time": ["2024-01-01T00:00"],
-                "temperature_2m": [41.2],
-                "apparent_temperature": [39.7],
-                "precipitation": [0.0],
-                "weather_code": [0],
-                "cloud_cover": [10],
-                "wind_speed_10m": [3.0],
-            }
-        }
-
-    monkeypatch.setattr(app, "fetch_json", fake_fetch_json)
-
-    weather = app.load_day_weather("acct-1", "2024-01-01", "America/New_York")
-
-    assert weather["available"] is True
-    assert len(seen_queries) == 2
-
-
 def test_build_weather_context_classifies_heat_storm_and_mild_days():
     hot = app.build_weather_context(
         {
@@ -5373,6 +5272,7 @@ def test_history_page_offers_saved_history_date_comparison(tmp_path, monkeypatch
 
     client = app.web_app.test_client()
     sign_in(client)
+    app.save_account_profile("acct-1", display_name="Maple Street")
 
     response = client.get("/history")
 
@@ -5781,9 +5681,10 @@ def test_spike_table_renders_from_and_to_readings(tmp_path, monkeypatch):
     assert b"From kW" in response.data
     assert b"To kW" in response.data
     assert b"Above normal" in response.data
-    assert b"Largest jump" in response.data
-    assert b"Highest ending kW" in response.data
-    assert b"Most above normal" in response.data
+    # Sorting is by clicking the column headings, which replaced the Sort list.
+    assert b'data-spike-sort="delta_kw">Change</button>' in response.data
+    assert b'data-spike-sort="kw">To kW</button>' in response.data
+    assert b'data-spike-sort="excess_kw">Above normal</button>' in response.data
     assert b"id=\"spike-next\"" in response.data
     assert b"id=\"spike-interval-data\"" in response.data
     assert b"12:15 a.m." in response.data
@@ -5793,13 +5694,13 @@ def test_spike_table_renders_from_and_to_readings(tmp_path, monkeypatch):
     assert b"Normal overnight level:" not in response.data
 
 
-def test_index_shows_latest_analysis_for_default_account(tmp_path, monkeypatch):
+def test_index_shows_latest_analysis_for_the_account_with_readings(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
 
     history = tmp_path / "input" / "history.xml"
     history.write_bytes(FIXTURE.read_bytes())
-    app.import_interval_file_to_db(history)
+    app.import_interval_file_to_db(history, account_number="acct-1")
 
     client = app.web_app.test_client()
     sign_in(client)
@@ -6404,15 +6305,16 @@ def test_plain_referral_link_sets_credit_and_reaches_signup(tmp_path, monkeypatc
 def test_sign_in_opens_the_account_with_data_and_then_the_last_one_chosen(tmp_path, monkeypatch):
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
-    # The placeholder account sorts first by name and has no readings; the real account has them.
-    authorize_account(app.DEFAULT_ACCOUNT_NUMBER, email="owner@example.com")
+    # An account with no readings sorts first by name; the other account has the readings.
+    app.save_account_profile("000-empty", display_name="A new meter")
+    authorize_account("000-empty", email="owner@example.com")
     history = tmp_path / "input" / "history.xml"
     history.write_bytes(FIXTURE.read_bytes())
     app.import_interval_file_to_db(history, account_number="910-555-0101", display_name="Winterberry Lane")
     authorize_account("910-555-0101", email="owner@example.com")
     app.save_account_profile("third-home", display_name="A cabin")
     authorize_account("third-home", email="owner@example.com")
-    before = {number: app.find_account(number)["id"] for number in (app.DEFAULT_ACCOUNT_NUMBER, "910-555-0101", "third-home")}
+    before = {number: app.find_account(number)["id"] for number in ("000-empty", "910-555-0101", "third-home")}
 
     assert app.choose_customer_account_number("owner@example.com") == "910-555-0101"
 
