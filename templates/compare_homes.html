@@ -22,7 +22,7 @@
           <fieldset class="form-fieldset">
             <legend>Homes (up to {{ max_homes }})</legend>
             {% if choices|length < 2 %}
-              <p class="plain-note">{% if commission_read_only %}Only one home has been shared with your commission so far. Others appear here when their owners allow it.{% else %}There is only one home on this sign-in, so there is nothing to compare it with yet.{% endif %}</p>
+              <p class="plain-note">{% if commission_read_only %}Only one home in your commission's state has an account here so far.{% else %}There is only one home on this sign-in, so there is nothing to compare it with yet.{% endif %}</p>
             {% endif %}
             <ul class="home-choices">
               {% for choice in choices %}

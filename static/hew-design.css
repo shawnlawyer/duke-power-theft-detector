@@ -1948,3 +1948,4 @@ body.hew-app {
   .hew-app .date-panel { width: calc(100vw - 32px); max-width: 340px; }
 }
 @media print { .hew-app .date-panel { display: none; } }
+.hew-app #review-history td:last-child, .hew-app #review-history td:first-child { white-space: nowrap; }

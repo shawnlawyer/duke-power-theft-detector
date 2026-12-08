@@ -14960,6 +14960,72 @@ def create_web_app() -> Flask:
             except Exception as release_exc:
                 log_handled_exception("request.submit_guard_failed", release_exc)
 
+    # What a reviewer opened is recorded for the owner: who, which commission, which home, which page,
+    # which dates, and whether it was shown or refused. Names and numbers only, never the readings.
+    COMMISSION_REVIEW_SKIPPED = {"static", "health", "logout", "staff_logout", "favicon"}
+    COMMISSION_REVIEW_DATE_FIELDS = ("date", "start", "end", "left_start", "left_end", "right_start", "right_end")
+
+    @app.after_request
+    def record_commission_review(response):
+        try:
+            if request.endpoint is None or request.endpoint in COMMISSION_REVIEW_SKIPPED or session.get("staff_user_id") is None:
+                return response
+            if request.path.startswith(("/login", "/logout", "/static/")):
+                return response            # Signing in and out is already in the audit record; it is not a page of a home.
+            staff_user = current_staff_user()
+            commission = None if staff_user is None else get_staff_commission_access(int(staff_user["id"]))
+            if commission is None or commission.get("preview"):
+                return response            # The owner looking at the commission view is not a review.
+            asked_for = str(request.values.get("account_number") or "").strip()[:80]
+            shown = getattr(g, "commission_review_account", None) or asked_for
+            status = int(response.status_code)
+            if 200 <= status < 300:
+                outcome = "shown"
+            elif 300 <= status < 400:
+                outcome = "redirected"
+            elif status in (401, 403, 404, 405):
+                outcome = "refused"
+            else:
+                outcome = f"error {status}"
+            if outcome == "shown" and not commission_review.reviewer_ready(commission):
+                outcome = "waiting for approval"
+            elif outcome == "shown" and shown and not commission_can_view_account(int(staff_user["id"]), shown):
+                outcome = "refused"          # The page came back empty: that home is not theirs to open.
+            dates = getattr(g, "commission_review_dates", None)
+            if not dates or not all(dates):
+                given = {name: str(request.values.get(name) or "")[:10] for name in COMMISSION_REVIEW_DATE_FIELDS}
+                given = {name: value for name, value in given.items() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)}
+                dates = (min(given.values()), max(given.values())) if given else None
+            metadata = {
+                "reviewer": str(staff_user["email"]),
+                "commission_id": int(commission["id"]),
+                "commission": str(commission.get("name") or ""),
+                "page": request.endpoint,
+                "path": request.path[:200],
+                "method": request.method,
+                "status": status,
+                "outcome": outcome,
+            }
+            if dates:
+                metadata["from"], metadata["to"] = dates
+            if shown:
+                metadata["account"] = shown
+            if asked_for and asked_for != shown:
+                metadata["asked_for"] = asked_for      # They named a home that is not theirs; this is what they got instead.
+            homes = getattr(g, "commission_review_homes", None)
+            if homes:
+                metadata["homes"] = homes
+            period = request.view_args.get("period") if request.view_args else None
+            if period:
+                metadata["period"] = str(period)[:20]
+            record_audit_event(
+                "commission.review", actor_type="commission", actor_id=int(staff_user["id"]),
+                account_number=shown or None, target_type="page", target_id=request.endpoint, metadata=metadata,
+            )
+        except Exception as exc:
+            log_handled_exception("commission.review_audit_failed", exc)
+        return response
+
     @app.after_request
     def add_security_headers(response):
         response.headers["X-Request-ID"] = str(getattr(g, "request_id", "") or uuid4().hex)
@@ -15942,6 +16008,7 @@ def create_web_app() -> Flask:
                 abort(make_response(render_template("customer_empty.html", page_title="Commission records", commission_wait=commission_wait_state(staff_user), active_account_number=""), 200))
             if account_number is None or normalize_account_number(account_number) not in allowed_numbers:
                 account_number = str(commission_accounts[0]["account_number"])
+            g.commission_review_account = normalize_account_number(account_number)
         scaffold = build_account_scaffold(account_number, account_search, account_page_number)
         if commission_read_only:
             scaffold["accounts"] = commission_accounts
@@ -18392,6 +18459,7 @@ def create_web_app() -> Flask:
                 return render_template("customer_empty.html", page_title="Commission records", commission_wait=commission_wait_state(staff_user), active_account_number="")
             if account_number not in allowed_numbers:
                 account_number = str(commission_accounts[0]["account_number"])
+            g.commission_review_account = account_number
         scaffold = build_account_scaffold(account_number, account_search, account_page_number)
         if commission_read_only:
             scaffold["accounts"] = commission_accounts
@@ -19109,6 +19177,7 @@ def create_web_app() -> Flask:
             "admin_commission_preview.html", staff_user=staff_user, page_title="Commission view",
             reviewers=commission_review.reviewers(sys.modules[__name__]),
             directory=commission_directory.listing(sys.modules[__name__]),
+            review_history=list_audit_events(action="commission.review", per_page=100)["events"],
         )
 
     @app.post("/admin/commission-reviewers/<int:reviewer_id>")
@@ -19513,6 +19582,7 @@ def create_web_app() -> Flask:
             flash("There are no readings for that day on this account.")
             return redirect(url_for(days_endpoint, account_number=account["account_number"]))
         record_actor_event(actor, "report.day_viewed", account_number=account["account_number"], target_type="day", target_id=report["date"])
+        g.commission_review_dates = (report["date"], report["date"])
         return render_template(
             "day_report.html",
             report=report,
@@ -19660,6 +19730,8 @@ def create_web_app() -> Flask:
                 round(float(average) / float(area) * 1000, 1) if average is not None and area else None
             )
         layer = home_compare.clean_layer(request.args.get("layer"))
+        g.commission_review_dates = (start, end)
+        g.commission_review_homes = [home["account_number"] for home in homes]
         if actor["kind"] == "commission" and len(homes) > 1:
             record_actor_event(actor, "commission.homes_compared", account_number=account["account_number"],
                                target_type="account", target_id=account["account_number"],
@@ -19683,56 +19755,26 @@ def create_web_app() -> Flask:
             page_title="Compare homes",
         )
 
-    @app.route("/commission-review", methods=["GET", "POST"])
+    @app.get("/commission-review")
     def commission_sharing_page():
-        """Where the account holder lets a utility commission look at this home, or stops it."""
-        account_number = request.values.get("account_number")
-        actor = require_account_actor(account_number, write=request.method == "POST")
+        """Tells the household which utility commission can read this home, and what it sees."""
+        account_number = request.args.get("account_number")
+        actor = require_account_actor(account_number)
         if not isinstance(actor, dict):
             return actor
         if actor["kind"] == "commission":
-            return "Commission access is read-only.", 403
+            return "That page is not part of commission review.", 403
         account = find_account(account_number)
         if account is None:
             abort(404)
-        api = sys.modules[__name__]
-        customer_mode = actor["kind"] == "customer"
-        can_decide = customer_mode and actor["account_access"]["access_level"] == "Manager"
-        if request.method == "POST":
-            if not can_decide:
-                # Staff can read this page. Only the people who manage the home can decide.
-                return "Only someone who manages this home can change who reviews it.", 403
-            try:
-                commission_id = int(clean_number(request.form.get("commission_id"), "commission", minimum=1, integer=True))
-                by = {"by_kind": "customer", "by_email": str(actor["user"]["email"])}
-                if request.form.get("action") == "stop":
-                    result = commission_review.stop(api, account["account_number"], commission_id, **by)
-                    if result["changed"]:
-                        record_actor_event(actor, "commission.sharing_stopped", account_number=account["account_number"],
-                                           target_type="commission", target_id=commission_id,
-                                           metadata={"commission": result["name"]})
-                    flash(f"{result['name']} can no longer see this home.")
-                else:
-                    if request.form.get("understood") != "yes":
-                        raise ValueError("Tick the box to confirm you have read what will be visible.")
-                    result = commission_review.allow(api, account["account_number"], commission_id, **by)
-                    if result["changed"]:
-                        record_actor_event(actor, "commission.sharing_allowed", account_number=account["account_number"],
-                                           target_type="commission", target_id=commission_id,
-                                           metadata={"commission": result["name"], "version": commission_review.CONSENT_VERSION})
-                    flash(f"{result['name']} can now view this home. You can stop this at any time.")
-            except ValueError as exc:
-                flash(str(exc))
-            return redirect(url_for("commission_sharing_page", account_number=account["account_number"]))
         return render_template(
             "commission_sharing.html",
-            sharing=commission_review.for_account(api, account["account_number"]),
+            sharing=commission_review.for_account(sys.modules[__name__], account["account_number"]),
             visible=commission_review.VISIBLE,
             hidden=commission_review.HIDDEN,
-            can_decide=can_decide,
             account=account,
             active_account_number=account["account_number"],
-            customer_mode=customer_mode,
+            customer_mode=actor["kind"] == "customer",
             commission_read_only=False,
             page_title="Commission review",
         )

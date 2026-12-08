@@ -5,55 +5,32 @@
     <section class="section-block">
       <div class="section-header">
         <div>
-          <h2>Let your state's utility commission look at this home</h2>
-          <p class="plain-note">This is off unless you turn it on. Nothing is sent to anyone: turning it on lets approved reviewers at the commission sign in here and read this home's record. You can turn it off whenever you like, and they lose access straight away.</p>
+          <h2>Your state's utility commission can read this home</h2>
+          <p class="plain-note">Home Energy Watch lets the utility commission for a home's state read that home's record. Nothing is sent to the commission: approved reviewers sign in here and read. They cannot change anything.</p>
         </div>
       </div>
 
       {% if not sharing.state %}
-        <p class="plain-note"><strong>We cannot tell which state this home is in.</strong>
-          {% if sharing.has_address %}The service address on file does not end with a state. Add the state to the address (for example "Raleigh, NC 27601") on the {% else %}Add the full service address, ending with the state, on the {% endif %}
-          <a href="{{ url_for('customer_account_page' if customer_mode else 'account_page', account_number=account.account_number) }}">home's profile</a>. The commission for that state will then be listed here.</p>
+        <p class="plain-note"><strong>We cannot tell which state this home is in, so no commission can read it.</strong>
+          {% if sharing.has_address %}The service address on file does not end with a state.{% else %}There is no service address on file.{% endif %}
+          Once the address on the <a href="{{ url_for('customer_account_page' if customer_mode else 'account_page', account_number=account.account_number) }}">home's profile</a> ends with a state (for example "Raleigh, NC 27601"), the commission for that state will be able to read this home and will be named here.</p>
       {% elif not sharing.commissions %}
-        <p class="plain-note">No commission is listed for {{ sharing.state_name or sharing.state }} yet.</p>
+        <p class="plain-note">No commission is listed for {{ sharing.state_name or sharing.state }}, so no commission can read this home.</p>
       {% endif %}
 
       {% for commission in sharing.commissions %}
-        <article class="sharing-card {% if commission.allowed %}is-on{% endif %}">
+        <article class="sharing-card is-on">
           <header>
             <h3>{{ commission.name }}</h3>
-            <span class="pill {% if not commission.allowed %}secondary{% endif %}">{% if commission.allowed %}Can view this home{% else %}Cannot view this home{% endif %}</span>
+            <span class="pill">Can read this home</span>
           </header>
-          <p class="plain-note">Covers {{ sharing.state_name or sharing.state }}.{% if commission.website %} <a href="{{ commission.website }}" rel="noopener noreferrer" target="_blank">{{ commission.website }}</a>{% endif %}</p>
+          <p class="plain-note">Covers {{ sharing.state_name or sharing.state }}, the state in this home's service address.{% if commission.website %} <a href="{{ commission.website }}" rel="noopener noreferrer" target="_blank">{{ commission.website }}</a>{% endif %}</p>
+          <p class="plain-note">
+            {% if commission.reviewer_count %}{{ commission.reviewer_count }} approved reviewer{{ "" if commission.reviewer_count == 1 else "s" }} at this commission can sign in.{% else %}Nobody at this commission has an approved sign-in yet, so no one there is looking.{% endif %}
+          </p>
           {% if commission.coverage_note %}<p class="plain-note">{{ commission.coverage_note }}</p>{% endif %}
-          {% if commission.allowed %}
-            <p class="plain-note">Turned on {{ commission.allowed_at[:10] }} by {{ commission.allowed_by }}.
-              {% if commission.reviewer_count %}{{ commission.reviewer_count }} approved reviewer{{ "" if commission.reviewer_count == 1 else "s" }} at this commission can sign in.{% else %}Nobody at this commission has an approved sign-in yet, so no one is looking.{% endif %}</p>
-          {% elif commission.stopped_at %}
-            <p class="plain-note">Turned off {{ commission.stopped_at[:10] }}.</p>
-          {% endif %}
-
-          {% if can_decide %}
-            <form action="{{ url_for('commission_sharing_page') }}" method="post">
-              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-              <input type="hidden" name="account_number" value="{{ account.account_number }}">
-              <input type="hidden" name="commission_id" value="{{ commission.id }}">
-              {% if commission.allowed %}
-                <input type="hidden" name="action" value="stop">
-                <button type="submit" class="button-secondary">Stop {{ commission.name }} viewing my data</button>
-              {% else %}
-                <input type="hidden" name="action" value="allow">
-                <label class="checkbox-field"><input type="checkbox" name="understood" value="yes" required> <span>I have read what they will and will not see, below.</span></label>
-                <button type="submit">Allow {{ commission.name }} to view my data</button>
-              {% endif %}
-            </form>
-          {% endif %}
         </article>
       {% endfor %}
-
-      {% if not can_decide %}
-        <p class="plain-note">{% if customer_mode %}Only someone with Manager access to this home can turn this on or off.{% else %}Only the people who manage this home can turn this on or off, from their own sign-in. Staff cannot do it for them.{% endif %}</p>
-      {% endif %}
     </section>
 
     <section class="section-block">
@@ -68,8 +45,8 @@
           <ul>{% for line in hidden %}<li>{{ line }}</li>{% endfor %}</ul>
         </div>
       </div>
-      <p class="plain-note">A reviewer can read and print what is on the screen. That cannot be undone after the fact, so turn this on only if you are content for the commission to have read it. Turning it on is not a complaint and does not start a case; to do that, contact the commission directly.</p>
-      <p class="plain-note">Each reviewer is confirmed by Home Energy Watch before they can open any home, and each time one opens a comparison it is written to this home's history.</p>
+      <p class="plain-note">A reviewer can read and print what is on the screen. A commission reading this home is not a complaint and does not start a case; to do that, contact the commission directly.</p>
+      <p class="plain-note">Each reviewer is confirmed by Home Energy Watch before they can open any home. Every page a reviewer opens is recorded with who they are, the page, the dates and the time.</p>
     </section>
   </main>
 {% endblock %}

@@ -81,7 +81,7 @@
                 {{ nav_link('inventory_page', 'fan', 'Inventory', 'Loads') }}
                 {{ nav_link('breaker_box_page', 'plug', 'Breaker box', 'Panel') }}
                 {{ nav_link('alert_rules_page', 'alert', 'Alert rules', 'What gets flagged') }}
-                {{ nav_link('commission_sharing_page', 'eye', 'Commission review', 'Who may look') }}
+                {{ nav_link('commission_sharing_page', 'eye', 'Commission review', 'Who can read this home') }}
                 {% if staff_user.role in staff_admin_roles %}
                   <p class="app-nav-group">Admin</p>
                   {{ nav_link('staff_page', 'users', 'Team', 'Staff access', account=false) }}
@@ -124,7 +124,7 @@
               {{ nav_link('breaker_box_page', 'plug', 'Breaker box', 'Panel') }}
               {{ nav_link('alert_rules_page', 'alert', 'Alert rules', 'What gets flagged') }}
               {{ nav_link('customer_admin_page', 'settings', 'Administration', 'Access') }}
-              {{ nav_link('commission_sharing_page', 'eye', 'Commission review', 'Who may look') }}
+              {{ nav_link('commission_sharing_page', 'eye', 'Commission review', 'Who can read this home') }}
               <p class="app-nav-group">Account</p>
               {{ nav_link('customer_data_requests_page', 'download', 'My data', 'Exports', ['request_account_deletion', 'cancel_account_deletion'], account=false) }}
               {{ nav_link('customer_billing_page', 'layers', 'Billing', 'Plan') }}

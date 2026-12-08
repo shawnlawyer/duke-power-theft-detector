@@ -25,25 +25,15 @@ from tests.test_app import (
 COMMISSION_EMAIL = "reviewer@psncuc.gov"
 
 
-def share_with_commission(account_number, by="owner@example.com"):
-    """Turn commission review on for a home, as its owner would."""
-    for commission in commission_review.for_account(app, account_number)["commissions"]:
-        commission_review.allow(app, account_number, int(commission["id"]), by_kind="customer", by_email=by)
-
-
-def nc_account(account_number, email=None, share=True):
+def nc_account(account_number, email=None):
     account = authorize_account(account_number, email=email)
     app.save_household_profile(account_number, {"address": "1 E Edenton St, Raleigh, NC", "zip_code": "27601"})
-    if share:
-        share_with_commission(account_number)
     return account
 
 
-def sc_account(account_number, email=None, share=True):
+def sc_account(account_number, email=None):
     account = authorize_account(account_number, email=email)
     app.save_household_profile(account_number, {"address": "1100 Gervais St, Columbia, SC", "zip_code": "29201"})
-    if share:
-        share_with_commission(account_number)
     return account
 
 
