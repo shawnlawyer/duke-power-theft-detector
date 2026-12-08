@@ -69,6 +69,8 @@ from werkzeug.utils import secure_filename
 
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
+import day_insight
+import day_report
 import affiliate_payments
 import affiliate_payouts
 import billing_support
@@ -19525,6 +19527,93 @@ def create_web_app() -> Flask:
         except Exception:
             return jsonify({"error": "The electric company lookup is unavailable right now. Please try again."}), 503
         return jsonify(match)
+
+    @app.get("/day-report")
+    def day_report_page():
+        """Everything held about one day on one printable page, stepped through in the reader's chosen order."""
+        account_number = request.args.get("account_number")
+        actor = require_account_actor(account_number)
+        if not isinstance(actor, dict):
+            return actor
+        customer_mode = actor["kind"] == "customer"
+        days_endpoint = "customer_days_page" if customer_mode else "days_page"
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        try:
+            settings = parse_settings(request.args)
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for(days_endpoint, account_number=account["account_number"]))
+        notes = (
+            list_account_notes(account["account_number"], {"kind": "customer", "user": actor["user"]})
+            if customer_mode
+            else list_account_notes(account["account_number"])
+        )
+        report = day_report.build(
+            sys.modules[__name__], account, request.args.get("date"), request.args.get("sort"), request.args.get("dir"), settings, notes,
+        )
+        if report is None:
+            flash("There are no readings for that day on this account.")
+            return redirect(url_for(days_endpoint, account_number=account["account_number"]))
+        record_actor_event(actor, "report.day_viewed", account_number=account["account_number"], target_type="day", target_id=report["date"])
+        return render_template(
+            "day_report.html",
+            report=report,
+            account=account,
+            household_profile=load_household_profile(account["account_number"]),
+            active_account_number=account["account_number"],
+            customer_mode=customer_mode,
+            commission_read_only=actor["kind"] == "commission",
+            days_endpoint=days_endpoint,
+            page_title="Day report",
+        )
+
+    @app.get("/whats-normal")
+    def whats_normal_page():
+        """What homes of different sizes typically use, with the sources, beside this home's own average."""
+        account_number = request.args.get("account_number")
+        actor = require_account_actor(account_number)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        profile = load_household_profile(account["account_number"])
+        own = None
+        try:
+            settings = parse_settings(request.args)
+            _frame, summary, _baseline, _events = analyze_history_store(
+                account_number=account["account_number"], tz_name=settings["tz"], night_start_str=settings["night_start"],
+                night_end_str=settings["night_end"], min_night_kw=settings["min_night_kw"],
+                night_multiplier=settings["night_multiplier"], baseline_date=account.get("baseline_date"),
+            )
+            if not summary.empty:
+                own = {
+                    "days": int(len(summary)), "average_kwh": round(float(summary["total_kwh"].mean()), 1),
+                    "highest_kwh": round(float(summary["total_kwh"].max()), 1), "highest_date": str(summary["total_kwh"].idxmax()),
+                    "lowest_kwh": round(float(summary["total_kwh"].min()), 1),
+                    "first": str(summary.index.min()), "last": str(summary.index.max()),
+                }
+        except ValueError:
+            own = None
+        sizes = [day_insight.typical_daily_kwh(count) for count in range(1, 7)]
+        return render_template(
+            "whats_normal.html",
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=actor["kind"] == "customer",
+            commission_read_only=actor["kind"] == "commission",
+            sizes=sizes,
+            all_homes=day_insight.typical_daily_kwh(None),
+            here=day_insight.typical_daily_kwh(profile.get("occupant_count")),
+            homes=[{"label": label, "annual_kwh": annual, "daily_kwh": round(annual / 365, 1)} for label, annual in day_insight.TYPICAL_BY_HOME],
+            state_range=day_insight.STATE_RANGE,
+            insight=day_insight,
+            own=own,
+            big_loads=[item for item in COMMON_LOAD_CATALOG if item["label"] in day_insight.EVERYDAY_ITEMS + ("EV charger", "Central air conditioner", "Heat pump", "Electric heat strips", "Pool pump")],
+            page_title="What's normal",
+        )
 
     @app.get("/api/day-detail")
     def api_day_detail():

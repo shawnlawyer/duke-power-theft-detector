@@ -544,6 +544,9 @@
   setupLoadAutocomplete();
   setupPasskeys();
   setupNoteTemplates();
+  document.querySelectorAll("[data-print-page]").forEach((button) => {
+    button.addEventListener("click", () => window.print());
+  });
 
   const root = document.getElementById("day-detail-root");
   if (!root) {

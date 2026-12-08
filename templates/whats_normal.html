@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">What's normal</p>
+          <h2>How much electricity a home usually uses</h2>
+          <p class="plain-note">These are national averages from U.S. government surveys. A real home can sit well above or below them for ordinary reasons, which are listed further down. They are here to give a day's number something to stand against.</p>
+        </div>
+      </div>
+
+      <h3>By number of people in the home</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>People</th><th class="num">A typical day</th><th class="num">A typical month</th><th class="num">A typical year</th></tr></thead>
+          <tbody>
+            {% for size in sizes %}
+              <tr{% if here.people and (size.people == here.people or (here.people > 6 and size.people == 6)) %} class="day-row active"{% endif %}>
+                <td>{{ "6 or more" if size.people == 6 else size.people }}{% if here.people and (size.people == here.people or (here.people > 6 and size.people == 6)) %} <span class="pill secondary">This home</span>{% endif %}</td>
+                <td class="num">{{ size.daily_kwh }} kWh</td>
+                <td class="num">{{ "{:,}".format((size.annual_kwh / 12)|round|int) }} kWh</td>
+                <td class="num">{{ "{:,}".format(size.annual_kwh) }} kWh</td>
+              </tr>
+            {% endfor %}
+            <tr><td>All homes</td><td class="num">{{ all_homes.daily_kwh }} kWh</td><td class="num">{{ "{:,}".format((all_homes.annual_kwh / 12)|round|int) }} kWh</td><td class="num">{{ "{:,}".format(all_homes.annual_kwh) }} kWh</td></tr>
+          </tbody>
+        </table>
+      </div>
+      {% if not here.people %}<p class="plain-note">Enter the number of people on this meter under Account and the matching row is marked.</p>{% endif %}
+
+      <h3>By kind of home</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Home</th><th class="num">A typical day</th><th class="num">A typical year</th></tr></thead>
+          <tbody>
+            {% for home in homes %}
+              <tr><td>{{ home.label }}</td><td class="num">{{ home.daily_kwh }} kWh</td><td class="num">{{ "{:,}".format(home.annual_kwh) }} kWh</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="plain-note">Source for both tables: {{ insight.TYPICAL_SOURCE }}. Each figure is the average for homes that use electricity; a day is the year divided by 365. <a class="inline-link" href="{{ insight.TYPICAL_SOURCE_URL }}" rel="noopener">eia.gov</a></p>
+
+      <h3>By state</h3>
+      <p>The average home bought {{ "{:,}".format(state_range.average) }} kWh in the year. The highest state was {{ state_range.highest[0] }} at {{ "{:,}".format(state_range.highest[1]) }} kWh and the lowest was {{ state_range.lowest[0] }} at {{ "{:,}".format(state_range.lowest[1]) }} kWh.</p>
+      <p class="plain-note">Source: {{ insight.STATE_SOURCE }}. <a class="inline-link" href="{{ insight.STATE_SOURCE_URL }}" rel="noopener">eia.gov</a></p>
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">This home</p><h2>How this home compares</h2></div></div>
+      {% if own %}
+        <div class="report-figures">
+          <article><span>Average day here</span><strong>{{ own.average_kwh }} kWh</strong><small>{{ own.days }} day{{ "" if own.days == 1 else "s" }}, {{ own.first }} to {{ own.last }}</small></article>
+          <article><span>{{ here.label }}</span><strong>{{ here.daily_kwh }} kWh</strong><small>national average</small></article>
+          <article><span>Highest day here</span><strong>{{ own.highest_kwh }} kWh</strong><small><a class="inline-link" href="{{ url_for('day_report_page', account_number=account.account_number, date=own.highest_date) }}">{{ own.highest_date }}</a></small></article>
+          <article><span>Lowest day here</span><strong>{{ own.lowest_kwh }} kWh</strong></article>
+        </div>
+        <p class="plain-note">This home's average day is {{ "%.1f"|format(own.average_kwh / here.daily_kwh) }} times the national figure beside it.</p>
+      {% else %}
+        <p class="plain-note">There are no readings for this home yet, so there is nothing to compare.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><p class="section-kicker">Why homes differ</p><h2>What moves a home above or below the average</h2></div></div>
+      <ul class="report-list">
+        <li><strong>How the home is heated.</strong> A home heated with electricity uses far more in winter than one heated with gas, oil or wood.</li>
+        <li><strong>How water is heated.</strong> An electric water heater is one of the largest steady users in a home.</li>
+        <li><strong>Air conditioning and climate.</strong> Hot, humid places run cooling for much of the year.</li>
+        <li><strong>Size and age of the home.</strong> More space and less insulation take more to heat and cool.</li>
+        <li><strong>How many people, and when they are home.</strong> More people means more hot water, laundry, cooking and screens.</li>
+        <li><strong>Large equipment.</strong> A car charger, pool pump, hot tub, well pump or workshop can each add a great deal.</li>
+      </ul>
+
+      <h3>What the large users draw while they are on</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Equipment</th><th class="num">While on</th><th class="num">If on all 24 hours</th></tr></thead>
+          <tbody>
+            {% for item in big_loads|sort(attribute="watts_each", reverse=true) %}
+              <tr><td>{{ item.label }}</td><td class="num">{{ "{:,}".format(item.watts_each) }} W</td><td class="num">{{ "%.1f"|format(item.watts_each * 24 / 1000) }} kWh</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="plain-note">These wattages are the typical figures in this app's appliance list. The label on the equipment itself is the figure to trust; enter it under Inventory and the day reports use it. Most of this equipment switches on and off through the day, so the last column is a limit, not what it normally uses.</p>
+    </section>
+  </main>
+{% endblock %}
