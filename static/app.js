@@ -1295,6 +1295,7 @@
           <tbody>${hourlyRows}</tbody>
         </table>
       </div>
+      ${weather.source_note ? `<p class="plain-note weather-source">${escapeHtml(weather.source_note)}</p>` : ""}
     `;
   }
 
