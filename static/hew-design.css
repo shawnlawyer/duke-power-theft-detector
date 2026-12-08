@@ -1741,7 +1741,14 @@ body.hew-app {
 
 
 /* Day report and What's normal: one readable column that also prints cleanly. */
-.hew-app .day-report { display: grid; gap: 16px; max-width: 980px; }
+.hew-app .pill.warning { border-color: var(--hew-amber-500); background: var(--hew-amber-100); color: #7a4b00; }
+.hew-app .label-form { margin-top: 10px; }
+.hew-app .label-form summary { cursor: pointer; font-weight: 600; color: var(--hew-ink); }
+.hew-app .label-form form { margin-top: 10px; }
+.hew-app .report-list .inline-form { display: inline-flex; margin-left: 8px; }
+.hew-app .day-report { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 980px; }
+.hew-app .day-report > * { min-width: 0; }
+.hew-app .day-report .table-wrap { overflow-x: auto; }
 .hew-app .day-report h3 { margin: 18px 0 8px; font-size: 1rem; }
 .hew-app .report-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .hew-app .report-nav .report-position { font-weight: 600; color: var(--hew-ink-2); padding: 0 4px; }
@@ -1781,7 +1788,7 @@ body.hew-app {
 
 @media print {
   .hew-app .app-sidebar, .hew-app .app-topbar, .hew-app footer, .hew-app .report-nav, .hew-app .report-order,
-  .hew-app .flash-stack, .hew-app .skip-link { display: none !important; }
+  .hew-app .flash-list, .hew-app .skip-link, .hew-app .label-form, .hew-app .report-list .inline-form { display: none !important; }
   .hew-app, .hew-app .app-main, .hew-app .app-main-shell, .hew-app .app-shell { display: block !important; background: #fff !important; margin: 0 !important; padding: 0 !important; }
   .hew-app .day-report { max-width: none; gap: 10px; }
   .hew-app .day-report .section-block { box-shadow: none; border: 0; border-top: 1px solid #999; border-radius: 0; padding: 10px 0; break-inside: avoid-page; }

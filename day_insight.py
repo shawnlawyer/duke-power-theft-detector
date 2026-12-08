@@ -104,7 +104,7 @@ def ceiling(total_kwh: float, peak_kw: float, load_items) -> dict | None:
     limit_kwh = all_on_watts * 24 / 1000
     share = float(total_kwh) / limit_kwh
     return {
-        "items": sum(int(item["quantity"]) for item in load_items),
+        "item_count": sum(int(item["quantity"]) for item in load_items),
         "all_on_kw": round(all_on_watts / 1000, 2), "limit_kwh": round(limit_kwh, 1),
         "share_pct": round(share * 100, 1), "over": float(total_kwh) > limit_kwh,
         "peak_over": float(peak_kw) > all_on_watts / 1000,
@@ -196,6 +196,8 @@ def patterns(series: list[dict], interval_minutes: int, day_min_kw: float, earli
                 "inventory": _inventory_line(rise, load_items),
             })
 
+    if found:
+        quiet = float(day_min_kw)       # The raised floor is already described; stretches are measured from it, not counted twice.
     runs = find_runs(series, quiet, interval_minutes)
     for run in runs:
         if run["minutes"] >= LONG_RUN_MINUTES and run["steady"]:
@@ -262,3 +264,76 @@ def fingerprint(readings: list[tuple[int, int, float]]) -> str:
     for start_epoch, duration_s, wh in sorted(readings):
         digest.update(f"{int(start_epoch)},{int(duration_s)},{float(wh):.6f}\n".encode("ascii"))
     return digest.hexdigest()
+
+
+# --- What the household says a day was --------------------------------------------------------------
+
+LABEL_KINDS = (
+    ("laundry", "Laundry"), ("dishwasher", "Dishwasher"), ("cooking", "Cooking"), ("hot_water", "Long shower or hot water"),
+    ("car_charging", "Car charging"), ("heating_cooling", "Heating or cooling"), ("guests", "Guests or more people home"),
+    ("equipment_fault", "Equipment problem, since fixed"), ("other", "Something else"),
+)
+LABEL_WORDS = dict(LABEL_KINDS)
+
+
+def ensure_tables(api, conn) -> None:
+    id_type = "BIGSERIAL PRIMARY KEY" if conn.kind == "postgres" else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    number = "BIGINT" if conn.kind == "postgres" else "INTEGER"
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS day_labels (
+            id {id_type}, account_id {number} NOT NULL, label_date TEXT NOT NULL, at_time TEXT,
+            kind TEXT NOT NULL, detail TEXT, author_kind TEXT NOT NULL, author_label TEXT NOT NULL,
+            customer_user_id {number}, staff_user_id {number}, created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_day_labels_account_date ON day_labels (account_id, label_date)")
+
+
+def add_label(api, account: dict, actor: dict, label_date: str | None, kind: str | None, detail: str | None, at_time: str | None) -> dict:
+    """Record what someone who knows the home says a day's usage was. The readings are never changed."""
+    day = api.normalize_optional_date(label_date)
+    if day is None:
+        raise ValueError("Choose the day this explains.")
+    if kind not in LABEL_WORDS:
+        raise ValueError("Choose what it was from the list.")
+    words = api.clean_form_text(detail, "explanation", max_length=300) or ""
+    if kind == "other" and not words:
+        raise ValueError("Say in a few words what it was.")
+    time_text = (at_time or "").strip()
+    if time_text:
+        time_text = api.clean_time_of_day(time_text, "time", default=None)
+    user = actor["user"]
+    customer = actor["kind"] == "customer"
+    author = str(user.get("full_name") or user.get("email") or ("Customer" if customer else "Staff"))
+    with api.get_db_connection() as conn:
+        conn.execute(
+            "INSERT INTO day_labels (account_id, label_date, at_time, kind, detail, author_kind, author_label, customer_user_id, staff_user_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (int(account["id"]), day, time_text or None, kind, words or None, "customer" if customer else "staff", author[:120],
+             int(user["id"]) if customer else None, None if customer else int(user["id"]), api.timestamp_now()),
+        )
+        conn.commit()
+    return {"date": day, "kind": kind}
+
+
+def remove_label(api, account: dict, label_id: int) -> bool:
+    with api.get_db_connection() as conn:
+        changed = conn.execute("DELETE FROM day_labels WHERE id = ? AND account_id = ?", (int(label_id), int(account["id"]))).rowcount
+        conn.commit()
+    return bool(changed)
+
+
+def labels_by_date(api, account: dict) -> dict[str, list[dict]]:
+    with api.get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, label_date, at_time, kind, detail, author_kind, author_label, created_at FROM day_labels"
+            " WHERE account_id = ? ORDER BY label_date, COALESCE(at_time, ''), id",
+            (int(account["id"]),),
+        ).fetchall()
+    found: dict[str, list[dict]] = {}
+    for row in rows:
+        item = dict(row)
+        item["kind_label"] = LABEL_WORDS.get(str(item["kind"]), "Something else")
+        item["time_label"] = clock(int(item["at_time"][:2]) * 60 + int(item["at_time"][3:5])) if item["at_time"] else ""
+        found.setdefault(str(item["label_date"]), []).append(item)
+    return found

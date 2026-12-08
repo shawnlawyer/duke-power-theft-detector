@@ -171,6 +171,7 @@ def build(api, account: dict, target_date: str | None, sort: str | None, directi
         "patterns": day_insight.patterns(series, interval_minutes, float(row["min_kw"]), earlier_min, days_raised, load_items, weather),
         "caveat": day_insight.CAVEAT, "quiet_kw": round(quiet, 2),
         "spikes": spikes, "weather": weather, "notes": note_index.get(day.isoformat(), []),
+        "labels": day_insight.labels_by_date(api, account).get(day.isoformat(), []),
         "record": {
             "readings": len(readings), "interval_minutes": interval_minutes, "hours_covered": round(seconds / 3600, 2),
             "complete": seconds >= day_seconds, "hours_in_day": round(day_seconds / 3600, 2), "time_zone": settings["tz"],

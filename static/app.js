@@ -1396,6 +1396,16 @@
     });
   });
 
+  // A day's full report is stepped through in the order the table is in when the link is used.
+  document.querySelectorAll("[data-day-report]").forEach((link) => {
+    link.addEventListener("click", () => {
+      const target = new URL(link.href, window.location.href);
+      target.searchParams.set("sort", daySort.key);
+      target.searchParams.set("dir", daySort.direction);
+      link.href = target.toString();
+    });
+  });
+
   daySortButtons.forEach((button) => {
     button.addEventListener("click", () => {
       chooseSort(daySort, button.dataset.daySort, daySortButtons, "daySort");

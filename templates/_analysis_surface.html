@@ -222,6 +222,7 @@
                 <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="severity">Flag</button></th>
               </tr>
             </thead>
+            {% set explained = explained_days(analysis.account) %}
             <tbody data-day-table-body>
               {% for row in analysis.summary_rows|reverse %}
                 <tr
@@ -260,6 +261,8 @@
                   </td>
                   <td class="num">
                     {% if row.suspicious %}<span class="pill danger">Flagged</span>{% endif %}
+                    {% if row.date in explained %}<span class="pill secondary">Explained</span>{% elif row.suspicious %}<span class="pill warning">Unknown</span>{% endif %}
+                    <a class="inline-link report-link" data-day-report href="{{ url_for('day_report_page', account_number=analysis.account.account_number, date=row.date) }}">Full report</a>
                   </td>
                 </tr>
               {% endfor %}

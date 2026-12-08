@@ -18,6 +18,7 @@
         </div>
         <div class="report-status">
           {% if report.row.suspicious %}<span class="pill danger">Flagged</span>{% else %}<span class="pill secondary">Not flagged</span>{% endif %}
+          {% if report.labels %}<span class="pill secondary">Explained</span>{% elif report.row.suspicious %}<span class="pill warning">Unknown</span>{% endif %}
         </div>
       </div>
 
@@ -115,7 +116,7 @@
           <h3>As homes</h3>
           <ul class="report-list">
             {% for home in report.everyday.homes %}
-              <li><strong>{{ home.times }} times</strong> what {{ home.label|lower }} uses in a day ({{ home.daily_kwh }} kWh).</li>
+              <li><strong>{{ home.times }} times</strong> what {{ home.label[0]|lower }}{{ home.label[1:] }} uses in a day ({{ home.daily_kwh }} kWh).</li>
             {% endfor %}
           </ul>
           <p class="plain-note">Typical figures: {{ report.everyday.source }}. <a class="inline-link" href="{{ url_for('whats_normal_page', account_number=account.account_number) }}">What's normal for a home</a></p>
@@ -124,7 +125,7 @@
           <h3>As appliances left on for all 24 hours</h3>
           <ul class="report-list">
             {% for item in report.everyday.appliances %}
-              <li><strong>{{ item.count }}</strong> × {{ item.label|lower }} ({{ "{:,}".format(item.watts) }} W each{% if item.from_inventory %}, from this home's inventory, which lists {{ item.owned }}{% endif %}).</li>
+              <li><strong>{{ item.count }}</strong> × {{ item.label }} ({{ "{:,}".format(item.watts) }} W each{% if item.from_inventory %}, from this home's inventory, which lists {{ item.owned }}{% endif %}).</li>
             {% endfor %}
           </ul>
           <p class="plain-note">Each line is the whole day's energy by itself, not a mix. Wattages are typical figures unless marked as from this home's inventory.</p>
@@ -136,7 +137,7 @@
       <div class="section-header"><div><p class="section-kicker">Ceiling</p><h2>Against the most this home could use</h2></div></div>
       {% if report.ceiling %}
         <p>
-          Everything on this home's inventory list ({{ report.ceiling.items }} item{{ "" if report.ceiling.items == 1 else "s" }}, {{ report.ceiling.all_on_kw }} kW together),
+          Everything on this home's inventory list ({{ report.ceiling.item_count }} item{{ "" if report.ceiling.item_count == 1 else "s" }}, {{ report.ceiling.all_on_kw }} kW together),
           left on for all 24 hours, would use <strong>{{ report.ceiling.limit_kwh }} kWh</strong>.
           This day used {{ report.row.total_kwh }} kWh: <strong>{{ report.ceiling.share_pct }}%</strong> of that.
         </p>
@@ -176,6 +177,64 @@
         {% endfor %}
       {% else %}
         <p class="plain-note">No stretch of the day stood at least 1 kW above the home's quiet level of {{ report.quiet_kw }} kW, and the lowest reading was not raised above earlier days.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block" id="labels">
+      <div class="section-header">
+        <div>
+          <p class="section-kicker">Explanation</p>
+          <h2>{% if report.labels %}What the household says it was{% elif report.row.suspicious %}Unknown: nobody has said what this was{% else %}Nothing has been said about this day{% endif %}</h2>
+          <p class="plain-note">A label records what someone who knows the home says was going on. It does not change the readings, and a flagged day without one stays Unknown.</p>
+        </div>
+      </div>
+      {% if report.labels %}
+        <ul class="report-list">
+          {% for label in report.labels %}
+            <li>
+              <strong>{{ label.kind_label }}</strong>{% if label.time_label %} around {{ label.time_label }}{% endif %}{% if label.detail %}: {{ label.detail }}{% endif %}
+              <br><span class="plain-note">Said by {{ label.author_label }} on {{ label.created_at[:10] }}</span>
+              {% if can_label %}
+                <form class="inline-form" action="{{ url_for('remove_day_label', label_id=label.id) }}" method="post">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="account_number" value="{{ account.account_number }}">
+                  <input type="hidden" name="label_date" value="{{ report.date }}">
+                  <input type="hidden" name="sort" value="{{ report.sort }}"><input type="hidden" name="dir" value="{{ report.direction }}">
+                  <button type="submit" class="button-secondary button-small">Remove</button>
+                </form>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+      {% if can_label %}
+        <details class="label-form"{% if not report.labels and report.row.suspicious %} open{% endif %}>
+          <summary>Say what it was</summary>
+          <form action="{{ url_for('add_day_label') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <input type="hidden" name="label_date" value="{{ report.date }}">
+            <input type="hidden" name="sort" value="{{ report.sort }}"><input type="hidden" name="dir" value="{{ report.direction }}">
+            <div class="field-grid">
+              <label>
+                <span>What was it?</span>
+                <select name="kind" required>
+                  <option value="">Choose one</option>
+                  {% for key, words in label_kinds %}<option value="{{ key }}">{{ words }}</option>{% endfor %}
+                </select>
+              </label>
+              <label>
+                <span>About what time? (optional)</span>
+                <input type="time" name="at_time">
+              </label>
+              <label class="wide-field">
+                <span>In your words (optional)</span>
+                <input type="text" name="detail" maxlength="300" placeholder="Ran two loads of laundry and the dryer">
+              </label>
+            </div>
+            <div class="button-row"><button type="submit">Save</button></div>
+          </form>
+        </details>
       {% endif %}
     </section>
 
@@ -241,10 +300,10 @@
             <tr><th scope="row">Readings held for this day</th><td>{{ report.record.readings }}, one about every {{ report.record.interval_minutes }} minutes, covering {{ report.record.hours_covered }} of the day's {{ report.record.hours_in_day }} hours{% if not report.record.complete %} <strong>(incomplete day)</strong>{% endif %}</td></tr>
             <tr><th scope="row">Time zone used</th><td>{{ report.record.time_zone }}</td></tr>
             {% for source in report.record.sources %}
-              <tr><th scope="row">Source file</th><td>{{ source.file }} · {{ source.readings }} reading{{ "" if source.readings == 1 else "s" }} · brought in {{ source.imported_at }}</td></tr>
+              <tr><th scope="row">Source file</th><td>{{ source.file }} · {{ source.readings }} reading{{ "" if source.readings == 1 else "s" }} · brought in {{ source.imported_at|replace("T", " ") }}</td></tr>
             {% endfor %}
             <tr><th scope="row">Record fingerprint</th><td><code class="fingerprint">{{ report.record.fingerprint }}</code></td></tr>
-            <tr><th scope="row">Report prepared</th><td>{{ report.record.prepared_at }} by Home Energy Watch</td></tr>
+            <tr><th scope="row">Report prepared</th><td>{{ report.record.prepared_at|replace("T", " ") }} by Home Energy Watch</td></tr>
           </tbody>
         </table>
       </div>

@@ -1181,6 +1181,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     billing_support.ensure_tables(sys.modules[__name__], conn)
     ops_queue.ensure_tables(sys.modules[__name__], conn)
     usage_alerts.ensure_tables(sys.modules[__name__], conn)
+    day_insight.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -16260,6 +16261,7 @@ def create_web_app() -> Flask:
             "coned_oru_available": coned_oru.available,
             "csrf_token": get_csrf_token,
             "today_iso": ddate.today().isoformat(),
+            "explained_days": lambda account: set(day_insight.labels_by_date(sys.modules[__name__], account)) if account and account.get("id") else set(),
             "app_base_url": build_public_base_url(),
             "marketing_base_url": build_marketing_base_url(),
             "request_on_marketing_host": is_marketing_host(current_request_host()),
@@ -19573,8 +19575,51 @@ def create_web_app() -> Flask:
             customer_mode=customer_mode,
             commission_read_only=actor["kind"] == "commission",
             days_endpoint=days_endpoint,
+            can_label=(actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner")
+            or (customer_mode and actor["account_access"]["access_level"] == "Manager"),
+            label_kinds=day_insight.LABEL_KINDS,
             page_title="Day report",
         )
+
+    @app.post("/day-report/labels")
+    def add_day_label():
+        """Someone who knows the home says what a day's usage was. Unlabelled flagged days stay Unknown."""
+        account_number = request.form.get("account_number")
+        actor = require_account_actor(account_number, write=True)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        back = url_for("day_report_page", account_number=account["account_number"], date=request.form.get("label_date"),
+                       sort=request.form.get("sort"), dir=request.form.get("dir"))
+        try:
+            saved = day_insight.add_label(
+                sys.modules[__name__], account, actor, request.form.get("label_date"), request.form.get("kind"),
+                request.form.get("detail"), request.form.get("at_time"),
+            )
+            record_actor_event(actor, "day.label_added", account_number=account["account_number"], target_type="day",
+                               target_id=saved["date"], metadata={"kind": saved["kind"]})
+            flash("Saved. This day now shows what it was.")
+        except ValueError as exc:
+            flash(str(exc))
+        return redirect(back + "#labels")
+
+    @app.post("/day-report/labels/<int:label_id>/delete")
+    def remove_day_label(label_id: int):
+        account_number = request.form.get("account_number")
+        actor = require_account_actor(account_number, write=True)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        if day_insight.remove_label(sys.modules[__name__], account, label_id):
+            record_actor_event(actor, "day.label_removed", account_number=account["account_number"], target_type="day",
+                               target_id=request.form.get("label_date"))
+            flash("Removed. The day is back to Unknown unless another label explains it.")
+        return redirect(url_for("day_report_page", account_number=account["account_number"], date=request.form.get("label_date"),
+                                sort=request.form.get("sort"), dir=request.form.get("dir")) + "#labels")
 
     @app.get("/whats-normal")
     def whats_normal_page():
