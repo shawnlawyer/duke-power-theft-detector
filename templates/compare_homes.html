@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <h2>{% if homes|length > 1 %}{{ homes|length }} homes side by side{% else %}Compare this home with others{% endif %}</h2>
+          <p class="plain-note">
+            {% if range_start and range_end %}Every home is measured over the same days: {{ range_start }} to {{ range_end }}.{% else %}None of these homes has readings yet.{% endif %}
+            Each home has a number; the same number is its pin on the map.
+          </p>
+        </div>
+      </div>
+      <p class="plain-note analysis-caveat">A difference between homes is something to look into. On its own it does not show theft, tampering, a shared line or a billing error.</p>
+
+      <details class="report-fold"{% if homes|length < 2 %} open{% endif %}>
+        <summary>Choose homes and days</summary>
+        <form class="compare-homes-form" action="{{ url_for('compare_homes_page') }}" method="get">
+          <input type="hidden" name="account_number" value="{{ account.account_number }}">
+          <input type="hidden" name="layer" value="{{ layer }}">
+          <fieldset class="form-fieldset">
+            <legend>Homes (up to {{ max_homes }})</legend>
+            {% if choices|length < 2 %}
+              <p class="plain-note">{% if commission_read_only %}Only one home has been shared with your commission so far. Others appear here when their owners allow it.{% else %}There is only one home on this sign-in, so there is nothing to compare it with yet.{% endif %}</p>
+            {% endif %}
+            <ul class="home-choices">
+              {% for choice in choices %}
+                <li>
+                  <label>
+                    <input type="checkbox" name="home" value="{{ choice.account_number }}" {% if choice.account_number in chosen %}checked{% endif %}>
+                    <span><strong>{{ choice.display_name or choice.account_number }}</strong>{% if choice.address %} <small>{{ choice.address }}</small>{% endif %}</span>
+                  </label>
+                </li>
+              {% endfor %}
+            </ul>
+            {% if more_choices %}<p class="plain-note">{{ more_choices }} more homes are not listed here. Open one of them first and it will be included.</p>{% endif %}
+          </fieldset>
+          <div class="field-grid">
+            <label><span>From</span><input type="date" name="start" value="{{ range_start or '' }}"></label>
+            <label><span>To</span><input type="date" name="end" value="{{ range_end or '' }}"></label>
+          </div>
+          <button type="submit">Compare</button>
+        </form>
+      </details>
+    </section>
+
+    {% if homes %}
+    <section class="section-block" id="homes-map">
+      <div class="section-header">
+        <div>
+          <h2>Where they are</h2>
+          <p class="plain-note">A pin marks each home's service address along its street, placed by the U.S. Census Bureau's address lookup. It is not the exact building or the meter.</p>
+        </div>
+        {% if map %}
+        <div class="map-layer-switch" role="group" aria-label="Map background">
+          {% for key, layer_info in map_layers.items() %}
+            <a class="pill {% if key != layer %}secondary{% endif %}" {% if key == layer %}aria-current="true"{% endif %}
+               href="{{ url_for('compare_homes_page', account_number=account.account_number, home=homes|map(attribute='account_number')|list, start=range_start, end=range_end, layer=key) }}#homes-map">{{ layer_info[0] }}</a>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+
+      {% if map %}
+        <figure class="homes-map">
+          <svg viewBox="0 0 {{ map.width|int }} {{ map.height|int }}" role="img" aria-labelledby="homes-map-title homes-map-desc" preserveAspectRatio="xMidYMid slice">
+            <title id="homes-map-title">Map of the homes being compared</title>
+            <desc id="homes-map-desc">{% for pin in map.pins %}Pin {{ pin.n }}: {{ pin.name }}. {% endfor %}The map is about {{ map.span_text }} across.</desc>
+            <rect class="map-ground" width="{{ map.width|int }}" height="{{ map.height|int }}"/>
+            <g class="map-grid" aria-hidden="true">
+              {% for step in range(1, 8) %}<line x1="{{ step * 120 }}" y1="0" x2="{{ step * 120 }}" y2="{{ map.height|int }}"/>{% endfor %}
+              {% for step in range(1, 5) %}<line x1="0" y1="{{ step * 120 }}" x2="{{ map.width|int }}" y2="{{ step * 120 }}"/>{% endfor %}
+            </g>
+            <g aria-hidden="true">
+              {% for tile in map.tiles %}<image href="{{ tile.href }}" x="{{ tile.x }}" y="{{ tile.y }}" width="{{ tile.size }}" height="{{ tile.size }}" preserveAspectRatio="none"/>{% endfor %}
+            </g>
+            {% for pin in map.pins %}
+              <g class="map-pin" transform="translate({{ pin.x }} {{ pin.y }})">
+                <title>{{ pin.n }}. {{ pin.name }}{% if pin.stacked %} (same saved position as another home; moved aside so both show){% endif %}</title>
+                <path d="M0 0 C -5 -9 -13 -15 -13 -24 A 13 13 0 1 1 13 -24 C 13 -15 5 -9 0 0 Z"/>
+                <text y="-19" text-anchor="middle">{{ pin.n }}</text>
+              </g>
+            {% endfor %}
+            <g class="map-scale" transform="translate(24 {{ map.height|int - 26 }})" aria-hidden="true">
+              <rect x="-10" y="-22" width="{{ map.scale.units + 20 }}" height="36" rx="6"/>
+              <path d="M0 -6 V 4 H {{ map.scale.units }} V -6"/>
+              <text x="{{ map.scale.units / 2 }}" y="-8" text-anchor="middle">{{ map.scale.label }}</text>
+            </g>
+            <g class="map-north" transform="translate({{ map.width|int - 34 }} 40)" aria-hidden="true">
+              <circle r="20"/><path d="M0 -13 L 6 8 L 0 4 L -6 8 Z"/><text y="-22" text-anchor="middle">N</text>
+            </g>
+          </svg>
+          <figcaption>
+            North is up. About {{ map.span_text }} across. {{ map.credit }}.
+            If the background does not appear, the pins, scale and distances below are still right.
+          </figcaption>
+        </figure>
+      {% else %}
+        <p class="plain-note">None of these homes has a position on file yet. A home gets one from its service address, so add the full address on the home's profile.</p>
+      {% endif %}
+
+      {% if unplaced and map %}
+        <p class="plain-note">Not on the map, because no position could be worked out from the address on file: {% for home in unplaced %}{{ home.n }}. {{ home.name }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
+      {% endif %}
+
+      {% if pairs %}
+        <h3>How far apart</h3>
+        <div class="table-wrap">
+          <table class="homes-pairs">
+            <thead><tr><th>From</th><th>To</th><th class="num">Straight-line distance</th><th>Direction</th></tr></thead>
+            <tbody>
+              {% for pair in pairs %}
+                <tr>
+                  <td><span class="pin-number">{{ pair.from_n }}</span> {{ pair.from_name }}</td>
+                  <td><span class="pin-number">{{ pair.to_n }}</span> {{ pair.to_name }}</td>
+                  <td class="num">{{ pair.text }}</td>
+                  <td>{% if pair.direction %}{{ pair.to_n }} is {{ pair.direction }} of {{ pair.from_n }}{% else %}Same saved position{% endif %}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="plain-note">Distances are between the saved address positions, rounded to the nearest 10 feet. Expect them to be off by a house width or two.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><h2>The same days in each home</h2>{% if range_start %}<p class="plain-note">{{ range_start }} to {{ range_end }}. A home with fewer days measured than the others was missing readings on some of them, so compare its average day, not its total.</p>{% endif %}</div></div>
+      <div class="table-wrap">
+        <table class="homes-table">
+          <thead>
+            <tr>
+              <th>Home</th><th class="num">People</th><th class="num">Sq ft</th><th class="num">Days measured</th>
+              <th class="num">Total kWh</th><th class="num">Average day</th><th class="num">Per 1,000 sq ft a day</th>
+              <th class="num">Highest reading</th><th class="num">Flagged days</th><th>Highest day</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for home in homes %}
+              <tr>
+                <td>
+                  <span class="pin-number">{{ home.n }}</span>
+                  <a href="{{ url_for('customer_dashboard' if customer_mode else 'index', account_number=home.account_number) }}"><strong>{{ home.name }}</strong></a>
+                  {% if home.address %}<br><small>{{ home.address }}</small>{% endif %}
+                  {% if home.energy_company %}<br><small>{{ home.energy_company }}</small>{% endif %}
+                </td>
+                <td class="num">{{ home.occupant_count if home.occupant_count is not none else "Not given" }}</td>
+                <td class="num">{{ "{:,}".format(home.square_footage) if home.square_footage else "Not given" }}</td>
+                <td class="num">{{ home.figures.days_measured }} of {{ home.figures.days_in_range }}</td>
+                <td class="num">{{ "{:,.1f}".format(home.figures.total_kwh) if home.figures.total_kwh is not none else "No readings" }}</td>
+                <td class="num">{{ "{:,.1f} kWh".format(home.figures.average_kwh) if home.figures.average_kwh is not none else "" }}</td>
+                <td class="num">{{ "{:,.1f} kWh".format(home.figures.per_1000_sqft) if home.figures.per_1000_sqft is not none else "" }}</td>
+                <td class="num">{{ "{:,.2f} kW".format(home.figures.peak_kw) if home.figures.peak_kw is not none else "" }}</td>
+                <td class="num">{{ home.figures.flagged_days if home.figures.days_measured else "" }}</td>
+                <td>{% if home.figures.highest_day %}<a href="{{ url_for('day_report_page', account_number=home.account_number, date=home.figures.highest_day) }}">{{ home.figures.highest_day }}</a> <small>{{ "{:,.1f}".format(home.figures.highest_kwh) }} kWh</small>{% endif %}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="plain-note">Each home is flagged by its own saved rules. People and square footage are what was entered on the home's profile.</p>
+    </section>
+    {% endif %}
+  </main>
+{% endblock %}

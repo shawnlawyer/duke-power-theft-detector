@@ -1863,3 +1863,40 @@ body.hew-app {
   .hew-app .report-head { border-top: 0 !important; }
   .hew-app .day-report a { color: inherit; text-decoration: none; }
 }
+
+/* Compare homes: the map and its pins. */
+.hew-app .homes-map { margin: 0; }
+.hew-app .homes-map svg { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; border: 1px solid var(--hew-line, #d9dee5); border-radius: 12px; background: #eef1f4; }
+.hew-app .homes-map .map-ground { fill: #eef1f4; }
+.hew-app .homes-map .map-grid line { stroke: #dde2e8; stroke-width: 1; }
+.hew-app .homes-map .map-pin path { fill: #c62828; stroke: #fff; stroke-width: 2.5; paint-order: stroke; }
+.hew-app .homes-map .map-pin text { fill: #fff; font: 700 15px/1 system-ui, sans-serif; }
+.hew-app .homes-map .map-scale rect, .hew-app .homes-map .map-north circle { fill: rgba(255, 255, 255, 0.9); stroke: #5b6470; stroke-width: 1; }
+.hew-app .homes-map .map-scale path { fill: none; stroke: #1f2933; stroke-width: 2; }
+.hew-app .homes-map .map-scale text, .hew-app .homes-map .map-north text { fill: #1f2933; font: 600 13px/1 system-ui, sans-serif; }
+.hew-app .homes-map .map-north path { fill: #1f2933; }
+.hew-app .homes-map .map-north text { paint-order: stroke; stroke: #fff; stroke-width: 3; }
+.hew-app .homes-map figcaption { margin-top: 8px; font-size: 0.85rem; color: var(--hew-muted, #5b6470); }
+.hew-app .map-layer-switch { display: flex; gap: 6px; flex-wrap: wrap; }
+.hew-app .pin-number { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #c62828; color: #fff; font-weight: 700; font-size: 0.8rem; }
+.hew-app .home-choices { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 16px; }
+.hew-app .home-choices label { display: flex; gap: 8px; align-items: flex-start; }
+.hew-app .home-choices small { display: block; color: var(--hew-muted, #5b6470); }
+.hew-app .compare-homes-form { margin-top: 12px; }
+
+/* Commission review: one card per commission. */
+.hew-app .sharing-card { border: 1px solid var(--hew-line, #d9dee5); border-radius: 12px; padding: 16px; margin-top: 12px; }
+.hew-app .sharing-card.is-on { border-color: #2e7d32; }
+.hew-app .sharing-card header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.hew-app .sharing-card h3 { margin: 0; }
+.hew-app .sharing-card form { margin-top: 12px; display: grid; gap: 10px; justify-items: start; }
+.hew-app .sharing-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px 32px; }
+.hew-app .sharing-lists ul { margin: 6px 0 0; padding-left: 20px; }
+.hew-app .sharing-lists li { margin-bottom: 6px; }
+@media print {
+  .hew-app .compare-homes-form, .hew-app .map-layer-switch { display: none; }
+}
+.hew-app .homes-table th:first-child, .hew-app .homes-table td:first-child { min-width: 220px; }
+.hew-app .homes-table td { white-space: nowrap; }
+.hew-app .homes-table td:first-child { white-space: normal; }
+.hew-app .homes-pairs td { white-space: nowrap; }

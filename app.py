@@ -71,12 +71,15 @@ from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
 import alert_rules
 import breaker_box
+import commission_directory
+import commission_review
 import day_insight
 import day_report
 import affiliate_payments
 import affiliate_payouts
 import billing_support
 import ops_queue
+import home_compare
 import period_reports
 import provider_status
 import signup_recovery
@@ -553,15 +556,7 @@ DEFAULT_BILLING_PLAN_ID = "home"
 LEGACY_BILLING_PLAN_ALIASES = {"review": "home", "agency": "home"}
 
 
-COMMISSION_REGISTRY_SEED = (
-    {
-        "key": "nc-state",
-        "name": "North Carolina Utilities Commission",
-        "jurisdiction_code": "NC",
-        "jurisdiction_type": "state",
-        "domains": ("psncuc.gov", "ncuc.gov"),
-    },
-)
+COMMISSION_REGISTRY_SEED = commission_directory.ENTRIES
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_LONG_CACHE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".svg", ".ico", ".woff2")
 DEFAULT_SHARE_IMAGE = (
@@ -1190,6 +1185,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     day_insight.ensure_tables(sys.modules[__name__], conn)
     breaker_box.ensure_tables(sys.modules[__name__], conn)
     alert_rules.ensure_tables(sys.modules[__name__], conn)
+    commission_review.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -3541,19 +3537,25 @@ def clean_password(value: str | None) -> str:
 
 
 def seed_commission_registry(conn: DatabaseConnection) -> None:
+    """Keep the list of commissions in step with commission_directory. Nobody is given access here."""
     timestamp = timestamp_now()
     for entry in COMMISSION_REGISTRY_SEED:
         conn.execute(
             """
             INSERT INTO commission_organizations (
                 registry_key, name, jurisdiction_code, jurisdiction_type,
+                website, source_url, verified_on, coverage_note,
                 is_active, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, 1, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             ON CONFLICT(registry_key) DO UPDATE SET
                 name = excluded.name,
                 jurisdiction_code = excluded.jurisdiction_code,
                 jurisdiction_type = excluded.jurisdiction_type,
+                website = excluded.website,
+                source_url = excluded.source_url,
+                verified_on = excluded.verified_on,
+                coverage_note = excluded.coverage_note,
                 is_active = 1,
                 updated_at = excluded.updated_at
             """,
@@ -3562,6 +3564,10 @@ def seed_commission_registry(conn: DatabaseConnection) -> None:
                 str(entry["name"]),
                 str(entry["jurisdiction_code"]),
                 str(entry["jurisdiction_type"]),
+                entry.get("website"),
+                entry.get("source_url"),
+                entry.get("verified_on"),
+                entry.get("coverage_note"),
                 timestamp,
                 timestamp,
             ),
@@ -3586,14 +3592,6 @@ def seed_commission_registry(conn: DatabaseConnection) -> None:
                 """,
                 (int(commission_row["id"]), str(domain).lower(), timestamp, timestamp),
             )
-    for account_row in conn.execute(
-        "SELECT account_id, jurisdiction_code FROM household_profiles WHERE jurisdiction_code IS NOT NULL"
-    ).fetchall():
-        refresh_account_commission_access(
-            conn,
-            int(account_row["account_id"]),
-            str(account_row["jurisdiction_code"]),
-        )
 
 
 def commission_domain_for_email(email: str | None) -> str:
@@ -3631,7 +3629,7 @@ def get_staff_commission_access(staff_user_id: int | None) -> dict[str, object] 
             """
             SELECT commission_organizations.id, commission_organizations.registry_key,
                    commission_organizations.name, commission_organizations.jurisdiction_code,
-                   commission_organizations.jurisdiction_type
+                   commission_organizations.jurisdiction_type, staff_commission_access.approved_at
             FROM staff_commission_access
             JOIN commission_organizations ON commission_organizations.id = staff_commission_access.commission_id
             WHERE staff_commission_access.staff_user_id = ?
@@ -3691,77 +3689,24 @@ def list_commission_organizations() -> list[dict[str, object]]:
 
 
 def infer_jurisdiction_code(address: str | None, energy_company: str | None = None) -> str | None:
+    """The state a home is in, for matching it to the commission that covers that state."""
+    state = commission_review.state_from_address(address)
+    if state:
+        return state
     text = f"{address or ''} {energy_company or ''}".lower()
     if re.search(r"(?:^|[\s,])(?:nc|north carolina)(?:$|[\s,.-])", text):
         return "NC"
     return None
 
 
-def refresh_account_commission_access(conn: DatabaseConnection, account_id: int, jurisdiction_code: str | None) -> None:
-    if not jurisdiction_code:
-        return
-    rows = conn.execute(
-        """
-        SELECT id FROM commission_organizations
-        WHERE is_active = 1 AND jurisdiction_code = ?
-        """,
-        (str(jurisdiction_code).upper(),),
-    ).fetchall()
-    timestamp = timestamp_now()
-    for row in rows:
-        conn.execute(
-            """
-            INSERT INTO account_commission_access (
-                account_id, commission_id, access_scope, created_at, updated_at
-            )
-            VALUES (?, ?, 'read_only', ?, ?)
-            ON CONFLICT(account_id, commission_id) DO UPDATE SET
-                access_scope = 'read_only', updated_at = excluded.updated_at
-            """,
-            (int(account_id), int(row["id"]), timestamp, timestamp),
-        )
-
-
 def commission_can_view_account(staff_user_id: int, account_number: str | None) -> bool:
+    """True only while the home's owner has sharing turned on for this reviewer's commission."""
     commission = get_staff_commission_access(int(staff_user_id))
-    normalized = normalize_account_number(account_number)
-    if commission is None or not normalized:
-        return False
-    with get_db_connection() as conn:
-        row = conn.execute(
-            """
-            SELECT 1
-            FROM account_commission_access
-            JOIN accounts ON accounts.id = account_commission_access.account_id
-            WHERE account_commission_access.commission_id = ?
-              AND accounts.account_number = ?
-              AND account_commission_access.access_scope = 'read_only'
-            """,
-            (int(commission["id"]), normalized),
-        ).fetchone()
-    return row is not None
+    return commission_review.can_view(sys.modules[__name__], commission, normalize_account_number(account_number))
 
 
 def list_commission_accounts(staff_user_id: int) -> list[dict[str, object]]:
-    commission = get_staff_commission_access(int(staff_user_id))
-    if commission is None:
-        return []
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT accounts.id, accounts.account_number, accounts.display_name,
-                   accounts.energy_company, accounts.baseline_date, accounts.meter_value,
-                   household_profiles.address
-            FROM account_commission_access
-            JOIN accounts ON accounts.id = account_commission_access.account_id
-            LEFT JOIN household_profiles ON household_profiles.account_id = accounts.id
-            WHERE account_commission_access.commission_id = ?
-              AND account_commission_access.access_scope = 'read_only'
-            ORDER BY accounts.display_name, accounts.account_number
-            """,
-            (int(commission["id"]),),
-        ).fetchall()
-    return [serialized for row in rows if (serialized := serialize_account_row(row)) is not None]
+    return commission_review.allowed_accounts(sys.modules[__name__], get_staff_commission_access(int(staff_user_id)))
 
 
 def ensure_commission_staff_user(email: str, full_name: str | None = None) -> dict[str, object] | None:
@@ -11049,7 +10994,6 @@ def save_household_profile(account_number: str | None, form_like) -> dict[str, o
                 timestamp_now(),
             ),
         )
-        refresh_account_commission_access(conn, int(account["id"]), jurisdiction_code)
         conn.commit()
 
     return load_household_profile(account_number)
@@ -11244,11 +11188,6 @@ def create_customer_signup(
                 profile["notes"],
                 timestamp,
             ),
-        )
-        refresh_account_commission_access(
-            conn,
-            int(account["id"]),
-            infer_jurisdiction_code(profile["address"], normalized_energy_company),
         )
         conn.execute(
             """
@@ -15245,6 +15184,26 @@ def create_web_app() -> Flask:
             return redirect(url_for("login", next=request.full_path if request.query_string else request.path))
         return customer_user
 
+    # Pages a commission reviewer is never shown: the people a home shared access with, how the
+    # utility is connected, the upload and setup forms, the Household Guide and its history, and
+    # the sharing switch itself. Hiding the links is not the control; this is.
+    COMMISSION_CLOSED_ENDPOINTS = {
+        "people_page", "utility_page", "history_page", "get_history_page", "home_setup_page", "ask_page",
+        "setup_page", "commission_sharing_page", "api_household_assistant",
+    }
+
+    @app.before_request
+    def keep_reviewers_to_review_pages():
+        if request.endpoint not in COMMISSION_CLOSED_ENDPOINTS or session.get("staff_user_id") is None:
+            return None
+        staff_user = current_staff_user()
+        if staff_user is None or get_staff_commission_access(int(staff_user["id"])) is None:
+            return None
+        message = "That page is not part of commission review."
+        if request.path.startswith("/api/"):
+            return jsonify({"error": message}), 403
+        return message, 403
+
     @app.before_request
     def enforce_required_staff_mfa():
         if not staff_mfa_required() or session.get("staff_user_id") is None:
@@ -15960,6 +15919,12 @@ def create_web_app() -> Flask:
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    def commission_wait_state(staff_user: dict[str, object]) -> dict[str, object]:
+        """Why a reviewer has nothing to open: not approved yet, or no home has been shared."""
+        commission = get_staff_commission_access(int(staff_user["id"])) or {}
+        return {"name": commission.get("name") or "your commission",
+                "approved": commission_review.reviewer_ready(commission)}
+
     def build_staff_account_context(page_title: str, setup_section: str | None = None) -> dict[str, object]:
         ensure_data_dirs()
         account_number = request.args.get("account_number")
@@ -15974,7 +15939,7 @@ def create_web_app() -> Flask:
             commission_accounts = list_commission_accounts(int(staff_user["id"]))
             allowed_numbers = {str(item["account_number"]) for item in commission_accounts}
             if not commission_accounts:
-                abort(make_response(render_template("customer_empty.html", page_title="Commission records"), 200))
+                abort(make_response(render_template("customer_empty.html", page_title="Commission records", commission_wait=commission_wait_state(staff_user), active_account_number=""), 200))
             if account_number is None or normalize_account_number(account_number) not in allowed_numbers:
                 account_number = str(commission_accounts[0]["account_number"])
         scaffold = build_account_scaffold(account_number, account_search, account_page_number)
@@ -16165,6 +16130,7 @@ def create_web_app() -> Flask:
             or (layout_staff_user is not None and layout_staff_user.get("role") == "Commissioner"),
             "staff_admin_roles": STAFF_ADMIN_ROLES,
             "commission_preview": layout_commission if layout_commission and layout_commission.get("preview") else None,
+            "commission_reviewer": layout_commission is not None,
             "commission_organizations": (
                 list_commission_organizations()
                 if layout_staff_user is not None and layout_staff_user.get("role") in STAFF_ADMIN_ROLES and layout_commission is None
@@ -18423,7 +18389,7 @@ def create_web_app() -> Flask:
             commission_accounts = list_commission_accounts(int(staff_user["id"]))
             allowed_numbers = {str(item["account_number"]) for item in commission_accounts}
             if not commission_accounts:
-                return render_template("customer_empty.html", page_title="Commission records")
+                return render_template("customer_empty.html", page_title="Commission records", commission_wait=commission_wait_state(staff_user), active_account_number="")
             if account_number not in allowed_numbers:
                 account_number = str(commission_accounts[0]["account_number"])
         scaffold = build_account_scaffold(account_number, account_search, account_page_number)
@@ -19139,7 +19105,34 @@ def create_web_app() -> Flask:
         staff_user = require_admin_area()
         if not isinstance(staff_user, dict):
             return staff_user
-        return render_template("admin_commission_preview.html", staff_user=staff_user, page_title="Commission preview")
+        return render_template(
+            "admin_commission_preview.html", staff_user=staff_user, page_title="Commission view",
+            reviewers=commission_review.reviewers(sys.modules[__name__]),
+            directory=commission_directory.listing(sys.modules[__name__]),
+        )
+
+    @app.post("/admin/commission-reviewers/<int:reviewer_id>")
+    def decide_commission_reviewer(reviewer_id: int):
+        """Approve a person who asked to review for a commission, or take the approval back."""
+        staff_user = require_admin_area()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        api = sys.modules[__name__]
+        try:
+            if request.form.get("action") == "withdraw":
+                result = commission_review.withdraw(api, reviewer_id)
+                record_audit_event("commission.reviewer_withdrawn", actor_type="staff", actor_id=int(staff_user["id"]),
+                                   target_type="staff_user", target_id=reviewer_id)
+                flash(f"{result['email']} can no longer open any home.")
+            else:
+                result = commission_review.approve(api, reviewer_id, by_email=str(staff_user["email"]))
+                if result["changed"]:
+                    record_audit_event("commission.reviewer_approved", actor_type="staff", actor_id=int(staff_user["id"]),
+                                       target_type="staff_user", target_id=reviewer_id)
+                flash(f"{result['email']} is approved. They see only homes whose owners allowed their commission.")
+        except ValueError as exc:
+            flash(str(exc))
+        return redirect(url_for("admin_commission_preview_page"))
 
     @app.post("/staff/affiliates")
     def create_affiliate():
@@ -19379,15 +19372,8 @@ def create_web_app() -> Flask:
         staff_user = current_staff_user()
         if staff_user is not None:
             if get_staff_commission_access(int(staff_user["id"])) is not None:
-                try:
-                    artifact_account_number = get_report_artifact_account_number(filename)
-                except ValueError:
-                    artifact_account_number = None
-                if artifact_account_number is None or not commission_can_view_account(
-                    int(staff_user["id"]),
-                    artifact_account_number,
-                ):
-                    return "Report not found.", 404
+                # A reviewer reads and prints the report pages. Files are not handed over.
+                return "Report not found.", 404
             return send_from_directory(OUTPUT_DIR, normalize_report_filename(filename), as_attachment=True)
 
         customer_user = current_customer_user()
@@ -19608,6 +19594,147 @@ def create_web_app() -> Flask:
             customer_mode=actor["kind"] == "customer",
             commission_read_only=actor["kind"] == "commission",
             page_title=period_reports.PERIODS[period],
+        )
+
+    def visible_homes(actor: dict[str, object]) -> list[dict[str, object]]:
+        """The homes this person may open, and no others: the list every comparison is chosen from."""
+        if actor["kind"] == "commission":
+            return list_commission_accounts(int(actor["user"]["id"]))
+        if actor["kind"] == "customer":
+            page = list_customer_account_page(str(actor["user"]["email"]), per_page=20)
+            return list(page["accounts"])
+        return [item for item in list_accounts() if not item.get("disabled_at")]
+
+    @app.get("/compare-homes")
+    def compare_homes_page():
+        """Several homes over the same days, with a pin on the map for each one."""
+        account_number = request.args.get("account_number")
+        actor = require_account_actor(account_number)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        api = sys.modules[__name__]
+        choices = visible_homes(actor)
+        allowed = {str(item["account_number"]): item for item in choices}
+        asked = [number for number in dict.fromkeys(request.args.getlist("home")) if number in allowed]
+        if str(account["account_number"]) in allowed and str(account["account_number"]) not in asked:
+            asked.insert(0, str(account["account_number"]))
+        if len(asked) < 2 and not request.args.getlist("home") and actor["kind"] != "staff":
+            # A reviewer or a household with a few homes sees them all to begin with.
+            asked.extend(number for number in allowed if number not in asked)
+        asked = asked[: home_compare.MAX_HOMES]
+
+        homes = []
+        for position, number in enumerate(asked, start=1):
+            item = allowed[number]
+            settings = alert_rules.for_account(api, number)
+            _frame, summary, _baseline, _events = analyze_history_store(
+                account_number=number, tz_name=settings["tz"], night_start_str=settings["night_start"],
+                night_end_str=settings["night_end"], min_night_kw=settings["min_night_kw"],
+                night_multiplier=settings["night_multiplier"], baseline_date=item.get("baseline_date"),
+            )
+            rows = [] if summary.empty else serialize_summary(summary)
+            profile = load_household_profile(number)
+            try:
+                located = resolve_household_weather_location(number) or {}
+            except Exception:
+                located = {}
+            homes.append({
+                "n": position, "account_number": number, "name": item["display_name"] or number,
+                "address": profile.get("address") or "", "energy_company": item.get("energy_company") or "",
+                "occupant_count": profile.get("occupant_count"), "square_footage": profile.get("square_footage"),
+                "latitude": located.get("latitude"), "longitude": located.get("longitude"),
+                "rows": rows,
+            })
+        start, end = home_compare.shared_range(
+            [[str(row["date"])[:10] for row in home["rows"]] for home in homes],
+            request.args.get("start"), request.args.get("end"),
+        )
+        for home in homes:
+            home["figures"] = home_compare.summarise(home.pop("rows"), start, end)
+            area = home.get("square_footage")
+            average = home["figures"]["average_kwh"]
+            home["figures"]["per_1000_sqft"] = (
+                round(float(average) / float(area) * 1000, 1) if average is not None and area else None
+            )
+        layer = home_compare.clean_layer(request.args.get("layer"))
+        if actor["kind"] == "commission" and len(homes) > 1:
+            record_actor_event(actor, "commission.homes_compared", account_number=account["account_number"],
+                               target_type="account", target_id=account["account_number"],
+                               metadata={"homes": len(homes)})
+        return render_template(
+            "compare_homes.html",
+            homes=homes,
+            choices=choices[:60],
+            more_choices=max(0, len(choices) - 60),
+            chosen={home["account_number"] for home in homes},
+            map=home_compare.build_map(homes, layer),
+            map_layers=home_compare.LAYERS,
+            pairs=home_compare.pairs(homes),
+            unplaced=[home for home in homes if home["latitude"] is None or home["longitude"] is None],
+            range_start=start, range_end=end, layer=layer,
+            max_homes=home_compare.MAX_HOMES,
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=actor["kind"] == "customer",
+            commission_read_only=actor["kind"] == "commission",
+            page_title="Compare homes",
+        )
+
+    @app.route("/commission-review", methods=["GET", "POST"])
+    def commission_sharing_page():
+        """Where the account holder lets a utility commission look at this home, or stops it."""
+        account_number = request.values.get("account_number")
+        actor = require_account_actor(account_number, write=request.method == "POST")
+        if not isinstance(actor, dict):
+            return actor
+        if actor["kind"] == "commission":
+            return "Commission access is read-only.", 403
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        api = sys.modules[__name__]
+        customer_mode = actor["kind"] == "customer"
+        can_decide = customer_mode and actor["account_access"]["access_level"] == "Manager"
+        if request.method == "POST":
+            if not can_decide:
+                # Staff can read this page. Only the people who manage the home can decide.
+                return "Only someone who manages this home can change who reviews it.", 403
+            try:
+                commission_id = int(clean_number(request.form.get("commission_id"), "commission", minimum=1, integer=True))
+                by = {"by_kind": "customer", "by_email": str(actor["user"]["email"])}
+                if request.form.get("action") == "stop":
+                    result = commission_review.stop(api, account["account_number"], commission_id, **by)
+                    if result["changed"]:
+                        record_actor_event(actor, "commission.sharing_stopped", account_number=account["account_number"],
+                                           target_type="commission", target_id=commission_id,
+                                           metadata={"commission": result["name"]})
+                    flash(f"{result['name']} can no longer see this home.")
+                else:
+                    if request.form.get("understood") != "yes":
+                        raise ValueError("Tick the box to confirm you have read what will be visible.")
+                    result = commission_review.allow(api, account["account_number"], commission_id, **by)
+                    if result["changed"]:
+                        record_actor_event(actor, "commission.sharing_allowed", account_number=account["account_number"],
+                                           target_type="commission", target_id=commission_id,
+                                           metadata={"commission": result["name"], "version": commission_review.CONSENT_VERSION})
+                    flash(f"{result['name']} can now view this home. You can stop this at any time.")
+            except ValueError as exc:
+                flash(str(exc))
+            return redirect(url_for("commission_sharing_page", account_number=account["account_number"]))
+        return render_template(
+            "commission_sharing.html",
+            sharing=commission_review.for_account(api, account["account_number"]),
+            visible=commission_review.VISIBLE,
+            hidden=commission_review.HIDDEN,
+            can_decide=can_decide,
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=customer_mode,
+            commission_read_only=False,
+            page_title="Commission review",
         )
 
     @app.route("/alert-rules", methods=["GET", "POST"])
