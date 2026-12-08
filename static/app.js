@@ -1245,16 +1245,27 @@
     }
 
     const summary = weather.summary || {};
+    const present = (value) => value !== null && value !== undefined;
     const summaryCards = [
-      { label: "Location", value: weather.location_name || "Weather" },
+      { label: "Weather station", value: weather.location_name || "Weather" },
       { label: "High / low", value: `${formatNumber(summary.high_temp_f, " F")} / ${formatNumber(summary.low_temp_f, " F")}` },
-      { label: "Rain", value: formatNumber(summary.precipitation_in, " in") },
-      { label: "Wind", value: formatNumber(summary.max_wind_mph, " mph") },
-      { label: "Feel", value: formatNumber(summary.high_apparent_f, " F") },
-      { label: "Conditions", value: summary.conditions || "Weather" },
+      { label: "Rain", value: present(summary.precipitation_in) ? formatNumber(summary.precipitation_in, " in") : "Not reported" },
     ];
+    if (present(summary.snow_in) && Number(summary.snow_in) > 0) {
+      summaryCards.push({ label: "Snow", value: formatNumber(summary.snow_in, " in") });
+    }
+    if (present(summary.max_wind_mph)) {
+      summaryCards.push({ label: "Strongest wind", value: formatNumber(summary.max_wind_mph, " mph") });
+    } else if (present(summary.average_wind_mph)) {
+      summaryCards.push({ label: "Average wind", value: formatNumber(summary.average_wind_mph, " mph") });
+    }
+    if (present(summary.high_apparent_f)) {
+      summaryCards.push({ label: "Felt like", value: formatNumber(summary.high_apparent_f, " F") });
+    }
+    summaryCards.push({ label: "Conditions", value: summary.conditions || "Not reported" });
 
-    const hourlyRows = (weather.hourly || [])
+    const hourly = weather.hourly || [];
+    const hourlyRows = hourly
       .map(
         (row) => `
           <tr>
@@ -1267,6 +1278,23 @@
         `
       )
       .join("");
+    const hourlyTable = hourly.length
+      ? `
+      <div class="weather-table-wrap">
+        <table class="weather-table">
+          <thead>
+            <tr>
+              <th>Hour</th>
+              <th>Temp</th>
+              <th>Feels</th>
+              <th>Rain</th>
+              <th>Sky</th>
+            </tr>
+          </thead>
+          <tbody>${hourlyRows}</tbody>
+        </table>
+      </div>`
+      : "";
 
     weatherTarget.innerHTML = `
       <div class="detail-list weather-summary">
@@ -1281,20 +1309,7 @@
           )
           .join("")}
       </div>
-      <div class="weather-table-wrap">
-        <table class="weather-table">
-          <thead>
-            <tr>
-              <th>Hour</th>
-              <th>Temp</th>
-              <th>Feels</th>
-              <th>Rain</th>
-              <th>Sky</th>
-            </tr>
-          </thead>
-          <tbody>${hourlyRows}</tbody>
-        </table>
-      </div>
+      ${hourlyTable}
       ${weather.source_note ? `<p class="plain-note weather-source">${escapeHtml(weather.source_note)}</p>` : ""}
     `;
   }
