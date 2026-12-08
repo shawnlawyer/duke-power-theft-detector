@@ -52,9 +52,51 @@ def test_seed_states_what_was_asked_and_claims_nothing(client):
     assert (summary["mandatory"], summary["accepted"], summary["outstanding"], summary["complete"]) == (21, 0, 21, False)
     optional = coned["conedison:attest:audit"]
     assert not optional["mandatory"] and optional["applicability"] == "undetermined" and not optional["outstanding"]
-    assert rows("xcel") == {}                                  # Nothing is invented for utilities whose documents were not read.
     with app.get_db_connection() as conn:
-        assert conn.execute("SELECT COUNT(*) AS n FROM utility_requirements_history").fetchone()["n"] == 44
+        counts = {row["utility_id"]: row["n"] for row in conn.execute("SELECT utility_id, COUNT(*) AS n FROM utility_requirements GROUP BY utility_id")}
+        assert conn.execute("SELECT COUNT(*) AS n FROM utility_requirements_history").fetchone()["n"] == sum(counts.values())
+    assert counts["conedison"] == counts["orange_rockland"] == 22       # The packet rows only; the standard list is not stacked on top.
+
+
+def test_every_utility_on_the_list_is_tracked_and_none_is_dressed_up(client):
+    with app.get_db_connection() as conn:
+        register = {row["id"]: dict(row) for row in conn.execute("SELECT * FROM utility_onboarding")}
+        requirements.ensure_schema(app, conn)                 # A restart adds nothing.
+        conn.commit()
+    summaries = requirements.summaries(app)
+
+    assert set(summaries) == set(register) and len(register) == 72
+    for utility_id, summary in summaries.items():
+        assert summary["accepted"] == 0 and not summary["complete"], utility_id
+    xcel = rows("xcel")
+    assert len(xcel) == 8 and all(row["status"] == "unverified" and not row["evidence"] and not row["owner"] for row in xcel.values())
+    # The onboarding list's own note is carried over word for word, with its next step.
+    note = xcel["xcel:register:note"]
+    assert note["requirement"] == register["xcel"]["requirements"] and note["action"] == register["xcel"]["next_action"]
+    assert note["source"] == "Utility onboarding list entry" and note["applicability"] == "applies"
+    # The standard rows are questions, not findings: nothing is said to apply or to be met.
+    standard = [row for key, row in xcel.items() if ":baseline:" in key]
+    assert len(standard) == 7 and all(row["applicability"] == "undetermined" and row["outstanding"] for row in standard)
+    assert all("not taken from this utility's documents" in row["source"] for row in standard)
+    assert all(row["requirement"].startswith("Establish ") for row in standard)
+
+
+def test_a_utility_added_later_gets_the_standard_list_and_edits_are_never_overwritten(client):
+    save(client, "xcel:baseline:cost", utility_id="xcel", applicability="not_applicable", evidence="Xcel's program page lists no fee (viewed today).")
+    with app.get_db_connection() as conn:
+        conn.execute("DELETE FROM utility_requirements WHERE utility_id = 'duke' AND id LIKE 'duke:baseline:%'")   # Simulate rows a person pruned.
+        conn.execute(
+            """INSERT INTO utility_onboarding (id, name, country, territory, registration, connection, cost, queue, requirements, next_action, revision, updated_at, created_at)
+               SELECT 'new_utility', 'New Utility', country, territory, registration, connection, cost, queue, '', '', 1, updated_at, created_at FROM utility_onboarding WHERE id = 'xcel'"""
+        )
+        requirements.ensure_schema(app, conn)
+        conn.commit()
+
+    assert rows("xcel")["xcel:baseline:cost"]["applicability"] == "not_applicable"       # The edit stands.
+    assert list(rows("duke")) == ["duke:register:note"]                                    # A utility with any rows is left alone.
+    assert len(rows("new_utility")) == 7                                                   # No note to carry, so only the standard list.
+    page = client.get("/staff/utilities/new_utility/requirements").get_data(as_text=True)
+    assert "Third-party registration or approval" in page and "0 of 7" in page
 
 
 @pytest.mark.parametrize("status", ["implemented", "tested", "submitted", "approved"])
@@ -126,12 +168,12 @@ def test_adding_a_requirement_for_another_utility(client):
         "source_version": "", "source_date": "", "applicability": "applies", "mandatory": "1", "owner": "", "evidence": "",
         "action": "Read the current onboarding package first.", "status": "unverified", "reviewed_on": "",
     })
-    assert added.status_code == 302 and [row["title"] for row in rows("xcel").values()] == ["Green Button Connect registration"]
+    assert added.status_code == 302 and [row["title"] for row in rows("xcel").values()][-1] == "Green Button Connect registration"
     invalid = client.post("/staff/utilities/xcel/requirements", data={"title": "", "status": "nonsense", "applicability": "applies"})
-    assert invalid.status_code == 400 and len(rows("xcel")) == 1
+    assert invalid.status_code == 400 and len(rows("xcel")) == 9
     assert client.post("/staff/utilities/no-such-utility/requirements", data={"title": "x"}).status_code == 404
     page = client.get("/staff/utilities").get_data(as_text=True)
-    assert "Requirements: 0 of 1 accepted" in page and "Requirements: 0 of 21 accepted" in page
+    assert "Requirements: 0 of 9 accepted" in page and "Requirements: 0 of 21 accepted" in page and page.count("Requirements: 0 of") == 72
 
 
 def test_report_and_export_show_the_record_without_dressing_it_up(client):
@@ -145,7 +187,7 @@ def test_report_and_export_show_the_record_without_dressing_it_up(client):
 
     export = client.get("/staff/utilities/requirements/export.csv")
     lines = export.get_data(as_text=True).splitlines()
-    assert export.headers["Content-Type"].startswith("text/csv") and len(lines) >= 45
+    assert export.headers["Content-Type"].startswith("text/csv") and len(lines) >= 45 + 70 * 8
     assert lines[0].startswith("Utility,Requirement,Mandatory,Applies,Status,Still outstanding")
     assert any(line.startswith("Con Edison,Multi-factor authentication,Yes,Applies,\"In place, not yet tested\",Yes,Shawn Lawyer") for line in lines)
 

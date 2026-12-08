@@ -181,3 +181,79 @@ def test_only_admins_can_see_or_act(env, monkeypatch):
         for path in (f"/admin/problems/utility/{connection['id']}/retry", f"/admin/problems/{failure_id}/retry", f"/admin/problems/{failure_id}/dismiss"):
             assert client.post(path).status_code == 302
     assert FakeEvent.calls == [] and len(ops_queue.recorded(app)) == 1 and audit_count("operations.utility_retry") == 0
+
+
+# --- the same rules for every provider ----------------------------------------------------------
+
+import re
+from pathlib import Path
+
+ROOT = Path(app.__file__).parent
+METHODS = ["customer_api_key", app.DUKE_OAUTH_ACCESS_METHOD, app.national_grid.METHOD, app.xcel.METHOD, app.coned_oru.METHOD]
+EXAMPLES = {   # One real sentence of each kind, as the connectors write them.
+    "not_switched_on": "Xcel automatic updates are not available yet. You can still upload your history.",
+    "customer_reconnect": "The utility did not return a usable connection. Connect again.",
+    "try_later": "National Grid is unavailable. Please try again later.",
+    "unusable_data": "National Grid returned paginated data. No partial history was imported.",
+    "needs_us": "This meter is already linked to another account. Contact support.",
+}
+
+
+def connector_sentences():
+    found = []
+    for name in ("national_grid.py", "xcel.py", "coned_oru.py"):
+        for match in re.finditer(r'raise ConnectionError\(f?"([^"]+)"', (ROOT / name).read_text()):
+            found.append((name, re.sub(r"\{[^}]+\}", "The utility", match.group(1))))
+    for line in (ROOT / "app.py").read_text().splitlines():
+        match = re.search(r'raise (?:ValueError|UtilityConnectionChanged)\("([^"]*Duke[^"]*)"', line)
+        if match:
+            found.append(("app.py", match.group(1)))
+    return found
+
+
+def test_every_failure_sentence_a_connector_can_write_is_sorted_into_a_kind():
+    sentences = connector_sentences()
+    assert len(sentences) > 100                                       # The scan really found them.
+    not_sync_errors = {"Invalid notification"}                        # A rejected incoming notice, never a sync result.
+    unsorted = sorted({(name, text) for name, text in sentences if ops_queue.classify_sync_error(text) == "other" and text not in not_sync_errors})
+    assert unsorted == [], "Add a phrase for these in ops_queue.SYNC_FAILURE_KINDS so they do not default to 'try again'"
+    for kind, text in EXAMPLES.items():
+        assert ops_queue.classify_sync_error(text) == kind
+    assert ops_queue.classify_sync_error("Something nobody has seen before") == "other"
+
+
+def failing_connection(method, error, account="acct-1"):
+    connection = connection_for(account)
+    with app.get_db_connection() as conn:
+        conn.execute(
+            "UPDATE utility_connections SET access_method = ?, status = 'Sync failed', last_sync_status = 'failed', last_sync_error = ?, last_sync_attempt_at = ? WHERE id = ?",
+            (method, error, app.timestamp_now(), connection["id"]),
+        )
+        conn.commit()
+    return connection
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("kind", list(EXAMPLES))
+def test_each_kind_of_failure_gets_the_same_treatment_whatever_the_connection_type(env, monkeypatch, method, kind):
+    connection = failing_connection(method, EXAMPLES[kind])
+    calls = []
+    for target, name in ((app, "sync_duke_oauth_connection"), (app.national_grid, "sync"), (app.xcel, "sync"), (app.coned_oru, "sync")):
+        monkeypatch.setattr(target, name, lambda *args, _name=f"{target.__name__}.{name}": calls.append(_name) or {"interval_count": 0})
+    monkeypatch.setattr(app, "fetch_utility_connection_export", lambda c: calls.append("export") or {"filename": "duke-history.xml", "content": FIXTURE.read_bytes()})
+    details = ops_queue.SYNC_FAILURE_KINDS[kind]
+
+    item = ops_queue.utility_failures(app)[0]
+    page = env.get("/admin/problems").get_data(as_text=True)
+    assert (item["kind"], item["can_retry"]) == (kind, details["retry"])
+    assert details["label"] in page and details["advice"][:60] in page
+    assert (f"/admin/problems/utility/{connection['id']}/retry" in page) == details["retry"]
+
+    response = env.post(f"/admin/problems/utility/{connection['id']}/retry", follow_redirects=True)   # Even a hand-made request.
+
+    if details["retry"]:
+        expected = {"customer_api_key": "export", app.DUKE_OAUTH_ACCESS_METHOD: "app.sync_duke_oauth_connection", app.national_grid.METHOD: "national_grid.sync",
+                    app.xcel.METHOD: "xcel.sync", app.coned_oru.METHOD: "coned_oru.sync"}[method]
+        assert calls == [expected] and b"was brought in" in response.data and ops_queue.utility_failures(app) == []
+    else:
+        assert calls == [] and b"Trying again cannot fix this one" in response.data and len(ops_queue.utility_failures(app)) == 1

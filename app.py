@@ -76,6 +76,7 @@ import affiliate_payments
 import affiliate_payouts
 import billing_support
 import ops_queue
+import provider_status
 import signup_recovery
 import submit_guard
 import usage_alerts
@@ -16261,6 +16262,7 @@ def create_web_app() -> Flask:
             "xcel_provider_matches": xcel.provider_matches,
             "coned_oru_provider_key": coned_oru.provider_key,
             "coned_oru_available": coned_oru.available,
+            "utility_provider_status": lambda account: provider_status.for_account(sys.modules[__name__], dict(account)),
             "csrf_token": get_csrf_token,
             "today_iso": ddate.today().isoformat(),
             "explained_days": lambda account: set(day_insight.labels_by_date(sys.modules[__name__], account)) if account and account.get("id") else set(),
