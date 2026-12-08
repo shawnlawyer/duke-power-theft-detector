@@ -34,6 +34,7 @@
           <span class="button-secondary button-small is-disabled" aria-disabled="true">Next →</span>
         {% endif %}
         <span class="report-nav-gap"></span>
+        <a class="button-secondary button-small" href="{{ url_for('customer_ask_page' if customer_mode else 'ask_page', account_number=account.account_number, date=report.date) }}">Ask the Household Guide</a>
         <a class="button-secondary button-small" href="{{ url_for(days_endpoint, account_number=account.account_number) }}">All days</a>
         <button type="button" class="button-secondary button-small" data-print-page>Print</button>
       </nav>

@@ -77,6 +77,7 @@ import affiliate_payments
 import affiliate_payouts
 import billing_support
 import ops_queue
+import period_reports
 import provider_status
 import signup_recovery
 import submit_guard
@@ -89,6 +90,7 @@ import xcel
 import utility_onboarding
 import utility_requirements
 import security_checklist
+import setup_wizard
 
 try:
     import psycopg
@@ -17151,7 +17153,7 @@ def create_web_app() -> Flask:
         customer_user = require_customer_user()
         if not isinstance(customer_user, dict):
             return customer_user
-        return render_customer_dashboard(customer_user, "ask", "Ask about your home")
+        return render_customer_dashboard(customer_user, "ask", "Household Guide")
 
     def render_customer_section(customer_user: dict[str, object], template: str, page_title: str):
         context = build_customer_account_context(customer_user, page_title)
@@ -18388,7 +18390,7 @@ def create_web_app() -> Flask:
         staff_user = require_staff_user()
         if not isinstance(staff_user, dict):
             return staff_user
-        return render_staff_review(staff_user, "ask", "Ask about the home")
+        return render_staff_review(staff_user, "ask", "Household Guide")
 
     @app.get("/compare")
     def compare_page():
@@ -19542,6 +19544,72 @@ def create_web_app() -> Flask:
             page_title="Day report",
         )
 
+    @app.route("/setup", methods=["GET", "POST"])
+    def setup_page():
+        """First-time setup, one step per page. Progress is read from the home's record, so it can be left and resumed."""
+        account_number = request.values.get("account_number")
+        actor = require_account_actor(account_number, write=request.method == "POST")
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        customer_mode = actor["kind"] == "customer"
+        if request.method == "POST":                     # Only the first step saves here; the others use their own pages' forms.
+            try:
+                setup_wizard.save_home(sys.modules[__name__], account, request.form)
+                record_actor_event(actor, "account.profile_updated", account_number=account["account_number"], target_type="account", target_id=account["account_number"])
+                return redirect(url_for("setup_page", account_number=account["account_number"], step="rules"))
+            except ValueError as exc:
+                flash(str(exc))
+                return redirect(url_for("setup_page", account_number=account["account_number"], step="home"))
+        view = setup_wizard.step_view(sys.modules[__name__], account, request.args.get("step"))
+        return render_template(
+            "setup_wizard.html",
+            setup=view,
+            profile=load_household_profile(account["account_number"]),
+            rules=alert_rules.for_account(sys.modules[__name__], account["account_number"]),
+            panel=breaker_box.load(sys.modules[__name__], account, []),
+            load_items=list_load_items(account["account_number"]),
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=customer_mode,
+            commission_read_only=actor["kind"] == "commission",
+            can_edit=(actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner")
+            or (customer_mode and actor["account_access"]["access_level"] == "Manager"),
+            page_title="Set up this home",
+        )
+
+    @app.get("/period-report/<period>")
+    def period_report_page(period: str):
+        """Weekly, monthly or yearly totals from the same daily figures as the Daily report."""
+        if period not in period_reports.PERIODS:
+            abort(404)
+        account_number = request.args.get("account_number")
+        actor = require_account_actor(account_number)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        settings = alert_rules.for_account(sys.modules[__name__], account["account_number"])
+        _frame, summary, _baseline, _events = analyze_history_store(
+            account_number=account["account_number"], tz_name=settings["tz"], night_start_str=settings["night_start"],
+            night_end_str=settings["night_end"], min_night_kw=settings["min_night_kw"],
+            night_multiplier=settings["night_multiplier"], baseline_date=account.get("baseline_date"),
+        )
+        rows = [] if summary.empty else serialize_summary(summary)
+        return render_template(
+            "period_report.html",
+            report=period_reports.build(rows, period, request.args.get("sort"), request.args.get("dir")),
+            settings=settings,
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=actor["kind"] == "customer",
+            commission_read_only=actor["kind"] == "commission",
+            page_title=period_reports.PERIODS[period],
+        )
+
     @app.route("/alert-rules", methods=["GET", "POST"])
     def alert_rules_page():
         """The rules that decide what gets flagged for this home, kept with the home."""
@@ -19562,8 +19630,12 @@ def create_web_app() -> Flask:
                     alert_rules.save(sys.modules[__name__], account, request.form)
                     flash("Rules saved. Every page for this home now uses them.")
                 record_actor_event(actor, "account.alert_rules_saved", account_number=account["account_number"], target_type="account", target_id=account["account_number"])
+                if is_safe_local_path(request.form.get("next")):
+                    return redirect(str(request.form.get("next")))
             except ValueError as exc:
                 flash(str(exc))
+                if is_safe_local_path(request.form.get("back")):
+                    return redirect(str(request.form.get("back")))
             return redirect(url_for("alert_rules_page", account_number=account["account_number"]))
         return render_template(
             "alert_rules.html",
@@ -19619,8 +19691,12 @@ def create_web_app() -> Flask:
             message = work(account)
             record_actor_event(actor, f"panel.{action}", account_number=account["account_number"], target_type="panel", target_id=account["account_number"])
             flash(message)
+            if is_safe_local_path(request.form.get("next")):
+                return redirect(str(request.form.get("next")))
         except ValueError as exc:
             flash(str(exc))
+            if is_safe_local_path(request.form.get("back")):
+                return redirect(str(request.form.get("back")))
         return redirect(url_for("breaker_box_page", account_number=account["account_number"]))
 
     @app.post("/breaker-box/main")

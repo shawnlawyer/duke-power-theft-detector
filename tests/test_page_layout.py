@@ -141,6 +141,6 @@ def test_all_notes_live_on_the_notes_page(pages):
 def test_the_menu_names_each_page(pages):
     document, _html = pages("/")
     labels = [label.strip() for label in document.xpath('//nav[@aria-label="Main menu"]//a/span/text()')]
-    for name in ("Overview", "Spike intervals", "Daily report", "Hourly pattern", "Notes", "What's in the house", "Inventory", "Breaker box"):
+    for name in ("Overview", "Spike intervals", "Daily", "Weekly", "Monthly", "Yearly", "Household Guide", "Hourly pattern", "Notes", "What's in the house", "Inventory", "Breaker box"):
         assert name in labels, name
-    assert "Alerts" not in labels
+    assert "Alerts" not in labels and "Ask" not in labels

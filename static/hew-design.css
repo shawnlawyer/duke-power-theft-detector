@@ -1786,6 +1786,17 @@ body.hew-app {
 .hew-app .fingerprint { font-size: 0.78rem; word-break: break-all; }
 .hew-app .report-link { white-space: nowrap; }
 
+/* Setup: the steps across the top, one step's form below. */
+.hew-app .setup-steps { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; padding: 0; list-style: none; }
+.hew-app .setup-steps a { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border: 1px solid var(--hew-line-strong);
+  border-radius: var(--hew-radius-pill); text-decoration: none; color: var(--hew-ink-2); font-size: 0.84rem; background: var(--hew-surface); }
+.hew-app .setup-mark { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--hew-surface-3); font-size: 0.74rem; font-weight: 700; color: var(--hew-ink-2); }
+.hew-app .setup-steps .done .setup-mark { background: var(--hew-mint-500); color: var(--hew-ink); }
+.hew-app .setup-steps .current a { border-color: var(--hew-teal-500); background: var(--hew-teal-50); color: var(--hew-ink); font-weight: 600; }
+
+.hew-app .period-bar { display: block; width: 160px; max-width: 100%; height: 5px; margin-top: 6px; }
+.hew-app a.sort-header { text-decoration: none; }
+
 /* A small table of figures reads best with its columns close together, not stretched across the page. */
 .hew-app .narrow-table { max-width: 640px; }
 

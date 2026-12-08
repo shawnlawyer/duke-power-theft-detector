@@ -6,6 +6,9 @@
 {% set days_endpoint = 'customer_days_page' if customer_mode|default(false) else 'days_page' %}
 {% set hourly_endpoint = 'customer_hourly_page' if customer_mode|default(false) else 'hourly_page' %}
 {% set notes_endpoint = 'customer_notes_page' if customer_mode|default(false) else 'notes_page' %}
+{# A day's page can hand the Household Guide its date and a starting question. Only a real date is used. #}
+{% set guide_date = request.args.get('date', '') if request.args.get('date', '')|length == 10 and request.args.get('date', '')[4] == '-' and request.args.get('date', '')[7] == '-' and request.args.get('date', '')|replace('-', '')|int(-1) > 0 else '' %}
+{% set guide_question = ("What happened on " ~ guide_date ~ "?") if guide_date else "" %}
 {% set view = analysis_view|default('overview') %}
 {% set days_endpoint = 'customer_days_page' if customer_mode|default(false) else 'days_page' %}
 
@@ -362,19 +365,18 @@
       <section class="section-block assistant-panel" id="household-assistant" data-api-url="{{ url_for('api_household_assistant') }}" data-history-url="{{ url_for('api_household_assistant_history') }}" data-account-number="{{ analysis.account.account_number }}">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Household guide</p>
             <h2>Ask what happened</h2>
-            <p class="plain-note">Ask about a date, a spike, an appliance, or a change in the house. You can type or speak.</p>
+            <p class="plain-note">Ask about a date, a spike, an appliance, or a change in the house. You can type or speak. Answers are short and come from this home's readings and what has been entered about it.</p>
           </div>
         </div>
         <div class="assistant-controls">
           <label>
             <span>Question</span>
-            <textarea id="household-question" rows="3" placeholder="What happened on January 12?" aria-label="Household question"></textarea>
+            <textarea id="household-question" rows="3" placeholder="What happened on January 12?" aria-label="Household question">{{ guide_question }}</textarea>
           </label>
           <label>
             <span>Date, if relevant</span>
-            <input id="household-question-date" type="date" aria-label="Question date">
+            <input id="household-question-date" type="date" aria-label="Question date" value="{{ guide_date }}">
           </label>
           <div class="assistant-actions">
             <button type="button" class="button-secondary" id="household-speak">Speak</button>
