@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+
+{% macro step_url(key) -%}{{ url_for('setup_page', account_number=account.account_number, step=key) }}{%- endmacro %}
+{% set house_page = 'customer_home_setup_page' if customer_mode else 'home_setup_page' %}
+{% set inventory_page = 'customer_inventory_page' if customer_mode else 'inventory_page' %}
+{% set upload_page = 'customer_history_page' if customer_mode else 'history_page' %}
+{% set get_history_page = 'customer_get_history_page' if customer_mode else 'get_history_page' %}
+{% set overview_page = 'customer_dashboard' if customer_mode else 'index' %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block">
+      <ol class="setup-steps" aria-label="Setup steps">
+        {% for step in setup.steps %}
+          <li class="{{ 'done' if step.done else '' }}{{ ' current' if setup.current and setup.current.key == step.key else '' }}">
+            <a href="{{ step_url(step.key) }}"{% if setup.current and setup.current.key == step.key %} aria-current="step"{% endif %}>
+              <span class="setup-mark">{{ "✓" if step.done else step.number }}</span>
+              <span>{{ step.title }}</span>
+            </a>
+          </li>
+        {% endfor %}
+      </ol>
+      <p class="plain-note">{{ setup.done_count }} of {{ setup.total }} done. Each step is saved as you go, so you can stop and come back.</p>
+    </section>
+
+    <section class="section-block">
+      {% if not setup.current %}
+        <div class="section-header"><div><h2>This home is set up.</h2><p class="plain-note">Everything here can be changed later from the menu.</p></div></div>
+        <div class="button-row"><a class="button-primary" href="{{ url_for(overview_page, account_number=account.account_number) }}">Go to the overview</a></div>
+      {% else %}
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Step {{ setup.current.number }} of {{ setup.total }}</p>
+            <h2>{{ setup.current.title }}</h2>
+            <p class="plain-note">{{ setup.current.why }}</p>
+          </div>
+          <div>{% if setup.current.done %}<span class="pill secondary">Done</span>{% endif %}</div>
+        </div>
+
+        {% if setup.current.key == "home" %}
+          <form action="{{ url_for('setup_page') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <fieldset class="form-fieldset" {% if not can_edit %}disabled{% endif %}>
+              <div class="field-grid">
+                <label class="wide-field"><span>Service address</span><input type="text" name="address" value="{{ profile.address or '' }}" autocomplete="street-address" maxlength="300" required></label>
+                <label><span>ZIP code</span><input type="text" name="zip_code" value="{{ profile.zip_code or '' }}" inputmode="numeric" autocomplete="postal-code" pattern="[0-9]{5}(-[0-9]{4})?" maxlength="10" required></label>
+                <label><span>People living in the home</span><input type="number" name="occupant_count" value="{{ profile.occupant_count if profile.occupant_count is not none else '' }}" min="1" max="30" inputmode="numeric" required></label>
+              </div>
+              <div class="button-row"><button type="submit">Save and continue</button></div>
+            </fieldset>
+          </form>
+
+        {% elif setup.current.key == "rules" %}
+          <form action="{{ url_for('alert_rules_page') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <input type="hidden" name="next" value="{{ step_url('panel') }}"><input type="hidden" name="back" value="{{ step_url('rules') }}">
+            <input type="hidden" name="min_night_kw" value="{{ rules.min_night_kw }}"><input type="hidden" name="night_multiplier" value="{{ rules.night_multiplier }}">
+            <fieldset class="form-fieldset" {% if not can_edit %}disabled{% endif %}>
+              <div class="field-grid">
+                <label>
+                  <span>Time zone where the meter is</span>
+                  <select name="tz">{% for zone, zone_label in supported_timezones %}<option value="{{ zone }}" {% if zone == rules.tz %}selected{% endif %}>{{ zone_label }}</option>{% endfor %}</select>
+                </label>
+                <label><span>The home is usually quiet from</span><input type="time" name="night_start" value="{{ rules.night_start }}" required></label>
+                <label><span>until</span><input type="time" name="night_end" value="{{ rules.night_end }}" required></label>
+              </div>
+              <p class="plain-note">The other rules can be changed later under Alert rules.</p>
+              <div class="button-row"><button type="submit">Save and continue</button></div>
+            </fieldset>
+          </form>
+
+        {% elif setup.current.key == "panel" %}
+          <form action="{{ url_for('save_breaker_box_main') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <input type="hidden" name="next" value="{{ step_url('house') }}"><input type="hidden" name="back" value="{{ step_url('panel') }}">
+            <fieldset class="form-fieldset" {% if not can_edit %}disabled{% endif %}>
+              <label>
+                <span>Main breaker size, in amps</span>
+                <select name="main_amps" required>
+                  <option value="">Choose</option>
+                  {% for size in panel.main_sizes %}<option value="{{ size }}"{% if size == panel.main_amps %} selected{% endif %}>{{ size }} A</option>{% endfor %}
+                </select>
+                <small>The number on the large breaker at the top of the panel. The individual breakers can be added later under Breaker box.</small>
+              </label>
+              <div class="button-row"><button type="submit">Save and continue</button></div>
+            </fieldset>
+          </form>
+
+        {% elif setup.current.key == "house" %}
+          {% if load_items %}
+            <p>{{ load_items|length }} thing{{ "" if load_items|length == 1 else "s" }} on the list so far: {% for item in load_items[:6] %}{{ item.label }}{% if not loop.last %}, {% endif %}{% endfor %}{% if load_items|length > 6 %} and more{% endif %}.</p>
+          {% else %}
+            <p>Nothing is on the list yet. Start with the big ones: heating, cooling, the water heater, the range, the dryer, and anything that charges a car.</p>
+          {% endif %}
+          <div class="button-row">
+            <a class="button-primary" href="{{ url_for(house_page, account_number=account.account_number) }}">Describe it in your own words</a>
+            <a class="button-secondary" href="{{ url_for(inventory_page, account_number=account.account_number) }}">Add items one at a time</a>
+          </div>
+          <p class="plain-note">Come back to Set up this home when you are done; this step is marked done once something is on the list.</p>
+
+        {% elif setup.current.key == "history" %}
+          {% if setup.current.done %}
+            <p>This home already has readings.</p>
+          {% else %}
+            <p>There are no readings yet. Download the file from the electric company, then upload it here.</p>
+          {% endif %}
+          <div class="button-row">
+            <a class="button-primary" href="{{ url_for(upload_page, account_number=account.account_number) }}">Upload a file</a>
+            <a class="button-secondary" href="{{ url_for(get_history_page, account_number=account.account_number) }}">How to get the file</a>
+          </div>
+        {% endif %}
+
+        <nav class="report-nav" aria-label="Move between steps">
+          {% if setup.previous %}<a class="button-secondary button-small" href="{{ step_url(setup.previous) }}">← Back</a>{% endif %}
+          <span class="report-nav-gap"></span>
+          {% if setup.next %}<a class="button-secondary button-small" href="{{ step_url(setup.next) }}">{{ "Next →" if setup.current.done else "Skip for now →" }}</a>{% endif %}
+        </nav>
+        {% if not can_edit %}<p class="plain-note">You can see these steps but not change them.</p>{% endif %}
+      {% endif %}
+    </section>
+  </main>
+{% endblock %}

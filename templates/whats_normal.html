@@ -5,35 +5,36 @@
     <section class="section-block">
       <div class="section-header">
         <div>
-          <p class="section-kicker">What's normal</p>
           <h2>How much electricity a home usually uses</h2>
           <p class="plain-note">These are national averages from U.S. government surveys. A real home can sit well above or below them for ordinary reasons, which are listed further down. They are here to give a day's number something to stand against.</p>
         </div>
       </div>
 
       <h3>By number of people in the home</h3>
-      <div class="table-wrap">
+      <p>Each line is a home with that many people living in it, and what such a home typically uses. For example, a home with 2 people typically uses about {{ sizes[1].daily_kwh }} kWh in a day.</p>
+      <div class="table-wrap narrow-table">
         <table>
-          <thead><tr><th>People</th><th class="num">A typical day</th><th class="num">A typical month</th><th class="num">A typical year</th></tr></thead>
+          <thead><tr><th>People living in the home</th><th class="num">In a day</th><th class="num">In a month</th><th class="num">In a year</th></tr></thead>
           <tbody>
             {% for size in sizes %}
               <tr{% if here.people and (size.people == here.people or (here.people > 6 and size.people == 6)) %} class="day-row active"{% endif %}>
-                <td>{{ "6 or more" if size.people == 6 else size.people }}{% if here.people and (size.people == here.people or (here.people > 6 and size.people == 6)) %} <span class="pill secondary">This home</span>{% endif %}</td>
+                <td>{{ "6 or more people" if size.people == 6 else "1 person" if size.people == 1 else size.people ~ " people" }}{% if here.people and (size.people == here.people or (here.people > 6 and size.people == 6)) %} <span class="pill secondary">This home</span>{% endif %}</td>
                 <td class="num">{{ size.daily_kwh }} kWh</td>
                 <td class="num">{{ "{:,}".format((size.annual_kwh / 12)|round|int) }} kWh</td>
                 <td class="num">{{ "{:,}".format(size.annual_kwh) }} kWh</td>
               </tr>
             {% endfor %}
-            <tr><td>All homes</td><td class="num">{{ all_homes.daily_kwh }} kWh</td><td class="num">{{ "{:,}".format((all_homes.annual_kwh / 12)|round|int) }} kWh</td><td class="num">{{ "{:,}".format(all_homes.annual_kwh) }} kWh</td></tr>
+            <tr><td>Average U.S. home, any number of people</td><td class="num">{{ all_homes.daily_kwh }} kWh</td><td class="num">{{ "{:,}".format((all_homes.annual_kwh / 12)|round|int) }} kWh</td><td class="num">{{ "{:,}".format(all_homes.annual_kwh) }} kWh</td></tr>
           </tbody>
         </table>
       </div>
       {% if not here.people %}<p class="plain-note">Enter the number of people on this meter under Account and the matching row is marked.</p>{% endif %}
 
       <h3>By kind of home</h3>
-      <div class="table-wrap">
+      <p>The same idea by the kind of building, whatever the number of people.</p>
+      <div class="table-wrap narrow-table">
         <table>
-          <thead><tr><th>Home</th><th class="num">A typical day</th><th class="num">A typical year</th></tr></thead>
+          <thead><tr><th>Kind of home</th><th class="num">In a day</th><th class="num">In a year</th></tr></thead>
           <tbody>
             {% for home in homes %}
               <tr><td>{{ home.label }}</td><td class="num">{{ home.daily_kwh }} kWh</td><td class="num">{{ "{:,}".format(home.annual_kwh) }} kWh</td></tr>
@@ -75,7 +76,7 @@
       </ul>
 
       <h3>What the large users draw while they are on</h3>
-      <div class="table-wrap">
+      <div class="table-wrap narrow-table">
         <table>
           <thead><tr><th>Equipment</th><th class="num">While on</th><th class="num">If on all 24 hours</th></tr></thead>
           <tbody>

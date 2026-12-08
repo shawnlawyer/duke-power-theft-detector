@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <h2>{{ report.periods|length }} {{ {"week": "week", "month": "month", "year": "year"}[report.period] }}{{ "" if report.periods|length == 1 else "s" }} with readings</h2>
+          <p class="plain-note">
+            {% if report.period == "week" %}A week runs Sunday to Saturday.{% elif report.period == "month" %}A month is the calendar month.{% else %}A year is the calendar year.{% endif %}
+            Days are counted in {{ settings.tz }}. Newest first; click a column heading to sort by it, and again to reverse.
+          </p>
+        </div>
+      </div>
+      <p class="plain-note analysis-caveat">Flagged days are prompts for review, not proof of theft, tampering, or a billing error.</p>
+
+      {% if report.periods %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                {% for heading in report.headings %}
+                  <th{% if heading.key != "start" %} class="num"{% endif %} aria-sort="{{ ("descending" if report.direction == "desc" else "ascending") if heading.active else "none" }}">
+                    <a class="sort-header" href="{{ url_for('period_report_page', period=report.period, account_number=account.account_number, sort=heading.key, dir=heading.next_direction) }}">{{ heading.label }}</a>
+                  </th>
+                {% endfor %}
+                <th class="num">Change</th>
+                <th>Highest day</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in report.periods %}
+                <tr>
+                  <td>
+                    <strong>{{ item.label }}</strong>
+                    {% if not item.complete %}<span class="pill warning">Incomplete</span>{% endif %}
+                    <svg class="period-bar" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true"><rect class="ceiling-track" width="100" height="3" rx="1.5"/><rect class="ceiling-fill" width="{{ item.bar_pct }}" height="3" rx="1.5"/></svg>
+                  </td>
+                  <td class="num">{{ item.total_kwh }}</td>
+                  <td class="num">{{ item.average_kwh }} kWh</td>
+                  <td class="num">{{ item.peak_kw }} kW</td>
+                  <td class="num">{{ item.flagged_days or "-" }}</td>
+                  <td class="num">{{ item.days_measured }} of {{ item.days_in_period }}</td>
+                  <td class="num">{% if item.change_pct is not none %}{{ "%+.1f"|format(item.change_pct) }}%{% else %}-{% endif %}</td>
+                  <td><a class="inline-link" href="{{ url_for('day_report_page', account_number=account.account_number, date=item.highest_day) }}">{{ item.highest_day }}</a> · {{ item.highest_day_kwh }} kWh</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <ul class="report-list plain-note">
+          <li><strong>kWh</strong> is the energy measured on the days that have readings. {% if report.incomplete %}{{ report.incomplete }} of these {{ "is" if report.incomplete == 1 else "are" }} marked Incomplete: some of {{ "its" if report.incomplete == 1 else "their" }} days have no readings, so the total is for part of the period only.{% else %}Every period here has readings for all of its days.{% endif %}</li>
+          <li><strong>Average day</strong> is that energy divided by the days measured, which is what makes a short period comparable with a full one.</li>
+          <li><strong>Change</strong> compares the average day with the period directly before it. It is left blank when the period before has no readings.</li>
+          <li>Nothing is estimated for days without readings.</li>
+        </ul>
+      {% else %}
+        <p class="plain-note">There are no readings for this home yet.</p>
+      {% endif %}
+    </section>
+  </main>
+{% endblock %}

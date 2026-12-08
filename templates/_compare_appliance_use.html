@@ -1,0 +1,76 @@
+{# Count what was on and set it against one meter reading of this day. Needs #initial-day-detail on the page. #}
+        {% if load_items %}
+          <div class="load-test-grid sidebar-load-test-grid">
+            <section class="load-test-panel">
+              <div class="field-grid compact-grid">
+                <label>
+                  <span>Meter interval</span>
+                  <select id="load-test-interval"></select>
+                </label>
+              </div>
+
+              <div class="summary-strip test-summary">
+                <div>
+                  <span class="label">Expected</span>
+                  <strong id="load-test-expected">0 kW</strong>
+                </div>
+                <div>
+                  <span class="label">Measured</span>
+                  <strong id="load-test-actual">n/a</strong>
+                </div>
+                <div>
+                  <span class="label">Difference</span>
+                  <strong id="load-test-difference">n/a</strong>
+                </div>
+                <div>
+                  <span class="label">Status</span>
+                  <strong id="load-test-status">Add counts</strong>
+                </div>
+              </div>
+
+              <div class="load-test-actions">
+                <button type="button" class="button-secondary button-small" id="load-test-all-on">Everything on</button>
+                <button type="button" class="button-secondary button-small" id="load-test-clear">Clear</button>
+              </div>
+            </section>
+
+            <div class="table-wrap compact-table">
+              <table class="load-test-table">
+                <thead>
+                  <tr>
+                    <th>Load</th>
+                    <th class="num">On</th>
+                    <th class="num">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for item in load_items %}
+                    <tr>
+                      <td>
+                        <strong>{{ item.label }}</strong>
+                        <div class="table-note">{{ item.quantity }} &times; {{ item.watts_each }} W</div>
+                      </td>
+                      <td class="num">
+                        <input
+                          class="load-test-count"
+                          type="number"
+                          min="0"
+                          max="{{ item.quantity }}"
+                          value="0"
+                          data-item-id="{{ item.id }}"
+                          data-quantity="{{ item.quantity }}"
+                          data-watts-each="{{ item.watts_each }}"
+                        >
+                      </td>
+                      <td class="num load-test-row-total" data-item-total="{{ item.id }}">0 W</td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        {% else %}
+          <div class="empty-note">
+            Add the home's equipment under Inventory and it can be counted here.
+          </div>
+        {% endif %}

@@ -2,6 +2,13 @@
 {% set history_endpoint = 'customer_history_page' if customer_mode|default(false) else 'history_page' %}
 {% set account_endpoint = 'customer_account_page' if customer_mode|default(false) else 'account_page' %}
 {% set inventory_endpoint = 'customer_inventory_page' if customer_mode|default(false) else 'inventory_page' %}
+{% set spikes_endpoint = 'customer_alerts_page' if customer_mode|default(false) else 'alerts_page' %}
+{% set days_endpoint = 'customer_days_page' if customer_mode|default(false) else 'days_page' %}
+{% set hourly_endpoint = 'customer_hourly_page' if customer_mode|default(false) else 'hourly_page' %}
+{% set notes_endpoint = 'customer_notes_page' if customer_mode|default(false) else 'notes_page' %}
+{# A day's page can hand the Household Guide its date and a starting question. Only a real date is used. #}
+{% set guide_date = request.args.get('date', '') if request.args.get('date', '')|length == 10 and request.args.get('date', '')[4] == '-' and request.args.get('date', '')[7] == '-' and request.args.get('date', '')|replace('-', '')|int(-1) > 0 else '' %}
+{% set guide_question = ("What happened on " ~ guide_date ~ "?") if guide_date else "" %}
 {% set view = analysis_view|default('overview') %}
 {% set days_endpoint = 'customer_days_page' if customer_mode|default(false) else 'days_page' %}
 
@@ -26,7 +33,6 @@
         {% elif analysis.report_file %}
           <a class="inline-link" href="{{ url_for('download_report', filename=analysis.report_file) }}">Download report</a>
         {% endif %}
-        <a class="inline-link" href="{{ url_for(history_endpoint, account_number=analysis.account.account_number) }}">Upload more history</a>
       </div>
     </div>
 
@@ -85,23 +91,23 @@
   {% endif %}
 
   {# ---- The bench ---- #}
-  <div class="analysis-grid view-{{ view }}{% if view in ['alerts', 'ask'] %} is-single{% endif %}">
+  <div class="analysis-grid view-{{ view }} is-single">
     <div class="analysis-main">
 
-      {% if view in ['overview', 'alerts', 'days'] %}
+      {% if view in ['overview', 'spikes', 'days'] %}
       <p class="plain-note analysis-caveat">Flagged intervals are prompts for review, not proof of theft, tampering, or a billing error.</p>
       {% endif %}
 
-      {% if view == 'alerts' and not analysis.key_findings %}
+      {% if view == 'overview' and not analysis.key_findings %}
         <section class="section-block"><div class="empty-note">The current rules did not pick out anything on this history.</div></section>
       {% endif %}
-      {% if view == 'alerts' and analysis.key_findings %}
+      {% if view == 'overview' and analysis.key_findings %}
         <section class="section-block" aria-labelledby="readout-title">
           <div class="section-header">
             <div>
-              <p class="section-kicker">Rule read-out</p>
+              <p class="section-kicker">What stood out</p>
               <h2 id="readout-title">What the current rules picked out</h2>
-              <p class="plain-note">Generated from the measured history and the rules above. A flag is a prompt to look, not a cause.</p>
+              <p class="plain-note">Worked out from the measured history and the rules above. A flag is a prompt to look. It does not show a cause, a fault or a billing error.</p>
             </div>
           </div>
           <div class="finding-list">
@@ -115,13 +121,26 @@
         </section>
       {% endif %}
 
+
       {% if view == 'overview' %}
+      <section class="section-block" aria-label="Where to look next">
+        <div class="report-figures dashboard-links">
+          <a href="{{ url_for(spikes_endpoint, account_number=analysis.account.account_number) }}"><span>Spike intervals</span><strong>{{ (analysis.spike_intervals|default([]))|length }}</strong><small>Every flagged jump</small></a>
+          <a href="{{ url_for(days_endpoint, account_number=analysis.account.account_number) }}"><span>Daily report</span><strong>{{ analysis.days_analyzed }}</strong><small>Days, each with its own report</small></a>
+          <a href="{{ url_for(hourly_endpoint, account_number=analysis.account.account_number) }}"><span>Hourly pattern</span><strong>24</strong><small>A typical day, hour by hour</small></a>
+          <a href="{{ url_for(notes_endpoint, account_number=analysis.account.account_number) }}"><span>Notes</span><strong>{{ analysis.note_day_count }}</strong><small>Days with a note</small></a>
+        </div>
+      </section>
+      {% endif %}
+
+      {% if view == 'hourly' %}
+      {% set night_from = analysis.settings.night_start[:2]|int %}
+      {% set night_to = analysis.settings.night_end[:2]|int %}
       <section class="section-block" id="patterns">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Load shape</p>
-            <h2>Median kilowatts by hour</h2>
-            <p class="plain-note">Overnight hours inside the {{ analysis.settings.night_start }}&ndash;{{ analysis.settings.night_end }} window are marked.</p>
+            <h2>A typical day in this home, hour by hour</h2>
+            <p class="plain-note">Each bar is the middle reading for that hour of the day across everything measured{% if analysis.coverage_start and analysis.coverage_end %}, {{ analysis.coverage_start }} to {{ analysis.coverage_end }}{% endif %}. The hours of the night window ({{ analysis.settings.night_start }}&ndash;{{ analysis.settings.night_end }}) are marked.</p>
           </div>
         </div>
 
@@ -129,7 +148,7 @@
           <div class="profile-panel">
             <div class="profile-list dashboard-profile-list">
               {% for hour in analysis.hourly_profile %}
-                <div class="profile-row {% if hour.overnight %}overnight{% endif %}">
+                <div class="profile-row {% if (night_from < night_to and night_from <= hour.hour < night_to) or (night_from > night_to and (hour.hour >= night_from or hour.hour < night_to)) %}overnight{% endif %}">
                   <span class="profile-label">{{ hour.label }}</span>
                   <div class="profile-bar-track">
                     <div class="profile-bar" style="width: {{ hour.pct }}%"></div>
@@ -153,40 +172,21 @@
               </div>
             </div>
 
-            <div class="mini-panel">
-              <h3>Measured against inventory</h3>
-              <div class="detail-list">
-                <article class="detail-list-item">
-                  <span>Peak meter reading</span>
-                  <strong>{{ analysis.inventory_comparison.peak_kw if analysis.inventory_comparison.peak_kw is not none else "n/a" }} kW</strong>
-                </article>
-                <article class="detail-list-item">
-                  <span>Listed loads at once</span>
-                  <strong>{{ analysis.load_summary.all_on_watts|round(0)|int }} W</strong>
-                </article>
-                <article class="detail-list-item">
-                  <span>Meter above listed loads</span>
-                  <strong>{{ analysis.inventory_comparison.all_on_gap_kw if analysis.inventory_comparison.all_on_gap_kw is not none else "n/a" }} kW</strong>
-                </article>
-                <article class="detail-list-item">
-                  <span>Marked always-on loads</span>
-                  <strong>{{ analysis.load_summary.off_watts|round(0)|int }} W</strong>
-                </article>
-                <article class="detail-list-item">
-                  <span>Overnight above always-on</span>
-                  <strong>{{ analysis.inventory_comparison.off_gap_kw if analysis.inventory_comparison.off_gap_kw is not none else "n/a" }} kW</strong>
-                </article>
-                <article class="detail-list-item">
-                  <span>Tracked units</span>
-                  <strong>{{ analysis.load_summary.total_units }}</strong>
-                </article>
-              </div>
-              <a class="inline-link" href="{{ url_for(inventory_endpoint, account_number=analysis.account.account_number) }}">Edit inventory</a>
-            </div>
           </div>
         </div>
       </section>
 
+      <section class="section-block">
+        <div class="section-header"><div><p class="section-kicker">How it is worked out</p><h2>Reading this chart</h2></div></div>
+        <ol class="report-list">
+          <li><strong>Every reading is turned into a rate.</strong> The meter records energy over a short interval. That is turned into average power for the interval: a 15-minute reading of 250 watt-hours is 1.0 kW.</li>
+          <li><strong>Readings are sorted by the hour they started.</strong> Hours are in this account's time zone, {{ analysis.settings.tz }}. A reading that started at 2:45 a.m. counts in the 2 a.m. hour.</li>
+          <li><strong>The bar is the middle value for that hour.</strong> All readings for the hour, from every measured day, are lined up from lowest to highest and the middle one is taken. Half the readings were higher and half were lower.</li>
+          <li><strong>An hour with no readings shows n/a.</strong> Nothing is filled in.</li>
+        </ol>
+        <p><strong>Why the middle and not the average.</strong> If the 2 a.m. hour had readings of 0.3, 0.4 and 6.0 kW, the average would be 2.2 kW, which is not how the home behaved on any of those nights. The middle value is 0.4 kW, which is what a normal night there looked like. So one unusual night does not move this chart; it shows up on the Spike intervals and Daily report pages instead.</p>
+        <p class="plain-note">The length of each bar is relative to the tallest hour. The figures at the right are kilowatts.</p>
+      </section>
       {% endif %}
 
       {% if view == 'days' %}
@@ -195,7 +195,7 @@
           <div>
             <p class="section-kicker">Days</p>
             <h2>{{ analysis.days_analyzed }} measured day{% if analysis.days_analyzed != 1 %}s{% endif %}</h2>
-            <p class="plain-note">Pick a day to load it into the inspector. Newest day first. Click a column heading to sort by it, and again to reverse.</p>
+            <p class="plain-note">Open a day to see its full report. Newest day first. Click a column heading to sort by it, and again to reverse.</p>
           </div>
         </div>
 
@@ -237,7 +237,7 @@
                   data-severity="{{ row.severity_score if row.severity_score is defined else 0 }}"
                 >
                   <td class="day-date-cell">
-                    <button type="button" class="day-select" data-date="{{ row.date }}">{{ row.date }}</button>
+                    <a class="day-select" data-day-report href="{{ url_for('day_report_page', account_number=analysis.account.account_number, date=row.date) }}">{{ row.date }}</a>
                     {% if row.reasons %}<div class="day-row-meta">{{ row.reasons }}</div>{% endif %}
                   </td>
                   <td class="num"><span class="day-metric">{{ row.total_kwh }}</span></td>
@@ -262,7 +262,6 @@
                   <td class="num">
                     {% if row.suspicious %}<span class="pill danger">Flagged</span>{% endif %}
                     {% if row.date in explained %}<span class="pill secondary">Explained</span>{% elif row.suspicious %}<span class="pill warning">Unknown</span>{% endif %}
-                    <a class="inline-link report-link" data-day-report href="{{ url_for('day_report_page', account_number=analysis.account.account_number, date=row.date) }}">Full report</a>
                   </td>
                 </tr>
               {% endfor %}
@@ -271,20 +270,14 @@
         </div>
       </section>
 
-      <div id="day-notes">
-        {% with account=analysis.account, account_notes=analysis.account_notes %}
-          {% include "_notes_panel.html" %}
-        {% endwith %}
-      </div>
       {% endif %}
 
-      {% if view == 'alerts' %}
+      {% if view == 'spikes' %}
       <section class="section-block">
         {% set spike_events = analysis.spike_intervals|default(analysis.alert_events|selectattr("is_spike")|list) %}
         {% set initial_spike_count = 25 if spike_events|length > 25 else spike_events|length %}
         <div class="section-header">
           <div>
-            <p class="section-kicker">Spike intervals</p>
             <h2>Interval-level jumps</h2>
             <p class="plain-note">Every flagged jump, newest first. Click a column heading to sort by it, and again to reverse. Each row shows the two meter readings that make up the change.</p>
           </div>
@@ -343,137 +336,16 @@
       </section>
       {% endif %}
 
-      {% if view == 'overview' and staff_user and analysis.accounts and analysis.accounts|length > 1 %}
-        <section class="section-block review-queue">
-          <div class="section-header">
-            <div>
-              <p class="section-kicker">Accounts</p>
-              <h2>{{ analysis.accounts|length }} account{% if analysis.accounts|length != 1 %}s{% endif %} on this desk</h2>
-            </div>
-          </div>
-          <div class="table-wrap review-queue-table">
-            <table>
-              <thead><tr><th>Account</th><th>Household</th><th>Utility</th><th></th></tr></thead>
-              <tbody>
-                {% for queue_account in analysis.accounts[:12] %}
-                  <tr {% if queue_account.account_number == analysis.account.account_number %}class="day-row active"{% endif %}>
-                    <td><strong class="mono-cell">{{ queue_account.account_number }}</strong></td>
-                    <td>{{ queue_account.display_name or "-" }}</td>
-                    <td>{{ queue_account.energy_company or "-" }}</td>
-                    <td class="num">
-                      {% if queue_account.account_number == analysis.account.account_number %}
-                        <span class="pill secondary">Open</span>
-                      {% else %}
-                        <a class="inline-link" href="{{ url_for('index', account_number=queue_account.account_number) }}">Open</a>
-                      {% endif %}
-                    </td>
-                  </tr>
-                {% endfor %}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      {% endif %}
     </div>
 
     {# ---- Inspector rail ---- #}
     <div class="analysis-sidebar">
-      {% if view == 'days' %}
-      <section
-        class="section-block detail-panel sticky-panel"
-        id="day-detail-root"
-        data-api-url="{{ url_for('api_day_detail') }}"
-        data-account-number="{{ analysis.account.account_number }}"
-        data-tz="{{ analysis.settings.tz }}"
-        data-night-start="{{ analysis.settings.night_start }}"
-        data-night-end="{{ analysis.settings.night_end }}"
-        data-min-night-kw="{{ analysis.settings.min_night_kw }}"
-        data-night-multiplier="{{ analysis.settings.night_multiplier }}"
-      >
-        <div class="detail-header">
-          <div>
-            <p class="section-kicker">Day inspector</p>
-            <h2 id="detail-heading">{{ analysis.initial_day_detail.label if analysis.initial_day_detail else "Choose a day" }}</h2>
-            <p class="plain-note" id="detail-subheading">
-              Pick a day in the table to load its curve, comparison, spikes, weather, and notes.
-            </p>
-          </div>
-          <div class="detail-header-actions">
-            <span class="detail-note-indicator" id="detail-note-indicator" {% if not analysis.initial_day_detail or not analysis.initial_day_detail.note_count %}hidden{% endif %}>
-              {{ analysis.initial_day_detail.note_count if analysis.initial_day_detail else 0 }} note{% if analysis.initial_day_detail and analysis.initial_day_detail.note_count != 1 %}s{% endif %}
-            </span>
-            <button
-              type="button"
-              class="button-secondary button-small"
-              id="detail-note-button"
-              {% if not analysis.initial_day_detail or not analysis.initial_day_detail.note_count %}hidden{% endif %}
-              {% if analysis.initial_day_detail %}data-note-date="{{ analysis.initial_day_detail.date }}"{% endif %}
-            >
-              Notes
-            </button>
-          </div>
-        </div>
 
-        <div class="detail-grid">
-          <div class="detail-card-group" id="detail-metrics"></div>
-          <div class="chart-block">
-            <div class="chart-legend" id="detail-legend"></div>
-            <div class="chart-frame" id="detail-chart"></div>
-          </div>
-        </div>
-
-        <div class="detail-grid secondary triple">
-          <div class="detail-column">
-            <h3>Compared with</h3>
-            <div class="detail-list" id="detail-comparison"></div>
-          </div>
-          <div class="detail-column">
-            <h3>Spike times</h3>
-            <div class="detail-list" id="detail-spikes"></div>
-          </div>
-          <div class="detail-column" id="detail-weather-column">
-            <h3>Weather</h3>
-            <div id="detail-weather"></div>
-          </div>
-        </div>
-
-        <script id="initial-day-detail" type="application/json">{{ analysis.initial_day_detail|tojson }}</script>
-      </section>
-      {% endif %}
-
-      {% if view == 'ask' %}
-      <section class="section-block assistant-panel" id="household-assistant" data-api-url="{{ url_for('api_household_assistant') }}" data-history-url="{{ url_for('api_household_assistant_history') }}" data-account-number="{{ analysis.account.account_number }}">
-        <div class="section-header">
-          <div>
-            <p class="section-kicker">Household guide</p>
-            <h2>Ask what happened</h2>
-            <p class="plain-note">Ask about a date, a spike, an appliance, or a change in the house. You can type or speak.</p>
-          </div>
-        </div>
-        <div class="assistant-controls">
-          <label>
-            <span>Question</span>
-            <textarea id="household-question" rows="3" placeholder="What happened on January 12?" aria-label="Household question"></textarea>
-          </label>
-          <label>
-            <span>Date, if relevant</span>
-            <input id="household-question-date" type="date" aria-label="Question date">
-          </label>
-          <div class="assistant-actions">
-            <button type="button" class="button-secondary" id="household-speak">Speak</button>
-            <button type="button" id="household-ask">Ask</button>
-            <button type="button" class="button-secondary" id="household-stop-speaking" hidden>Stop reading</button>
-          </div>
-        </div>
-        <p class="plain-note" id="household-speech-status" role="status"></p>
-        <div class="assistant-answer" id="household-answer" aria-live="polite">Your answer will appear here.</div>
-        <div class="assistant-history" id="household-assistant-history" hidden></div>
-      </section>
-
+      {% if view == 'setup' %}
       <section class="section-block assistant-panel" id="household-onboarding" data-proposal-url="{{ url_for('api_equipment_proposal') }}" data-confirm-url="{{ url_for('api_confirm_equipment_proposal') }}" data-account-number="{{ analysis.account.account_number }}">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Household onboarding</p>
+            <p class="section-kicker">Home setup</p>
             <h2>Tell us what is in the house</h2>
             <p class="plain-note">Describe your heating, cooling, water heating, appliances, lights, computers, and replacements. We will show you the proposed timeline before saving it.</p>
           </div>
@@ -487,119 +359,38 @@
         <div id="household-onboarding-proposal" class="assistant-answer" hidden></div>
         <button type="button" id="household-onboarding-confirm" hidden>Save confirmed timeline</button>
       </section>
-
       {% endif %}
 
-      {% if view == 'days' %}
-      <section class="section-block inventory-overview">
+      {% if view == 'ask' %}
+      <section class="section-block assistant-panel" id="household-assistant" data-api-url="{{ url_for('api_household_assistant') }}" data-history-url="{{ url_for('api_household_assistant_history') }}" data-account-number="{{ analysis.account.account_number }}">
         <div class="section-header">
           <div>
-            <p class="section-kicker">All-on check</p>
-            <h2>Count what was running</h2>
-            <p class="plain-note">Set quantities, then compare the expected draw with a real meter interval from the selected day.</p>
+            <h2>Ask what happened</h2>
+            <p class="plain-note">Ask about a date, a spike, an appliance, or a change in the house. You can type or speak. Answers are short and come from this home's readings and what has been entered about it.</p>
           </div>
         </div>
-
-        {% if analysis.load_items %}
-          <div class="load-test-grid sidebar-load-test-grid">
-            <section class="load-test-panel">
-              <div class="field-grid compact-grid">
-                <label>
-                  <span>Meter interval</span>
-                  <select id="load-test-interval"></select>
-                </label>
-              </div>
-
-              <div class="summary-strip test-summary">
-                <div>
-                  <span class="label">Expected</span>
-                  <strong id="load-test-expected">0 kW</strong>
-                </div>
-                <div>
-                  <span class="label">Measured</span>
-                  <strong id="load-test-actual">n/a</strong>
-                </div>
-                <div>
-                  <span class="label">Difference</span>
-                  <strong id="load-test-difference">n/a</strong>
-                </div>
-                <div>
-                  <span class="label">Status</span>
-                  <strong id="load-test-status">Add counts</strong>
-                </div>
-              </div>
-
-              <div class="load-test-actions">
-                <button type="button" class="button-secondary button-small" id="load-test-all-on">Everything on</button>
-                <button type="button" class="button-secondary button-small" id="load-test-clear">Clear</button>
-              </div>
-            </section>
-
-            <div class="table-wrap compact-table">
-              <table class="load-test-table">
-                <thead>
-                  <tr>
-                    <th>Load</th>
-                    <th class="num">On</th>
-                    <th class="num">Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {% for item in analysis.load_items %}
-                    <tr>
-                      <td>
-                        <strong>{{ item.label }}</strong>
-                        <div class="table-note">{{ item.quantity }} &times; {{ item.watts_each }} W</div>
-                      </td>
-                      <td class="num">
-                        <input
-                          class="load-test-count"
-                          type="number"
-                          min="0"
-                          max="{{ item.quantity }}"
-                          value="0"
-                          data-item-id="{{ item.id }}"
-                          data-quantity="{{ item.quantity }}"
-                          data-watts-each="{{ item.watts_each }}"
-                        >
-                      </td>
-                      <td class="num load-test-row-total" data-item-total="{{ item.id }}">0 W</td>
-                    </tr>
-                  {% endfor %}
-                </tbody>
-              </table>
-            </div>
+        <div class="assistant-controls">
+          <label>
+            <span>Question</span>
+            <textarea id="household-question" rows="3" placeholder="What happened on January 12?" aria-label="Household question">{{ guide_question }}</textarea>
+          </label>
+          <label>
+            <span>Date, if relevant</span>
+            <input id="household-question-date" type="date" aria-label="Question date" value="{{ guide_date }}">
+          </label>
+          <div class="assistant-actions">
+            <button type="button" class="button-secondary" id="household-speak">Speak</button>
+            <button type="button" id="household-ask">Ask</button>
+            <button type="button" class="button-secondary" id="household-stop-speaking" hidden>Stop reading</button>
           </div>
-        {% else %}
-          <div class="empty-note">
-            Add the biggest loads on the Inventory page so this check has something real to compare the meter against.
-          </div>
-        {% endif %}
+        </div>
+        <p class="plain-note" id="household-speech-status" role="status"></p>
+        <div class="assistant-answer" id="household-answer" aria-live="polite">Your answer will appear here.</div>
+        <div class="assistant-history" id="household-assistant-history" hidden></div>
       </section>
 
       {% endif %}
 
-      {% if view == 'overview' and analysis.load_overview.top_loads %}
-        <section class="section-block">
-          <div class="section-header">
-            <div>
-              <p class="section-kicker">Inventory</p>
-              <h2>Largest tracked loads</h2>
-            </div>
-          </div>
-          <div class="top-load-list">
-            {% for item in analysis.load_overview.top_loads %}
-              <article class="load-focus-item">
-                <div>
-                  <strong>{{ item.label }}</strong>
-                  <p class="plain-note">{{ item.quantity }} &times; {{ item.watts_each }} W{% if item.notes %} &middot; {{ item.notes }}{% endif %}</p>
-                </div>
-                <span>{{ item.total_watts }} W</span>
-              </article>
-            {% endfor %}
-          </div>
-        </section>
-      {% endif %}
     </div>
   </div>
 
