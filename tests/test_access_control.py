@@ -5,6 +5,7 @@ import socket
 import pytest
 
 import app
+import commission_review
 from types import SimpleNamespace
 
 from tests.test_app import (
@@ -36,12 +37,14 @@ def sc_account(account_number, email=None):
     return account
 
 
-def commission_sign_in(client):
+def commission_sign_in(client, approve=True):
     bootstrap_staff()
     email_token_sign_in(client, COMMISSION_EMAIL)
     staff_user = app.get_staff_user_by_email(COMMISSION_EMAIL)
     assert staff_user is not None
     assert app.get_staff_commission_access(int(staff_user["id"])) is not None
+    if approve:
+        commission_review.approve(app, int(staff_user["id"]), by_email="owner@example.com")
     return staff_user
 
 
@@ -191,7 +194,8 @@ def test_commission_user_cannot_download_reports_or_list_files_outside_jurisdict
     client = app.web_app.test_client()
     commission_sign_in(client)
 
-    assert client.get(f"/reports/{nc_report.name}").status_code == 200
+    # A reviewer reads the report pages; files are not handed over, whichever home they belong to.
+    assert client.get(f"/reports/{nc_report.name}").status_code == 404
     assert client.get(f"/reports/{sc_report.name}").status_code == 404
     assert client.get("/api/files").status_code == 403
 
@@ -203,9 +207,14 @@ def test_commission_user_cannot_open_an_unassigned_account(tmp_path, monkeypatch
     client = app.web_app.test_client()
     commission_sign_in(client)
 
-    for path in ("/account", "/people", "/utility", "/inventory", "/history"):
+    for path in ("/account", "/inventory"):
         response = client.get(path, query_string={"account_number": "acct-sc-only"})
         assert response.status_code == 200
+        assert b"1100 Gervais" not in response.data
+    # People, the utility connection and uploads are closed to reviewers for every home.
+    for path in ("/people", "/utility", "/history"):
+        response = client.get(path, query_string={"account_number": "acct-sc-only"})
+        assert response.status_code == 403
         assert b"1100 Gervais" not in response.data
 
     response = client.get("/account", query_string={"account_number": "brand-new-account"})

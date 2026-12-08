@@ -4,7 +4,7 @@
   <main class="app-layout section-page">
     {% if commission_organizations %}
     <section class="section-block">
-      <div class="section-header"><div><p class="section-kicker">Commission view</p><h2>See what a commission sees</h2><p class="plain-note">Preview the review desk exactly as a commission reviewer sees it: only accounts in that commission's jurisdiction, read-only, with no staff or admin tools. Starting and ending a preview is recorded in the audit history.</p></div></div>
+      <div class="section-header"><div><p class="section-kicker">Commission view</p><h2>See what a commission sees</h2><p class="plain-note">Preview the review desk exactly as a commission reviewer sees it: only homes in that commission's state, read-only, with no staff or admin tools. Starting and ending a preview is recorded in the audit history.</p></div></div>
       <form class="account-form" action="{{ url_for('start_commission_preview') }}" method="post">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
         <div class="field-grid">
@@ -22,5 +22,87 @@
     {% else %}
     <section class="section-block"><h2>Commission preview</h2><p class="plain-note">No commissions are set up yet.</p></section>
     {% endif %}
+
+    <section class="section-block">
+      <div class="section-header"><div><h2>Reviewers</h2><p class="plain-note">A person with an email address at a listed commission domain can sign in and ask. They see nothing until you approve them here, and after that every home whose service address is in their commission's state. Approve someone only when you are satisfied they work for that commission.</p></div></div>
+      {% if reviewers %}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Person</th><th>Commission</th><th>Asked</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+              {% for reviewer in reviewers %}
+                <tr>
+                  <td><strong>{{ reviewer.full_name }}</strong><br><small>{{ reviewer.email }}</small></td>
+                  <td>{{ reviewer.commission_name }}</td>
+                  <td>{{ (reviewer.asked_at or "")[:10] }}</td>
+                  <td>{% if reviewer.approved_at %}Approved {{ reviewer.approved_at[:10] }}{% if reviewer.approved_by %} by {{ reviewer.approved_by }}{% endif %}{% else %}<strong>Waiting for you</strong>{% endif %}</td>
+                  <td>
+                    <form action="{{ url_for('decide_commission_reviewer', reviewer_id=reviewer.id) }}" method="post">
+                      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                      {% if reviewer.approved_at %}
+                        <input type="hidden" name="action" value="withdraw">
+                        <button type="submit" class="button-secondary button-small">Take back approval</button>
+                      {% else %}
+                        <input type="hidden" name="action" value="approve">
+                        <button type="submit" class="button-small">Approve</button>
+                      {% endif %}
+                    </form>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="plain-note">Nobody has asked yet.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block" id="review-history">
+      <div class="section-header"><div><h2>Review history</h2><p class="plain-note">Every page a reviewer opened or was refused, newest first: who, for which commission, which home, which page, the dates asked for and what happened. The same entries are in the signed <a href="{{ url_for('audit_page', action='commission.review') }}">audit record</a>, which holds the full list.</p></div></div>
+      {% if review_history %}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>When</th><th>Reviewer</th><th>Commission</th><th>Home</th><th>Page</th><th>Dates</th><th>Outcome</th></tr></thead>
+            <tbody>
+              {% for event in review_history %}
+                <tr>
+                  <td>{{ event.occurred_at[:19]|replace("T", " ") }}</td>
+                  <td>{{ event.metadata.reviewer }}</td>
+                  <td>{{ event.metadata.commission }}</td>
+                  <td>{{ event.metadata.account or "None named" }}{% if event.metadata.homes and event.metadata.homes|length > 1 %}<br><small>with {{ event.metadata.homes|reject("equalto", event.metadata.account)|join(", ") }}</small>{% endif %}{% if event.metadata.asked_for %}<br><small>asked for {{ event.metadata.asked_for }}</small>{% endif %}</td>
+                  <td>{{ event.metadata.path }}{% if event.metadata.method != "GET" %} <small>({{ event.metadata.method }})</small>{% endif %}</td>
+                  <td>{% if event.metadata.from %}{{ event.metadata.from }}{% if event.metadata.to != event.metadata.from %} to {{ event.metadata.to }}{% endif %}{% else %}<small>None named</small>{% endif %}</td>
+                  <td>{% if event.metadata.outcome == "shown" %}Shown{% else %}<strong>{{ event.metadata.outcome|capitalize }}</strong>{% endif %}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="plain-note">No reviewer has opened anything yet.</p>
+      {% endif %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><h2>Commission directory</h2><p class="plain-note">One body per state and the District of Columbia. A home can be read by the one for the state in its service address. "Can ask to review" lists the email domains that let a person ask; it is filled in only where the agency's own mail domain was confirmed on its website.</p></div></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>State</th><th>Commission</th><th>Can ask to review</th><th class="num">Homes in state</th><th class="num">Reviewers</th><th>Checked</th></tr></thead>
+          <tbody>
+            {% for entry in directory %}
+              <tr>
+                <td>{{ entry.jurisdiction_code }}</td>
+                <td><a href="{{ entry.website }}" rel="noopener noreferrer" target="_blank">{{ entry.name }}</a>{% if entry.note %}<br><small>{{ entry.note }}</small>{% endif %}</td>
+                <td>{% if entry.domains %}{{ entry.domains|join(", ") }}{% else %}<small>{{ entry.mail_note or "No mail domain confirmed yet." }}</small>{% endif %}</td>
+                <td class="num">{{ entry.homes }}</td>
+                <td class="num">{{ entry.reviewers }}</td>
+                <td><a href="{{ entry.source_url }}" rel="noopener noreferrer" target="_blank">{{ entry.verified_on }}</a></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
   </main>
 {% endblock %}

@@ -5,8 +5,16 @@
     <section class="section-block auth-block">
       <div class="section-header">
         <div>
-          <p class="section-kicker">Home account</p>
-          {% if has_disabled_account %}
+          <p class="section-kicker">{% if commission_wait is defined and commission_wait %}Commission review{% else %}Home account{% endif %}</p>
+          {% if commission_wait is defined and commission_wait %}
+            {% if not commission_wait.approved %}
+              <h2>Your access is waiting for approval.</h2>
+              <p class="plain-note">You signed in with an address at {{ commission_wait.name }}. A person at Home Energy Watch confirms each reviewer before any home can be opened. Nothing more is needed from you; sign in again once you hear back.</p>
+            {% else %}
+              <h2>No home in {{ commission_wait.name }}'s state has an account here yet.</h2>
+              <p class="plain-note">A home appears here when its service address is in the state {{ commission_wait.name }} covers.</p>
+            {% endif %}
+          {% elif has_disabled_account %}
             <h2>This account has been disabled.</h2>
             <p class="plain-note">Contact support@homeenergywatch.com if you think this is a mistake.</p>
           {% else %}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block">
+      <div class="section-header">
+        <div>
+          <h2>Your state's utility commission can read this home</h2>
+          <p class="plain-note">Home Energy Watch lets the utility commission for a home's state read that home's record. Nothing is sent to the commission: approved reviewers sign in here and read. They cannot change anything.</p>
+        </div>
+      </div>
+
+      {% if not sharing.state %}
+        <p class="plain-note"><strong>We cannot tell which state this home is in, so no commission can read it.</strong>
+          {% if sharing.has_address %}The service address on file does not end with a state.{% else %}There is no service address on file.{% endif %}
+          Once the address on the <a href="{{ url_for('customer_account_page' if customer_mode else 'account_page', account_number=account.account_number) }}">home's profile</a> ends with a state (for example "Raleigh, NC 27601"), the commission for that state will be able to read this home and will be named here.</p>
+      {% elif not sharing.commissions %}
+        <p class="plain-note">No commission is listed for {{ sharing.state_name or sharing.state }}, so no commission can read this home.</p>
+      {% endif %}
+
+      {% for commission in sharing.commissions %}
+        <article class="sharing-card is-on">
+          <header>
+            <h3>{{ commission.name }}</h3>
+            <span class="pill">Can read this home</span>
+          </header>
+          <p class="plain-note">Covers {{ sharing.state_name or sharing.state }}, the state in this home's service address.{% if commission.website %} <a href="{{ commission.website }}" rel="noopener noreferrer" target="_blank">{{ commission.website }}</a>{% endif %}</p>
+          <p class="plain-note">
+            {% if commission.reviewer_count %}{{ commission.reviewer_count }} approved reviewer{{ "" if commission.reviewer_count == 1 else "s" }} at this commission can sign in.{% else %}Nobody at this commission has an approved sign-in yet, so no one there is looking.{% endif %}
+          </p>
+          {% if commission.coverage_note %}<p class="plain-note">{{ commission.coverage_note }}</p>{% endif %}
+        </article>
+      {% endfor %}
+    </section>
+
+    <section class="section-block">
+      <div class="section-header"><div><h2>What a reviewer sees</h2></div></div>
+      <div class="sharing-lists">
+        <div>
+          <h3>They can read</h3>
+          <ul>{% for line in visible %}<li>{{ line }}</li>{% endfor %}</ul>
+        </div>
+        <div>
+          <h3>They cannot see or do</h3>
+          <ul>{% for line in hidden %}<li>{{ line }}</li>{% endfor %}</ul>
+        </div>
+      </div>
+      <p class="plain-note">A reviewer can read and print what is on the screen. A commission reading this home is not a complaint and does not start a case; to do that, contact the commission directly.</p>
+      <p class="plain-note">Each reviewer is confirmed by Home Energy Watch before they can open any home. Every page a reviewer opens is recorded with who they are, the page, the dates and the time.</p>
+    </section>
+  </main>
+{% endblock %}
