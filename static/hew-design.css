@@ -1786,6 +1786,20 @@ body.hew-app {
 .hew-app .fingerprint { font-size: 0.78rem; word-break: break-all; }
 .hew-app .report-link { white-space: nowrap; }
 
+/* Compact pill controls. Dropdowns in toolbars and headers, and buttons that are not part of a form
+   (section headers, toolbars, paging, report navigation), are small pills. The full-size button and
+   field are kept for filling in and sending a form. */
+.hew-app :is(.sort-field, .table-toolbar, .account-switcher, .section-header, .pagination-row, .report-nav) select {
+  width: auto; min-width: 0; min-height: 30px; height: 30px; padding: 0 30px 0 12px;
+  border-radius: var(--hew-radius-pill); font-size: 0.8rem; line-height: 1; background-position: right 10px center;
+}
+.hew-app :is(button, a.button-secondary, a.button-primary, a.button-link, span.button-secondary):not(form *):not(.sort-header):not(.filter-chip):not(.day-select):not(.note-marker):not(.hew-btn),
+.hew-app :is(.app-topbar, .account-switcher, .section-header, .table-toolbar, .pagination-row) :is(button, a.button-secondary, a.button-primary):not(.sort-header):not(.filter-chip),
+.hew-app .button-small {
+  min-height: 30px; padding: 0 14px; border-radius: var(--hew-radius-pill); font-size: 0.8rem; line-height: 1.2;
+}
+.hew-app .section-header :is(button, a.button-secondary, a.button-primary) { align-self: center; }
+
 /* The virtual breaker box: a main breaker over two columns of numbered slots. */
 .hew-app .panel-box { max-width: 520px; padding: 14px; border: 2px solid var(--hew-ink-2); border-radius: var(--hew-radius); background: #2b3936; }
 .hew-app .panel-main { display: grid; gap: 2px; justify-items: center; margin: 0 auto 12px; padding: 10px 14px; max-width: 300px;
