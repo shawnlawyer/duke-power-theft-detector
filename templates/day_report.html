@@ -9,7 +9,6 @@
     <section class="section-block report-head">
       <div class="section-header">
         <div>
-          <p class="section-kicker">Day report</p>
           <h2>{{ report.long_date }}</h2>
           <p class="plain-note">
             {{ account.display_name }} · account {{ account.account_number }}{% if account.energy_company %} · {{ account.energy_company }}{% endif %}{% if account.meter_value %} · meter {{ account.meter_value }}{% endif %}
@@ -298,17 +297,42 @@
       {% endif %}
     </section>
 
-    <section class="section-block">
-      <div class="section-header"><div><p class="section-kicker">Notes</p><h2>Notes written for this day</h2></div></div>
-      {% if report.notes %}
-        <ul class="report-list">
-          {% for note in report.notes %}
-            <li>{{ note.body }}<br><span class="plain-note">{{ note.author_label or "" }}{% if note.created_at %} · written {{ note.created_at[:10] }}{% endif %}</span></li>
-          {% endfor %}
-        </ul>
-      {% else %}
-        <p class="plain-note">No notes were written for this day.</p>
-      {% endif %}
+    <section class="section-block" id="day-notes">
+      <details class="report-fold">
+        <summary><span class="section-kicker">Notes</span> <strong>Notes for this day ({{ report.notes|length }})</strong></summary>
+        {% if report.notes %}
+          <ul class="report-list">
+            {% for note in report.notes %}
+              <li>{{ note.body }}<br><span class="plain-note">{{ note.author_label or "" }}{% if note.created_at %} · written {{ note.created_at[:10] }}{% endif %}</span></li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="plain-note">No notes were written for this day.</p>
+        {% endif %}
+        {% if can_add_note %}
+          <form class="notes-form" action="{{ url_for('create_account_note') }}" method="post">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <input type="hidden" name="note_date" value="{{ report.date }}">
+            <input type="hidden" name="return_to" value="{{ request.full_path }}">
+            <label>
+              <span>Add a note for this day</span>
+              <textarea name="body" rows="3" maxlength="2000" required></textarea>
+            </label>
+            <div class="button-row"><button type="submit">Save note</button></div>
+          </form>
+        {% endif %}
+        <p class="plain-note"><a class="inline-link" href="{{ url_for('customer_notes_page' if customer_mode else 'notes_page', account_number=account.account_number) }}">All notes for this home</a></p>
+      </details>
+    </section>
+
+    <section class="section-block" id="appliance-use">
+      <details class="report-fold">
+        <summary><span class="section-kicker">Inventory</span> <strong>Compare appliance use</strong></summary>
+        <p class="plain-note">Count what was switched on and set it against one meter reading from this day.</p>
+        {% include "_compare_appliance_use.html" %}
+        <script id="initial-day-detail" type="application/json">{{ {"date": report.date, "series": {"current": report.detail.series.current}}|tojson }}</script>
+      </details>
     </section>
 
     <section class="section-block report-record">

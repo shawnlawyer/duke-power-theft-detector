@@ -561,7 +561,8 @@
   const legendTarget = document.getElementById("detail-legend");
   const headingTarget = document.getElementById("detail-heading");
   const subheadingTarget = document.getElementById("detail-subheading");
-  const dayButtons = Array.from(document.querySelectorAll(".day-select"));
+  // Day names are plain links to each day's report. Only an inspector on the page loads a day in place.
+  const dayButtons = root ? Array.from(document.querySelectorAll("button.day-select")) : [];
   const dayRows = Array.from(document.querySelectorAll(".day-row"));
   const dayTableBody = document.querySelector("[data-day-table-body]");
   const dayFilterButtons = Array.from(document.querySelectorAll("[data-day-filter]"));
@@ -1495,6 +1496,10 @@
 
   if (root) {
     renderDetail(initialDetail);
+  } else if (initialDetail) {
+    // A day's own page: no inspector to draw, but its readings feed "Compare appliance use".
+    currentDetail = initialDetail;
+    populateLoadTestIntervals(initialDetail);
   }
   renderSpikeIntervals();
   applyDayExplorerState();

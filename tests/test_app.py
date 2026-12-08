@@ -5260,10 +5260,12 @@ def test_review_dashboard_renders_note_markers_and_modal_shell(tmp_path, monkeyp
     response = client.get("/days", query_string={"account_number": "acct-1"})
 
     assert response.status_code == 200
-    assert b'id="detail-note-button"' in response.data
+    # The day table marks the day; its notes open on a click, not out in the open.
     assert b'data-note-date="2024-01-01"' in response.data
     assert b'id="note-modal"' in response.data
-    assert b"Heaviest hours" in client.get("/", query_string={"account_number": "acct-1"}).data
+    assert b'id="detail-note-button"' not in response.data and b"notes-block" not in response.data
+    assert b"Heaviest hours" in client.get("/hourly", query_string={"account_number": "acct-1"}).data
+    assert b"Heaviest hours" not in client.get("/", query_string={"account_number": "acct-1"}).data
 
 
 def test_history_page_offers_saved_history_date_comparison(tmp_path, monkeypatch):
@@ -5601,9 +5603,11 @@ def test_web_routes_render_and_analyze(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert b"Last import" in response.data
     days = client.get("/days", query_string={"account_number": "acct-1"}).data
-    assert b"Day inspector" in days
-    assert b"Pick a day in the table to load its curve" in days
-    assert b"All-on check" in days
+    # The daily report is the list of days; each day opens its own report.
+    assert b"Day inspector" not in days and b"All-on check" not in days
+    assert b"Open a day to see its full report" in days
+    day_page = client.get("/day-report", query_string={"account_number": "acct-1", "date": "2024-01-01"}).data
+    assert b"Compare appliance use" in day_page and b"Notes for this day" in day_page
     assert b"Spike intervals" in client.get("/alerts", query_string={"account_number": "acct-1"}).data
     assert b"Download CSV" in response.data
     assert b"Download JSON" in response.data
@@ -5708,9 +5712,13 @@ def test_index_shows_latest_analysis_for_the_account_with_readings(tmp_path, mon
 
     assert home.status_code == 200
     assert b"Commission Review" in home.data
-    assert b"Median kilowatts by hour" in home.data
-    assert b"What the current rules picked out" in client.get("/alerts").data
-    assert b"Day inspector" in client.get("/days").data
+    # The overview is statistics and the rule read-out; the rest have their own pages.
+    assert b"What the current rules picked out" in home.data and b"dashboard-links" in home.data
+    assert b"Median kilowatts by hour" not in home.data and b"Upload more history" not in home.data
+    assert b"What the current rules picked out" not in client.get("/alerts").data
+    assert b"Interval-level jumps" in client.get("/alerts").data
+    assert b"Reading this chart" in client.get("/hourly").data
+    assert b"data-day-table-body" in client.get("/days").data
 
 
 def test_commissioner_can_invite_staff(tmp_path, monkeypatch):
@@ -6137,8 +6145,11 @@ def test_history_page_is_not_tied_to_one_utility(tmp_path, monkeypatch):
     assert document.xpath('//a[contains(@href, "/customer/get-history?account_number=acct-x")]')
     guide = lxml_html.fromstring(client.get("/customer/get-history", query_string={"account_number": "acct-x"}).data)
     assert guide.xpath('//*[@data-selected-utility]/@data-selected-utility') == ["xcel"]
-    assert document.xpath('//select[@name="tz"]/option[@value="America/Denver"]')
-    assert not document.xpath('//input[@name="tz"]')
+    # The upload page is for the file. The time zone and the other rules have their own page.
+    assert not document.xpath('//select[@name="tz"]') and not document.xpath('//input[@name="tz"]')
+    assert b"Alert rules" not in lxml_html.tostring(document.xpath('//section[@id="history-import"]')[0])
+    rules = lxml_html.fromstring(client.get("/alert-rules", query_string={"account_number": "acct-x"}).data)
+    assert rules.xpath('//select[@name="tz"]/option[@value="America/Denver"]')
 
 
 def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
@@ -6151,9 +6162,11 @@ def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
     client = app.web_app.test_client()
     customer_sign_in(client)
     pages = {
-        "/customer": b"Median kilowatts by hour",
+        "/customer": b"dashboard-links",
         "/customer/alerts": b"Interval-level jumps",
-        "/customer/days": b"Day inspector",
+        "/customer/days": b"data-day-table-body",
+        "/customer/hourly": b"Reading this chart",
+        "/customer/home-setup": b"Tell us what is in the house",
         "/customer/ask": b"Ask what happened",
         "/customer/compare": b"data-range-picker",
         "/customer/history": b'name="xml_file"',
@@ -6172,9 +6185,16 @@ def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
     assert b"Interval-level jumps" not in days
     owner = app.get_customer_user_by_email("owner@example.com")
     app.add_customer_account_note("acct-1", owner, "2024-01-01", "Space heater in the garage overnight")
-    days_document = lxml_html.fromstring(client.get("/customer/days", query_string={"account_number": "acct-1"}).data)
-    assert "Space heater in the garage overnight" in days_document.xpath('string(//*[@id="day-notes"])')
-    assert days_document.xpath('//*[@id="day-notes"]//form[contains(@class, "notes-form")]//input[@name="return_to" and starts-with(@value, "/customer/days")]')
+    # A day's notes are on that day's own page, behind a click; every note is on the Notes page.
+    days_page = lxml_html.fromstring(client.get("/customer/days", query_string={"account_number": "acct-1"}).data)
+    assert not days_page.xpath('//*[@id="day-notes"]') and not days_page.xpath('//*[contains(@class, "notes-block")]')
+    day_page = lxml_html.fromstring(client.get("/day-report", query_string={"account_number": "acct-1", "date": "2024-01-01"}).data)
+    assert "Space heater in the garage overnight" in day_page.xpath('string(//*[@id="day-notes"]//details)')
+    assert not day_page.xpath('//*[@id="day-notes"]//details[@open]')
+    assert b"Space heater in the garage overnight" in client.get("/customer/notes", query_string={"account_number": "acct-1"}).data
+    # A note added from a day's page comes back to that day.
+    assert day_page.xpath('//*[@id="day-notes"]//form[contains(@class, "notes-form")]//input[@name="return_to" and starts-with(@value, "/day-report")]')
+    assert day_page.xpath('//*[@id="day-notes"]//form//input[@name="note_date" and @value="2024-01-01"]')
     compare = lxml_html.fromstring(client.get("/customer/compare", query_string={"account_number": "acct-1"}).data)
     picker = compare.xpath('//*[@data-range-picker]')[0]
     assert picker.get("data-min") and picker.get("data-max") and picker.get("data-min") <= picker.get("data-max")

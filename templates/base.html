@@ -47,8 +47,9 @@
             {% if staff_user %}
               <p class="app-nav-group">Usage</p>
               {{ nav_link('index', 'bars', 'Overview', 'Summary') }}
-              {{ nav_link('alerts_page', 'alert', 'Alerts', 'Flags') }}
-              {{ nav_link('days_page', 'calendar', 'Daily report', 'By date') }}
+              {{ nav_link('alerts_page', 'alert', 'Spike intervals', 'Flagged jumps') }}
+              {{ nav_link('days_page', 'calendar', 'Daily report', 'By date', ['day_report_page']) }}
+              {{ nav_link('hourly_page', 'clock', 'Hourly pattern', 'Typical day') }}
               {{ nav_link('compare_page', 'compare', 'Compare', 'Two periods') }}
               {{ nav_link('ask_page', 'search', 'Ask', 'Household') }}
               {{ nav_link('whats_normal_page', 'home', "What's normal", 'Typical homes') }}
@@ -61,8 +62,10 @@
                 {{ nav_link('account_page', 'home', 'Customer', 'Profile') }}
                 {{ nav_link('people_page', 'users', 'People', 'Access') }}
                 {{ nav_link('utility_page', 'plug', 'Utility', 'Connection') }}
+                {{ nav_link('home_setup_page', 'home', "What's in the house", 'Describe it') }}
                 {{ nav_link('inventory_page', 'fan', 'Inventory', 'Loads') }}
                 {{ nav_link('breaker_box_page', 'plug', 'Breaker box', 'Panel') }}
+                {{ nav_link('alert_rules_page', 'alert', 'Alert rules', 'What gets flagged') }}
                 {% if staff_user.role in staff_admin_roles %}
                   <p class="app-nav-group">Admin</p>
                   {{ nav_link('staff_page', 'users', 'Team', 'Staff access', account=false) }}
@@ -81,8 +84,9 @@
             {% else %}
               <p class="app-nav-group">Usage</p>
               {{ nav_link('customer_dashboard', 'bars', 'Overview', 'Summary') }}
-              {{ nav_link('customer_alerts_page', 'alert', 'Alerts', 'Flags') }}
-              {{ nav_link('customer_days_page', 'calendar', 'Daily report', 'By date') }}
+              {{ nav_link('customer_alerts_page', 'alert', 'Spike intervals', 'Flagged jumps') }}
+              {{ nav_link('customer_days_page', 'calendar', 'Daily report', 'By date', ['day_report_page']) }}
+              {{ nav_link('customer_hourly_page', 'clock', 'Hourly pattern', 'Typical day') }}
               {{ nav_link('customer_compare_page', 'compare', 'Compare', 'Two periods') }}
               {{ nav_link('customer_ask_page', 'search', 'Ask', 'Your home') }}
               {{ nav_link('whats_normal_page', 'home', "What's normal", 'Typical homes') }}
@@ -93,8 +97,10 @@
               <p class="app-nav-group">Setup</p>
               {{ nav_link('customer_account_page', 'home', 'Account', 'Profile') }}
               {{ nav_link('customer_utility_page', 'plug', 'Utility', 'Connection') }}
+              {{ nav_link('customer_home_setup_page', 'home', "What's in your house", 'Describe it') }}
               {{ nav_link('customer_inventory_page', 'fan', 'Inventory', 'Loads') }}
               {{ nav_link('breaker_box_page', 'plug', 'Breaker box', 'Panel') }}
+              {{ nav_link('alert_rules_page', 'alert', 'Alert rules', 'What gets flagged') }}
               {{ nav_link('customer_admin_page', 'settings', 'Administration', 'Access') }}
               <p class="app-nav-group">Account</p>
               {{ nav_link('customer_data_requests_page', 'download', 'My data', 'Exports', ['request_account_deletion', 'cancel_account_deletion'], account=false) }}

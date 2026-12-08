@@ -336,8 +336,10 @@ def test_whats_normal_shows_the_survey_figures_their_source_and_this_home(home):
     text = text_of(response)
 
     assert response.status_code == 200
-    assert "1 19.7 kWh 599 kWh 7,184 kWh" in text and "6 or more 40.4 kWh 1,228 kWh 14,730 kWh" in text
-    assert "2 This home 29.2 kWh" in text                                 # Two people were entered for this home.
+    assert "1 person 19.7 kWh 599 kWh 7,184 kWh" in text and "6 or more people 40.4 kWh 1,228 kWh 14,730 kWh" in text
+    assert "2 people This home 29.2 kWh" in text                          # Two people were entered for this home.
+    assert "a home with 2 people typically uses about 29.2 kWh in a day" in text
+    assert "Average U.S. home, any number of people 28.9 kWh" in text and "All homes" not in text
     assert "Single-family detached house 34.0 kWh 12,402 kWh" in text and "Louisiana at 14,774 kWh" in text and "Hawaii at 6,178 kWh" in text
     assert day_insight.TYPICAL_SOURCE in text and day_insight.STATE_SOURCE in text
     assert "Average day here 16.9 kWh" in text and "15 days, 2024-02-01 to 2024-03-01" in text and "Highest day here 45.6 kWh" in text

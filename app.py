@@ -69,6 +69,7 @@ from werkzeug.utils import secure_filename
 
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
+import alert_rules
 import breaker_box
 import day_insight
 import day_report
@@ -1186,6 +1187,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     usage_alerts.ensure_tables(sys.modules[__name__], conn)
     day_insight.ensure_tables(sys.modules[__name__], conn)
     breaker_box.ensure_tables(sys.modules[__name__], conn)
+    alert_rules.ensure_tables(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -3933,7 +3935,7 @@ def build_household_question_context(account_number: str, question: str, target_
         "estimate": estimate,
     }
     if target_date:
-        settings = parse_settings({})
+        settings = alert_rules.for_account(sys.modules[__name__], account_number)
         df, summary, baseline, alert_events = analyze_history_store(
             account_number=account_number,
             tz_name=settings["tz"],
@@ -15958,7 +15960,6 @@ def create_web_app() -> Flask:
 
     def build_staff_account_context(page_title: str, setup_section: str | None = None) -> dict[str, object]:
         ensure_data_dirs()
-        defaults = build_settings_defaults()
         account_number = request.args.get("account_number")
         account_search = request.args.get("account_search")
         account_page_number = parse_positive_int(request.args.get("account_page"), default=1)
@@ -15977,6 +15978,8 @@ def create_web_app() -> Flask:
         scaffold = build_account_scaffold(account_number, account_search, account_page_number)
         if commission_read_only:
             scaffold["accounts"] = commission_accounts
+        # The rules saved for the home being shown, not one standard set for every home.
+        defaults = alert_rules.for_account(sys.modules[__name__], scaffold["account"]["account_number"])
         return {
             "defaults": defaults,
             "analysis": None,
@@ -16214,7 +16217,6 @@ def create_web_app() -> Flask:
         page_title: str = "Your energy history",
     ):
         ensure_data_dirs()
-        defaults = build_settings_defaults()
         account_number = request.args.get("account_number")
         account_search = request.args.get("account_search")
         account_page_number = parse_positive_int(request.args.get("account_page"), default=1)
@@ -16224,6 +16226,7 @@ def create_web_app() -> Flask:
 
         latest_analysis = None
         account = scaffold["account"]
+        defaults = alert_rules.for_account(sys.modules[__name__], account["account_number"])
         try:
             df, summary, baseline, alert_events = analyze_history_store(
                 account_number=account["account_number"],
@@ -17120,7 +17123,21 @@ def create_web_app() -> Flask:
         customer_user = require_customer_user()
         if not isinstance(customer_user, dict):
             return customer_user
-        return render_customer_dashboard(customer_user, "alerts", "Alerts")
+        return render_customer_dashboard(customer_user, "spikes", "Spike intervals")
+
+    @app.get("/customer/home-setup")
+    def customer_home_setup_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_dashboard(customer_user, "setup", "What's in your house")
+
+    @app.get("/customer/hourly")
+    def customer_hourly_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_dashboard(customer_user, "hourly", "Hourly pattern")
 
     @app.get("/customer/days")
     def customer_days_page():
@@ -18343,7 +18360,21 @@ def create_web_app() -> Flask:
         staff_user = require_staff_user()
         if not isinstance(staff_user, dict):
             return staff_user
-        return render_staff_review(staff_user, "alerts", "Alerts")
+        return render_staff_review(staff_user, "spikes", "Spike intervals")
+
+    @app.get("/home-setup")
+    def home_setup_page():
+        staff_user = require_staff_user()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_staff_review(staff_user, "setup", "What's in the house")
+
+    @app.get("/hourly")
+    def hourly_page():
+        staff_user = require_staff_user()
+        if not isinstance(staff_user, dict):
+            return staff_user
+        return render_staff_review(staff_user, "hourly", "Hourly pattern")
 
     @app.get("/days")
     def days_page():
@@ -18382,7 +18413,6 @@ def create_web_app() -> Flask:
 
     def render_staff_review(staff_user: dict[str, object], view: str, page_title: str):
         ensure_data_dirs()
-        defaults = build_settings_defaults()
         account_number = request.args.get("account_number")
         account_search = request.args.get("account_search")
         account_page_number = parse_positive_int(request.args.get("account_page"), default=1)
@@ -18397,6 +18427,8 @@ def create_web_app() -> Flask:
         scaffold = build_account_scaffold(account_number, account_search, account_page_number)
         if commission_read_only:
             scaffold["accounts"] = commission_accounts
+        # The rules saved for the home being shown, not one standard set for every home.
+        defaults = alert_rules.for_account(sys.modules[__name__], scaffold["account"]["account_number"])
         latest_analysis = None
         try:
             _, latest_analysis = build_account_view(scaffold["account"]["account_number"], defaults)
@@ -19477,7 +19509,7 @@ def create_web_app() -> Flask:
         if account is None:
             abort(404)
         try:
-            settings = parse_settings(request.args)
+            settings = alert_rules.for_account(sys.modules[__name__], account["account_number"], request.args)
         except ValueError as exc:
             flash(str(exc))
             return redirect(url_for(days_endpoint, account_number=account["account_number"]))
@@ -19502,10 +19534,49 @@ def create_web_app() -> Flask:
             customer_mode=customer_mode,
             commission_read_only=actor["kind"] == "commission",
             days_endpoint=days_endpoint,
+            load_items=list_load_items(account["account_number"]),
+            can_add_note=customer_mode and actor["account_access"]["access_level"] == "Manager",
             can_label=(actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner")
             or (customer_mode and actor["account_access"]["access_level"] == "Manager"),
             label_kinds=day_insight.LABEL_KINDS,
             page_title="Day report",
+        )
+
+    @app.route("/alert-rules", methods=["GET", "POST"])
+    def alert_rules_page():
+        """The rules that decide what gets flagged for this home, kept with the home."""
+        account_number = request.values.get("account_number")
+        actor = require_account_actor(account_number, write=request.method == "POST")
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        customer_mode = actor["kind"] == "customer"
+        if request.method == "POST":
+            try:
+                if request.form.get("action") == "reset":
+                    alert_rules.reset(sys.modules[__name__], account)
+                    flash("This home is back on the standard rules.")
+                else:
+                    alert_rules.save(sys.modules[__name__], account, request.form)
+                    flash("Rules saved. Every page for this home now uses them.")
+                record_actor_event(actor, "account.alert_rules_saved", account_number=account["account_number"], target_type="account", target_id=account["account_number"])
+            except ValueError as exc:
+                flash(str(exc))
+            return redirect(url_for("alert_rules_page", account_number=account["account_number"]))
+        return render_template(
+            "alert_rules.html",
+            rules=alert_rules.for_account(sys.modules[__name__], account["account_number"]),
+            uses_own_rules=bool(alert_rules.saved(sys.modules[__name__], account["account_number"])),
+            standard=build_settings_defaults(),
+            account=account,
+            active_account_number=account["account_number"],
+            customer_mode=customer_mode,
+            commission_read_only=actor["kind"] == "commission",
+            can_edit=(actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner")
+            or (customer_mode and actor["account_access"]["access_level"] == "Manager"),
+            page_title="Alert rules",
         )
 
     def breaker_box_actor(write: bool = False):
@@ -19635,7 +19706,7 @@ def create_web_app() -> Flask:
         profile = load_household_profile(account["account_number"])
         own = None
         try:
-            settings = parse_settings(request.args)
+            settings = alert_rules.for_account(sys.modules[__name__], account["account_number"], request.args)
             _frame, summary, _baseline, _events = analyze_history_store(
                 account_number=account["account_number"], tz_name=settings["tz"], night_start_str=settings["night_start"],
                 night_end_str=settings["night_end"], min_night_kw=settings["min_night_kw"],
@@ -19674,7 +19745,7 @@ def create_web_app() -> Flask:
         if not isinstance(actor, dict):
             return actor
         try:
-            settings = parse_settings(request.args)
+            settings = alert_rules.for_account(sys.modules[__name__], request.args.get("account_number"), request.args)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         account = open_account(request.args.get("account_number"))
@@ -20553,7 +20624,7 @@ def create_web_app() -> Flask:
         if not isinstance(actor, dict):
             return actor
         try:
-            settings = parse_settings(request.form)
+            settings = alert_rules.for_account(sys.modules[__name__], account_number, request.form)
         except ValueError as exc:
             flash(str(exc))
             return redirect_back_or_account(account_number)

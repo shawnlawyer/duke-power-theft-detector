@@ -6,7 +6,6 @@
     <section class="section-block auth-block">
       <div class="section-header">
         <div>
-          <p class="section-kicker">Accounts</p>
           {% if missing %}
             <h2>That account is not on file.</h2>
             <p class="plain-note">No electric account with that number has been saved, and nothing was created.{% if has_accounts %} <a class="inline-link" href="{{ url_for('index') }}">Open the accounts that are on file</a>.{% endif %}</p>

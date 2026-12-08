@@ -40,6 +40,7 @@ ACCOUNT_TABLES = (
     "account_equipment_history",
     "household_assistant_interactions",
     "day_labels",
+    "account_alert_rules",
     "panel_breaker_loads",
     "panel_breakers",
     "electrical_panels",
