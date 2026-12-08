@@ -5264,8 +5264,8 @@ def test_review_dashboard_renders_note_markers_and_modal_shell(tmp_path, monkeyp
     assert b'data-note-date="2024-01-01"' in response.data
     assert b'id="note-modal"' in response.data
     assert b'id="detail-note-button"' not in response.data and b"notes-block" not in response.data
-    assert b"Heaviest hours" in client.get("/hourly", query_string={"account_number": "acct-1"}).data
-    assert b"Heaviest hours" not in client.get("/", query_string={"account_number": "acct-1"}).data
+    assert b"Highest typical use:" in client.get("/hourly", query_string={"account_number": "acct-1"}).data
+    assert b"Highest typical use:" not in client.get("/", query_string={"account_number": "acct-1"}).data
 
 
 def test_history_page_offers_saved_history_date_comparison(tmp_path, monkeypatch):
