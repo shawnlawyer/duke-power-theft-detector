@@ -123,7 +123,8 @@ def test_the_night_hours_marked_follow_the_account_rules(pages):
 
 
 @pytest.mark.parametrize("ask, setup, who", [("/ask", "/home-setup", "staff"), ("/customer/ask", "/customer/home-setup", "customer")])
-def test_describing_the_house_is_separate_from_asking_about_it(pages, ask, setup, who):
+def test_describing_the_house_is_separate_from_asking_about_it(pages, ask, setup, who, monkeypatch):
+    monkeypatch.setenv("POWER_HOUSEHOLD_GUIDE", "1")       # Only reachable when switched back on.
     _doc, asking = pages(ask, who)
     document, describing = pages(setup, who)
 
@@ -141,6 +142,6 @@ def test_all_notes_live_on_the_notes_page(pages):
 def test_the_menu_names_each_page(pages):
     document, _html = pages("/")
     labels = [label.strip() for label in document.xpath('//nav[@aria-label="Main menu"]//a/span/text()')]
-    for name in ("Overview", "Spike intervals", "Daily", "Weekly", "Monthly", "Yearly", "Household Guide", "Hourly pattern", "Notes", "What's in the house", "Inventory", "Breaker box"):
+    for name in ("Overview", "Spike intervals", "Daily", "Weekly", "Monthly", "Yearly", "Hourly pattern", "Notes", "What's in the house", "Inventory", "Breaker box"):
         assert name in labels, name
-    assert "Alerts" not in labels and "Ask" not in labels
+    assert "Alerts" not in labels and "Ask" not in labels and "Household Guide" not in labels

@@ -5,7 +5,7 @@
     <div class="breaker{{ ' double' if cell.breaker.poles == 2 else '' }}{{ ' over' if cell.breaker.over else '' }}" id="breaker-{{ cell.breaker.id }}">
       <span class="breaker-slot">{{ cell.breaker.slot_label }}</span>
       <span class="breaker-amps">{{ cell.breaker.amps }}</span>
-      <span class="breaker-label">{{ cell.breaker.label }}</span>
+      <span class="breaker-label">{{ cell.breaker.label if cell.breaker.labelled else "" }}</span>
     </div>
   {% elif not cell.breaker %}
     <div class="breaker empty"><span class="breaker-slot">{{ cell.slot }}</span><span class="breaker-label">Empty</span></div>
@@ -58,7 +58,7 @@
             <h3>Add a breaker</h3>
             <div class="field-grid">
               <label>
-                <span>Slot</span>
+                <span>Starting slot</span>
                 <select name="slot" required>
                   {% for slot in panel.free_slots %}<option value="{{ slot }}">{{ slot }} ({{ "left" if slot % 2 else "right" }})</option>{% endfor %}
                 </select>
@@ -70,14 +70,14 @@
                 </select>
               </label>
               <label>
-                <span>Single or double</span>
+                <span>Number of slots</span>
                 <select name="poles" required>
-                  <option value="1">Single (120 volts, one slot)</option>
-                  <option value="2">Double (240 volts, two slots)</option>
+                  <option value="1">One slot (single, 120 volts)</option>
+                  <option value="2">Two slots, this one and the one below it (double, 240 volts)</option>
                 </select>
               </label>
               <label>
-                <span>What it feeds</span>
+                <span>Circuit label (optional)</span>
                 <input type="text" name="label" maxlength="80" placeholder="Range, water heater, kitchen outlets">
               </label>
             </div>
@@ -98,12 +98,12 @@
       {% if panel.breakers %}
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Slot</th><th>What it feeds</th><th class="num">Size</th><th class="num">Can carry</th><th class="num">On the list</th><th>Inventory on this breaker</th>{% if can_edit %}<th></th>{% endif %}</tr></thead>
+            <thead><tr><th>Slot</th><th>Circuit label</th><th class="num">Size</th><th class="num">Can carry</th><th class="num">On the list</th><th>Inventory on this breaker</th>{% if can_edit %}<th></th>{% endif %}</tr></thead>
             <tbody>
               {% for breaker in panel.breakers %}
                 <tr>
                   <td>{{ breaker.slot_label }}</td>
-                  <td><strong>{{ breaker.label }}</strong></td>
+                  <td>{% if breaker.labelled %}<strong>{{ breaker.label }}</strong>{% else %}<span class="plain-note">No label</span>{% endif %}</td>
                   <td class="num">{{ breaker.amps }} A {{ breaker.kind|lower }}</td>
                   <td class="num">{{ breaker.capacity_kw }} kW</td>
                   <td class="num">{% if breaker.loads %}{{ breaker.listed_kw }} kW{% if breaker.over %} <span class="pill warning">Over</span>{% endif %}{% else %}-{% endif %}</td>

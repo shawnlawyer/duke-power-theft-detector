@@ -3938,6 +3938,12 @@ def list_household_assistant_interactions(account_number: str | None = None) -> 
     return [dict(row) for row in rows]
 
 
+def household_guide_enabled() -> bool:
+    """The Household Guide is switched off for now. Its page, links and API stay out of reach until
+    POWER_HOUSEHOLD_GUIDE is set; nothing it saved is removed."""
+    return (os.getenv("POWER_HOUSEHOLD_GUIDE") or "").strip().lower() in {"1", "true", "yes"}
+
+
 def invoke_bedrock_household_assistant(context: dict[str, object]) -> str | None:
     if not bedrock_enabled() or boto3 is None:
         return None
@@ -16198,6 +16204,7 @@ def create_web_app() -> Flask:
             "staff_admin_roles": STAFF_ADMIN_ROLES,
             "commission_preview": layout_commission if layout_commission and layout_commission.get("preview") else None,
             "commission_reviewer": layout_commission is not None,
+            "household_guide": household_guide_enabled(),
             "commission_organizations": (
                 list_commission_organizations()
                 if layout_staff_user is not None and layout_staff_user.get("role") in STAFF_ADMIN_ROLES and layout_commission is None
@@ -17186,6 +17193,8 @@ def create_web_app() -> Flask:
         customer_user = require_customer_user()
         if not isinstance(customer_user, dict):
             return customer_user
+        if not household_guide_enabled():
+            return redirect(url_for("customer_dashboard", account_number=request.args.get("account_number")))
         return render_customer_dashboard(customer_user, "ask", "Household Guide")
 
     def render_customer_section(customer_user: dict[str, object], template: str, page_title: str):
@@ -18423,6 +18432,8 @@ def create_web_app() -> Flask:
         staff_user = require_staff_user()
         if not isinstance(staff_user, dict):
             return staff_user
+        if not household_guide_enabled():
+            return redirect(url_for("index", account_number=request.args.get("account_number")))
         return render_staff_review(staff_user, "ask", "Household Guide")
 
     @app.get("/compare")
@@ -20219,6 +20230,8 @@ def create_web_app() -> Flask:
 
     @app.post("/api/household-assistant")
     def api_household_assistant():
+        if not household_guide_enabled():
+            return jsonify({"error": "The Household Guide is not available."}), 404
         payload = request.get_json(silent=True) or {}
         account_number = payload.get("account_number")
         actor = require_account_actor(account_number, api=True)
@@ -20258,6 +20271,8 @@ def create_web_app() -> Flask:
 
     @app.get("/api/household-assistant/history")
     def api_household_assistant_history():
+        if not household_guide_enabled():
+            return jsonify({"error": "The Household Guide is not available."}), 404
         actor = require_account_actor(request.args.get("account_number"), api=True)
         if not isinstance(actor, dict):
             return actor

@@ -51,7 +51,7 @@
               {{ nav_link('alerts_page', 'alert', 'Spike intervals', 'Flagged jumps') }}
               {{ nav_link('hourly_page', 'clock', 'Hourly pattern', 'Typical day') }}
               {{ nav_link('whats_normal_page', 'home', "What's normal", 'Typical homes') }}
-              {% if not commission_reviewer|default(false) %}{{ nav_link('ask_page', 'search', 'Household Guide', 'Ask about the home') }}{% endif %}
+              {% if household_guide|default(false) and not commission_reviewer|default(false) %}{{ nav_link('ask_page', 'search', 'Household Guide', 'Ask about the home') }}{% endif %}
               <p class="app-nav-group">Reports</p>
               {{ nav_link('days_page', 'calendar', 'Daily', 'By date', ['day_report_page']) }}
               <a class="{% if request.endpoint == 'period_report_page' and request.view_args.period == 'week' %}active{% endif %}" href="{{ url_for('period_report_page', period='week', account_number=nav_account) }}" {% if request.endpoint == 'period_report_page' and request.view_args.period == 'week' %}aria-current="page"{% endif %}>{{ icon("calendar") }}<span>Weekly</span><small>Sunday to Saturday</small></a>
@@ -103,7 +103,7 @@
               {{ nav_link('customer_alerts_page', 'alert', 'Spike intervals', 'Flagged jumps') }}
               {{ nav_link('customer_hourly_page', 'clock', 'Hourly pattern', 'Typical day') }}
               {{ nav_link('whats_normal_page', 'home', "What's normal", 'Typical homes') }}
-              {{ nav_link('customer_ask_page', 'search', 'Household Guide', 'Ask about the home') }}
+              {% if household_guide|default(false) %}{{ nav_link('customer_ask_page', 'search', 'Household Guide', 'Ask about the home') }}{% endif %}
               <p class="app-nav-group">Reports</p>
               {{ nav_link('customer_days_page', 'calendar', 'Daily', 'By date', ['day_report_page']) }}
               <a class="{% if request.endpoint == 'period_report_page' and request.view_args.period == 'week' %}active{% endif %}" href="{{ url_for('period_report_page', period='week', account_number=nav_account) }}" {% if request.endpoint == 'period_report_page' and request.view_args.period == 'week' %}aria-current="page"{% endif %}>{{ icon("calendar") }}<span>Weekly</span><small>Sunday to Saturday</small></a>

@@ -77,7 +77,7 @@ def add_breaker(api, account: dict, slot, amps, poles, label) -> dict:
     wanted = slots_of(slot_number, pole_count)
     if wanted[0] < 1 or wanted[-1] > MAX_SLOTS:
         raise ValueError(f"Slots run from 1 to {MAX_SLOTS}.")
-    name = api.clean_form_text(label, "what it feeds", max_length=80) or "Not labelled"
+    name = api.clean_form_text(label, "circuit label", max_length=80) or ""      # A label is optional.
     with api.get_db_connection() as conn:
         taken = set()
         for row in conn.execute("SELECT slot, poles FROM panel_breakers WHERE account_id = ?", (int(account["id"]),)).fetchall():
@@ -139,6 +139,11 @@ def load(api, account: dict, load_items: list[dict] | None = None) -> dict:
         breaker["kind"] = "Double" if int(breaker["poles"]) == 2 else "Single"
         breaker["slots"] = slots_of(breaker["slot"], breaker["poles"])
         breaker["slot_label"] = " and ".join(str(slot) for slot in breaker["slots"])
+        # A circuit with no label is known by where it sits. "Not labelled" is what older rows stored for a blank.
+        stored = str(breaker.get("label") or "").strip()
+        breaker["labelled"] = bool(stored) and stored != "Not labelled"
+        if not breaker["labelled"]:
+            breaker["label"] = ("Slots " if len(breaker["slots"]) > 1 else "Slot ") + breaker["slot_label"]
         breaker["loads"] = fed.get(int(breaker["id"]), [])
         breaker["load_ids"] = {int(item["id"]) for item in breaker["loads"]}
         breaker["listed_kw"] = round(sum(float(item["watts_each"]) * int(item["quantity"]) for item in breaker["loads"]) / 1000, 2)
