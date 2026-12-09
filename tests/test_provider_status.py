@@ -100,7 +100,7 @@ def test_staff_see_where_the_list_claims_more_than_the_product_does(env):
 @pytest.mark.parametrize("company, state, expected", [
     ("PECO", "file", "PECO data comes in by file for now."),
     ("Xcel Energy", "not_switched_on", "Automatic updates for Xcel Energy are not switched on yet."),
-    ("Duke Energy Carolinas, LLC", "optional", "Uploading a file works for Duke Energy. Automatic updates are optional."),
+    ("Duke Energy Carolinas, LLC", "file", "Duke Energy data comes in by file for now."),
     ("Haywood EMC", "unknown", "We do not have step-by-step instructions for Haywood EMC yet."),
     ("", "unset", "Choose your electric company to see how to bring in its data."),
 ])

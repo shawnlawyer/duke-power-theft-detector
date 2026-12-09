@@ -93,7 +93,7 @@ def complete(client):
 
 def test_connect_sync_and_repeated_import(setup):
     client, calls, _ = setup
-    page = client.get("/customer/utility?account_number=123456")
+    page = client.get("/customer/automatic-updates?account_number=123456")
     assert b"Connect National Grid" in page.data
     assert b'target="_blank"' in page.data
     response = complete(client)

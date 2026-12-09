@@ -37,7 +37,7 @@ def headings(document):
     return [re.sub(r"\s+", " ", heading.text_content()).strip() for heading in document.xpath("//main//section//h2")]
 
 
-@pytest.mark.parametrize("path, who", [("/", "staff"), ("/customer", "customer")])
+@pytest.mark.parametrize("path, who", [("/", "staff")])
 def test_the_overview_is_statistics_and_the_rule_read_out_only(pages, path, who):
     document, html = pages(path, who)
 
@@ -58,7 +58,11 @@ def test_spike_intervals_is_a_page_of_its_own(pages, path, who):
 
     assert headings(document) == ["Interval-level jumps"] and "data-spike-controls" in html
     assert "What the current rules picked out" not in html and "data-day-table-body" not in html
-    assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current="page"]/span/text()') == ["Spike intervals"]
+    if who == "staff":
+        assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current="page"]/span/text()') == ["Spike intervals"]
+    else:
+        assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current]/span/text()') == ["Changes"]
+        assert document.xpath('//nav[contains(@class, "section-tabs")]//a[@aria-current="page"]/text()') == ["Spike intervals"]
     assert document.xpath('string(//header[contains(@class, "app-topbar")]//h1)').strip() == "Spike intervals"
 
 
@@ -131,7 +135,7 @@ def test_describing_the_house_is_separate_from_asking_about_it(pages, ask, setup
     assert 'id="household-assistant"' in asking and 'id="household-onboarding"' not in asking
     assert 'id="household-onboarding"' in describing and 'id="household-assistant"' not in describing
     assert headings(document) == ["Tell us what is in the house"]
-    assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current="page"]')
+    assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current]')
 
 
 def test_all_notes_live_on_the_notes_page(pages):

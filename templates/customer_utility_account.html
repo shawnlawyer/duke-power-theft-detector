@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% from "_utility_provider_options.html" import provider_select with context %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block">
+      <form class="account-form" action="{{ url_for('customer_utility_account_page') }}" method="post">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="account_number" value="{{ account.account_number }}">
+        <fieldset class="form-fieldset is-plain" {% if not can_edit %}disabled{% endif %}>
+          <div class="section-header"><div>
+            <h2>Service address</h2>
+            <p class="plain-note">The street address where this account receives electricity.</p>
+          </div></div>
+          <label class="wide-field">
+            <span>Street address</span>
+            <input type="text" name="street_address" value="{{ details.street_address }}" autocomplete="address-line1" maxlength="200" required>
+          </label>
+          <div class="field-grid thirds">
+            <label>
+              <span>City</span>
+              <input type="text" name="city" value="{{ details.city }}" autocomplete="address-level2" maxlength="100" required>
+            </label>
+            <label>
+              <span>State</span>
+              <select name="state" autocomplete="address-level1" required>
+                <option value="">Choose a state</option>
+                {% for code, name in states.items() %}
+                  <option value="{{ code }}" {% if code == details.state %}selected{% endif %}>{{ name }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>
+              <span>ZIP code</span>
+              <input type="text" name="zip_code" value="{{ details.zip_code }}" inputmode="numeric" autocomplete="postal-code" pattern="[0-9]{5}(-[0-9]{4})?" maxlength="10" required>
+            </label>
+          </div>
+
+          <div class="section-header"><div><h2>Electric account</h2></div></div>
+          <div class="field-grid">
+            <label>
+              <span>Electric company</span>
+              {% if needs_choice %}
+                {{ provider_select("energy_company", details.energy_company, "Choose your electric company") }}
+                <small><strong>We could not tell which electric company serves this address.</strong> {{ choice_reason }} Choose yours from the companies we support, then save again.</small>
+              {% else %}
+                <output class="utility-match is-filled">{{ details.energy_company or "Filled in when you save" }}</output>
+                <small>Filled automatically from your service ZIP code and street address.</small>
+              {% endif %}
+            </label>
+            <label>
+              <span>Account number</span>
+              <output class="utility-match is-filled">{{ details.account_number }}</output>
+            </label>
+            <label>
+              <span>Meter ID (optional)</span>
+              <input type="text" name="meter_id" value="{{ details.meter_id }}" maxlength="100" placeholder="ID shown on your meter or utility bill">
+              <small>One electric account has one meter.</small>
+            </label>
+          </div>
+          {% if can_edit %}<button type="submit">Save utility account details</button>{% endif %}
+        </fieldset>
+      </form>
+      {% if not can_edit %}<p class="plain-note">You have view-only access. Someone who manages this home can change these.</p>{% endif %}
+    </section>
+  </main>
+{% endblock %}

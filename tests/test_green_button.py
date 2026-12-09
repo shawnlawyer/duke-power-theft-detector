@@ -432,7 +432,7 @@ def test_readiness_blocks_ui_start_callback_manual_and_scheduled_sync(utility, m
     state = start(client)["state"][0]
     monkeypatch.setattr(gb, "IMPLEMENTATION_READY", False)
     monkeypatch.setattr(gb, "opener", lambda: pytest.fail("readiness gate must prevent HTTP"))
-    page = client.get(f"/customer/utility?account_number={ACCOUNT}")
+    page = client.get(f"/customer/automatic-updates?account_number={ACCOUNT}")
     assert b"/green-button/coned/start" not in page.data
     assert b"Automatic updates are being prepared" in page.data
     response = client.post("/utility-connection/green-button/coned/start", data={"account_number": ACCOUNT})
@@ -448,7 +448,7 @@ def test_readiness_blocks_ui_start_callback_manual_and_scheduled_sync(utility, m
 
 
 def test_page_shows_connect_button_only_when_ready(utility):
-    page = signed_in_client().get(f"/customer/utility?account_number={ACCOUNT}")
+    page = signed_in_client().get(f"/customer/automatic-updates?account_number={ACCOUNT}")
     assert b"/utility-connection/green-button/coned/start" in page.data
 
 

@@ -13,7 +13,7 @@
       {% if not sharing.state %}
         <p class="plain-note"><strong>We cannot tell which state this home is in, so no commission can read it.</strong>
           {% if sharing.has_address %}The service address on file does not end with a state.{% else %}There is no service address on file.{% endif %}
-          Once the address on the <a href="{{ url_for('customer_account_page' if customer_mode else 'account_page', account_number=account.account_number) }}">home's profile</a> ends with a state (for example "Raleigh, NC 27601"), the commission for that state will be able to read this home and will be named here.</p>
+          Once the address on the <a href="{{ url_for('customer_utility_account_page' if customer_mode else 'account_page', account_number=account.account_number) }}">{{ 'Utility account details' if customer_mode else "home's profile" }}</a> ends with a state (for example "Raleigh, NC 27601"), the commission for that state will be able to read this home and will be named here.</p>
       {% elif not sharing.commissions %}
         <p class="plain-note">No commission is listed for {{ sharing.state_name or sharing.state }}, so no commission can read this home.</p>
       {% endif %}

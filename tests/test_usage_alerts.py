@@ -76,10 +76,10 @@ def test_nothing_is_offered_or_sent_until_it_is_switched_on_and_chosen(env, monk
     customer_sign_in(client, "owner@example.com")
 
     assert run()["checked"] == 0 and app.EMAIL_OUTBOX == []           # Nobody has opted in.
-    assert "Tell me when something needs a look" in client.get("/customer/account?account_number=acct-1").get_data(as_text=True)
+    assert "Tell me when something needs a look" in client.get("/alert-rules?account_number=acct-1").get_data(as_text=True)
 
     monkeypatch.setenv("POWER_USAGE_ALERT_EMAILS_ENABLED", "")
-    assert "Tell me when something needs a look" not in client.get("/customer/account?account_number=acct-1").get_data(as_text=True)
+    assert "Tell me when something needs a look" not in client.get("/alert-rules?account_number=acct-1").get_data(as_text=True)
     refused = client.post("/customer/alerts", data={"account_number": "acct-1", "unusual_usage": "yes"}, follow_redirects=True)
     assert b"not available yet" in refused.data
     opt_in(env, unusual_usage=True)
@@ -97,7 +97,7 @@ def test_each_login_chooses_for_itself_per_account(env):
     saved = client.post("/customer/alerts", data={"account_number": "acct-1", "unusual_usage": "yes"}, follow_redirects=True)
 
     assert b"Email alerts saved." in saved.data
-    page = client.get("/customer/account?account_number=acct-1").get_data(as_text=True)
+    page = client.get("/alert-rules?account_number=acct-1").get_data(as_text=True)
     assert re.search(r'name="unusual_usage" value="yes" checked', page) and not re.search(r'name="stale_data" value="yes" checked', page)
     assert usage_alerts.preferences(app, env["owner"]["id"], app.find_account("cabin-2")["id"]) == {"unusual_usage": False, "stale_data": False}
     partner = app.get_customer_user_by_email("partner@example.com")

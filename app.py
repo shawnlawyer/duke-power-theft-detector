@@ -73,6 +73,7 @@ import alert_rules
 import breaker_box
 import commission_directory
 import commission_review
+import customer_sections
 import day_insight
 import day_report
 import affiliate_payments
@@ -80,6 +81,8 @@ import affiliate_payouts
 import billing_support
 import ops_queue
 import home_compare
+import home_profile
+import my_home
 import period_reports
 import provider_status
 import signup_recovery
@@ -437,16 +440,6 @@ XCEL_GREEN_BUTTON_APPLICATION_URL = "https://myenergy.xcelenergy.com/greenbutton
 XCEL_MY_ACCOUNT_URL = "https://myenergy.xcelenergy.com/"
 NCUC_DATA_ACCESS_ORDER_URL = "https://starw1.ncuc.gov/NCUC/ViewFile.aspx?Id=b18eb0c3-6968-47d0-adbf-9f1b6ea8f680"
 UTILITY_ACCESS_GUIDES = (
-    {
-        "id": "duke_automatic",
-        "name": "Keep Duke history updated",
-        "status": "Optional automatic updates",
-        "summary": "Install the Duke sign-in helper once, approve access through Duke, and Home Energy Watch can refresh completed usage readings each day.",
-        "action_label": "Download the Chrome helper",
-        "action_url": DUKE_OAUTH_HELPER_DOWNLOAD_URL,
-        "secondary_label": "View the helper source",
-        "secondary_url": DUKE_OAUTH_HELPER_SOURCE_URL,
-    },
     {
         "id": "duke_download",
         "name": "Download your Duke history",
@@ -1186,6 +1179,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     breaker_box.ensure_tables(sys.modules[__name__], conn)
     alert_rules.ensure_tables(sys.modules[__name__], conn)
     commission_review.ensure_tables(sys.modules[__name__], conn)
+    home_profile.ensure_columns(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -3936,6 +3930,41 @@ def list_household_assistant_interactions(account_number: str | None = None) -> 
             (account["id"],),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
+
+def ordinal(day: int) -> str:
+    """1st, 2nd, 3rd, 4th ... 11th, 12th, 13th ... 21st, 22nd, 23rd."""
+    if 10 <= day % 100 <= 20:
+        return f"{day}th"
+    return f"{day}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(day % 10, 'th') }"
+
+
+def long_date(value) -> str:
+    """A date as people say it: October 5th, 2026. Anything that is not a date is returned as it came."""
+    text = "" if value is None else str(value)
+    match = re.match(r"^(\d{4})-(\d{2})-(\d{2})", text)
+    if not match:
+        return text
+    year, month, day = (int(part) for part in match.groups())
+    if not 1 <= month <= 12 or not 1 <= day <= 31:
+        return text
+    return f"{_MONTHS[month - 1]} {ordinal(day)}, {year}"
+
+
+def clock_time(hour: int, minute: int) -> str:
+    return f"{(hour % 12) or 12}:{minute:02d} {'a.m.' if hour < 12 else 'p.m.'}"
+
+
+def long_datetime(value) -> str:
+    """October 5th, 2026 at 5:48 p.m. A value with no time of day comes back as the date alone."""
+    text = "" if value is None else str(value)
+    match = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})", text)
+    if not match:
+        return long_date(text)
+    return f"{long_date(match.group(1))} at {clock_time(int(match.group(2)), int(match.group(3)))}"
 
 
 def household_guide_enabled() -> bool:
@@ -10847,7 +10876,7 @@ def clean_household_profile_values(
     square_footage = clean_optional_int(form_like.get("square_footage"), "square footage")
     if occupant_count is not None and not 0 <= occupant_count <= 100:
         raise ValueError("Choose an occupancy between 0 and 100.")
-    if year_built is not None and not 1700 <= year_built <= datetime.now().year + 1:
+    if year_built is not None and not 1 <= year_built <= datetime.now().year + 1:
         raise ValueError("Choose a valid year built.")
     if square_footage is not None and not 0 <= square_footage <= 1_000_000:
         raise ValueError("Choose square footage between 0 and 1,000,000.")
@@ -10861,7 +10890,7 @@ def clean_household_profile_values(
         "heating_system": clean_form_text(form_like.get("heating_system"), "heating system", max_length=120),
         "cooling_system": clean_form_text(form_like.get("cooling_system"), "cooling system", max_length=120),
         "water_heater": clean_form_text(form_like.get("water_heater"), "water heater", max_length=120),
-        "notes": clean_form_text(form_like.get("notes"), "house notes", max_length=2000),
+        "notes": clean_form_text(form_like.get("notes"), "house notes", max_length=home_profile.ABOUT_LIMIT),
     }
 
 
@@ -16081,6 +16110,10 @@ def create_web_app() -> Flask:
                 {"kind": "customer", "user": customer_user},
             ),
             "setup_section": setup_section,
+            "profile_equipment": (
+                home_profile.profile_equipment(sys.modules[__name__], scaffold["account"], scaffold["load_items"])
+                if setup_section == "inventory" else []
+            ),
             "active_account_number": scaffold["account"]["account_number"],
             "customer_mode": True,
             "billing": load_customer_billing(
@@ -16191,12 +16224,22 @@ def create_web_app() -> Flask:
         # Turn on only once renewal commissions are verified live (Stripe sends invoice events to this app).
         return {"affiliate_recurring_active": (os.getenv("POWER_AFFILIATE_RECURRING_ACTIVE") or "").strip() == "1"}
 
+    app.jinja_env.filters["long_date"] = long_date
+    app.jinja_env.filters["long_datetime"] = long_datetime
+
     @app.context_processor
     def inject_layout_context():
         layout_staff_user = current_staff_user()
         layout_commission = (
             get_staff_commission_access(int(layout_staff_user["id"])) if layout_staff_user is not None else None
         )
+        layout_customer = current_customer_user()
+        layout_homes = []
+        if layout_customer is not None and layout_staff_user is None:
+            try:
+                layout_homes = list(list_customer_account_page(str(layout_customer["email"]), per_page=20)["accounts"])
+            except Exception as exc:      # The menu must never be what stops a page from drawing.
+                log_handled_exception("layout.customer_homes_failed", exc)
         return {
             "staff_user": layout_staff_user,
             "commission_read_only": layout_commission is not None
@@ -16210,7 +16253,9 @@ def create_web_app() -> Flask:
                 if layout_staff_user is not None and layout_staff_user.get("role") in STAFF_ADMIN_ROLES and layout_commission is None
                 else []
             ),
-            "customer_user": current_customer_user(),
+            "customer_user": layout_customer,
+            "customer_layout": customer_sections.layout(request.endpoint, request.view_args, request.args),
+            "customer_homes": layout_homes,
             "staff_roles": STAFF_ROLES,
             "customer_access_levels": CUSTOMER_ACCESS_LEVELS,
             "billing_plans": list_offered_billing_plans(),
@@ -16327,6 +16372,14 @@ def create_web_app() -> Flask:
             active_account_number=account["account_number"],
             page_title=page_title,
             analysis_view=view,
+            my_home=(
+                my_home.build(
+                    sys.modules[__name__], latest_analysis, account,
+                    setup_wizard.status(sys.modules[__name__], account),
+                    provider_status.for_account(sys.modules[__name__], dict(account)),
+                )
+                if view == "overview" and latest_analysis else None
+            ),
         )
 
     @app.get("/first-run")
@@ -17186,7 +17239,7 @@ def create_web_app() -> Flask:
         customer_user = require_customer_user()
         if not isinstance(customer_user, dict):
             return customer_user
-        return render_customer_dashboard(customer_user, "days", "Daily report")
+        return render_customer_dashboard(customer_user, "days", "Days")
 
     @app.get("/customer/ask")
     def customer_ask_page():
@@ -17229,7 +17282,112 @@ def create_web_app() -> Flask:
         customer_user = require_customer_user()
         if not isinstance(customer_user, dict):
             return customer_user
-        return render_customer_setup_page(customer_user, "Account", "account")
+        # Every home on this sign-in, with a search. A home's own details are on My House and
+        # Utility account details.
+        return render_customer_setup_page(customer_user, "Your homes", "account")
+
+    def customer_home_page(write: bool = False):
+        """The signed-in customer and the home a customer page is about, or the response to send instead."""
+        account_number = request.values.get("account_number")
+        if current_staff_user() is not None:
+            return redirect(url_for("account_page", account_number=account_number)), None, None
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user, None, None
+        if not normalize_account_number(account_number):
+            # No home named: open the one this person last had open, as every other customer page does.
+            account_number = choose_customer_account_number(str(customer_user["email"]))
+            if not account_number:
+                return render_template("customer_empty.html", page_title="Your energy history", customer_mode=True,
+                                       has_disabled_account=customer_has_disabled_account(str(customer_user["email"]))), None, None
+        actor = require_account_actor(account_number, write=write)
+        if not isinstance(actor, dict):
+            return actor, None, None
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        return None, actor, account
+
+    @app.route("/customer/house", methods=["GET", "POST"])
+    def customer_house_page():
+        """My House: the people, the year built, the size, and anything lasting about the building."""
+        response, actor, account = customer_home_page(write=request.method == "POST")
+        if response is not None:
+            return response
+        api = sys.modules[__name__]
+        values = home_profile.house(api, account)
+        if request.method == "POST":
+            try:
+                home_profile.save_house(api, account, request.form)
+                record_actor_event(actor, "account.house_details_saved", account_number=account["account_number"],
+                                   target_type="account", target_id=account["account_number"])
+                flash("House details saved.")
+                return redirect(url_for("customer_house_page", account_number=account["account_number"]))
+            except ValueError as exc:
+                flash(str(exc))
+                # What was typed stays on the page so it can be corrected, not retyped.
+                values = {"occupant_count": request.form.get("occupant_count", ""), "year_built": request.form.get("year_built", ""),
+                          "square_footage": request.form.get("square_footage", ""), "about": request.form.get("about", "")}
+        return render_template(
+            "customer_house.html", house=values, people_choices=home_profile.people_choices(),
+            about_limit=home_profile.ABOUT_LIMIT, this_year=datetime.now().year,
+            can_edit=actor["account_access"]["access_level"] == "Manager",
+            account=account, active_account_number=account["account_number"], customer_mode=True,
+            page_title="My House",
+        )
+
+    @app.route("/customer/utility-account", methods=["GET", "POST"])
+    def customer_utility_account_page():
+        """Utility account details: the service address, the electric company, the account number and the meter ID."""
+        response, actor, account = customer_home_page(write=request.method == "POST")
+        if response is not None:
+            return response
+        api = sys.modules[__name__]
+        values = home_profile.utility_account(api, account)
+        needs_choice, reason = False, None
+        if request.method == "POST":
+            try:
+                result = home_profile.save_utility_account(api, account, request.form)
+                if result["needs_choice"]:
+                    needs_choice, reason = True, result["reason"]
+                    values = {**values, **result["values"]}
+                else:
+                    record_actor_event(actor, "account.utility_details_saved", account_number=account["account_number"],
+                                       target_type="account", target_id=account["account_number"],
+                                       metadata={"energy_company": result["energy_company"]})
+                    flash("Utility account details saved.")
+                    return redirect(url_for("customer_utility_account_page", account_number=account["account_number"]))
+            except ValueError as exc:
+                flash(str(exc))
+                values = {**values, **{name: request.form.get(name, "") for name in ("street_address", "city", "state", "zip_code", "meter_id")}}
+        return render_template(
+            "customer_utility_account.html", details=values, states=commission_review.STATES,
+            needs_choice=needs_choice, choice_reason=reason,
+            can_edit=actor["account_access"]["access_level"] == "Manager",
+            account=account, active_account_number=account["account_number"], customer_mode=True,
+            page_title="Utility account details",
+        )
+
+    @app.get("/customer/security")
+    def customer_security_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_setup_page(customer_user, "Sign-in & security", "security")
+
+    @app.get("/customer/automatic-updates")
+    def customer_automatic_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_setup_page(customer_user, "Automatic updates", "automatic")
+
+    @app.get("/customer/import-permission")
+    def customer_permission_page():
+        customer_user = require_customer_user()
+        if not isinstance(customer_user, dict):
+            return customer_user
+        return render_customer_setup_page(customer_user, "Import permission", "permission")
 
     @app.post("/customer/alerts")
     def customer_alert_preferences():
@@ -17242,7 +17400,7 @@ def create_web_app() -> Flask:
         account = find_account(account_number) if customer_has_account_access(str(customer_user["email"]), account_number) else None
         if account is None:
             abort(404)
-        back = url_for("customer_account_page", account_number=account_number)
+        back = url_for("alert_rules_page", account_number=account_number) + "#email-alerts"
         if not usage_alerts.enabled(api):
             flash("Email alerts are not available yet.")
             return redirect(back)
@@ -17348,7 +17506,7 @@ def create_web_app() -> Flask:
             removed = remove_passkey_credential("customer", int(customer_user["id"]), credential_id)
         except Exception as exc:
             flash(user_facing_error_message(exc))
-            return redirect(url_for("customer_account_page"))
+            return redirect(url_for("customer_security_page"))
         updated_user = get_customer_user_by_id(int(customer_user["id"])) or customer_user
         session["customer_auth_version"] = int(updated_user.get("auth_version") or 1)
         record_audit_event(
@@ -17360,7 +17518,7 @@ def create_web_app() -> Flask:
             target_id=removed["id"],
         )
         flash("Passkey removed.")
-        return redirect(url_for("customer_account_page"))
+        return redirect(url_for("customer_security_page"))
 
     @app.get("/customer/data-export.zip")
     def customer_data_export():
@@ -17459,7 +17617,7 @@ def create_web_app() -> Flask:
         customer_user = require_customer_user()
         if not isinstance(customer_user, dict):
             return customer_user
-        return render_customer_setup_page(customer_user, "Utility", "utility")
+        return render_customer_setup_page(customer_user, "Utility & Data", "readings")
 
     @app.get("/customer/inventory")
     def customer_inventory_page():
@@ -19808,6 +19966,8 @@ def create_web_app() -> Flask:
                     flash("This home is back on the standard rules.")
                 else:
                     alert_rules.save(sys.modules[__name__], account, request.form)
+                    if "baseline_date" in request.form:
+                        save_account_profile(account["account_number"], baseline_date=request.form.get("baseline_date") or "")
                     flash("Rules saved. Every page for this home now uses them.")
                 record_actor_event(actor, "account.alert_rules_saved", account_number=account["account_number"], target_type="account", target_id=account["account_number"])
                 if is_safe_local_path(request.form.get("next")):
@@ -19828,6 +19988,15 @@ def create_web_app() -> Flask:
             commission_read_only=actor["kind"] == "commission",
             can_edit=(actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner")
             or (customer_mode and actor["account_access"]["access_level"] == "Manager"),
+            usage_alert_emails=(
+                {
+                    "enabled": usage_alerts.enabled(sys.modules[__name__]),
+                    "preferences": usage_alerts.preferences(sys.modules[__name__], int(actor["user"]["id"]), int(account["id"])),
+                    "stale_days": usage_alerts.stale_days(sys.modules[__name__]),
+                    "email": str(actor["user"]["email"]),
+                }
+                if customer_mode else None
+            ),
             page_title="Alert rules",
         )
 

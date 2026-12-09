@@ -566,7 +566,7 @@ def test_unknown_utility_has_guidance_directory_without_incorrect_primary(tmp_pa
     assert not document.xpath('//select[@name="guide"]')
     picked = client.get("/customer/get-history", query_string={"account_number": "unknown", "guide": "pge"})
     assert lxml_html.fromstring(picked.data).xpath('//*[@data-selected-utility]/@data-selected-utility') == ["pge"]
-    assert document.xpath('//a[contains(@href, "/customer/account?account_number=unknown")]')
+    assert document.xpath('//a[contains(@href, "/customer/utility-account?account_number=unknown")]')
 
 
 @pytest.mark.parametrize("route", ["/get-history"])
@@ -696,11 +696,11 @@ def test_provider_fields_are_dropdowns_on_signup_and_account(tmp_path, monkeypat
     authorize_account("suggestions", "suggestions@example.com")
     app.save_account_profile("suggestions", energy_company="Public Service Company of Colorado")
     customer_sign_in(client, "suggestions@example.com")
-    account = client.get("/customer/account", query_string={"account_number": "suggestions"})
+    account = client.get("/customer/utility-account", query_string={"account_number": "suggestions"})
     document = lxml_html.fromstring(account.data)
-    assert document.xpath('//select[@name="energy_company"]//option[@value="PSEG Long Island"]')
-    # A company matched from the ZIP code stays selected even though it is not on the list.
-    assert document.xpath('//select[@name="energy_company"]//option[@value="Public Service Company of Colorado" and @selected]')
+    # The company is filled in from the address, not picked: no list unless the address cannot be matched.
+    assert not document.xpath('//select[@name="energy_company"]')
+    assert "Public Service Company of Colorado" in document.xpath('string(//output[contains(@class, "utility-match")][1])')
 
 
 @pytest.mark.parametrize("provider", [guide.provider for guide in app.UTILITY_DOWNLOAD_GUIDES])
@@ -1799,7 +1799,7 @@ def test_customer_can_withdraw_and_restore_utility_data_permission(tmp_path, mon
     client = app.web_app.test_client()
     customer_sign_in(client)
 
-    utility_page = client.get("/customer/utility", query_string={"account_number": "acct-1"})
+    utility_page = client.get("/customer/import-permission", query_string={"account_number": "acct-1"})
     revoked = client.post(
         "/account/data-authorization/revoke",
         data={"account_number": "acct-1", "return_to": "/customer/utility?account_number=acct-1"},
@@ -1921,24 +1921,19 @@ def test_customer_can_connect_duke_with_helper_without_exposing_tokens(tmp_path,
         ).fetchone()["secret_token"]
 
     assert response.status_code == 200
-    assert b"Duke automatic updates" in response.data
-    assert b"Download the helper" in response.data
-    assert app.DUKE_OAUTH_HELPER_DOWNLOAD_URL.encode() in response.data
-    assert b"Start Duke sign-in" in response.data
-    assert "form-action 'self' https://app.homeenergywatch.com https://login.duke-energy.com" in response.headers["Content-Security-Policy"]
-    start_form = re.search(rb'<form[^>]*action="/utility-connection/duke/start"[^>]*>', response.data)
-    assert start_form is not None
-    assert b'target="_blank"' in start_form.group(0)
-    assert b'rel="noopener"' in start_form.group(0)
-    assert b"Duke opens in a new tab" in response.data
-    assert b"switch back to this tab" in response.data
-    assert b"One-time Duke code" in response.data
+    # The helper is gone from the pages: no download, no code box, no Duke sign-in button.
+    for path in ("/customer/utility", "/customer/automatic-updates", "/customer/get-history"):
+        page = client.get(path, query_string={"account_number": "acct-1"}).data
+        for gone in (b"Download the helper", b"Start Duke sign-in", b"One-time Duke code", b"/utility-connection/duke/start",
+                     b"chrome://extensions", b"sign-in helper", app.DUKE_OAUTH_HELPER_DOWNLOAD_URL.encode()):
+            assert gone not in page, (path, gone)
+    automatic = client.get("/customer/automatic-updates", query_string={"account_number": "acct-1"}).data
+    assert b"Automatic updates aren't available yet." in automatic and b"Upload a file" in automatic
     guide_page = client.get("/customer/get-history", query_string={"account_number": "acct-1"})
     assert b"Download your Duke history" in guide_page.data
     assert b"Open Duke Usage Details" in guide_page.data
     assert b"my-account/usage?tab=day" in guide_page.data
     assert b'data-selected-utility="duke"' in guide_page.data
-    assert b"Upload it from History" in response.data
     assert start_response.status_code == 302
     assert start_response.headers["Location"] == "https://login.duke-energy.com/authorize-test"
     assert repeated_start_response.headers["Location"] == start_response.headers["Location"]
@@ -2264,7 +2259,7 @@ def test_signed_in_customer_can_add_another_electric_account(tmp_path, monkeypat
     assert app.choose_customer_account_number("owner@example.com") == "acct-second"
     dashboard = client.get(response.headers["Location"])
     assert dashboard.status_code == 200
-    assert b"Add account" in dashboard.data
+    assert b"Add electric account" in dashboard.data
 
 
 def test_customer_signup_creates_login_and_account_access(tmp_path, monkeypatch):
@@ -2326,7 +2321,7 @@ def test_customer_signup_creates_login_and_account_access(tmp_path, monkeypatch)
 
     assert dashboard.status_code == 200
     assert b"Your energy history" in dashboard.data
-    assert b"Billing" in dashboard.data
+    assert b"billing &amp; privacy" in dashboard.data
     assert b"Upload" in dashboard.data
     assert b"Commission access" not in dashboard.data
 
@@ -2932,7 +2927,7 @@ def test_viewer_can_read_account_but_cannot_change_it(tmp_path, monkeypatch):
     client = app.web_app.test_client()
     customer_sign_in(client, "viewer@example.com")
 
-    page = client.get("/customer/account", query_string={"account_number": "acct-view"})
+    page = client.get("/customer/utility-account", query_string={"account_number": "acct-view"})
     account_change = client.post(
         "/account",
         data={
@@ -3012,7 +3007,7 @@ def test_customer_signup_saves_selected_billing_plan(tmp_path, monkeypatch):
     assert billing["status"] == "not_started"
 
     dashboard = client.get("/customer")
-    assert b"Billing" in dashboard.data
+    assert b"billing &amp; privacy" in dashboard.data
     billing_page = client.get("/customer/billing")
     assert b"Online billing is not open yet" in billing_page.data
 
@@ -4847,7 +4842,7 @@ def test_removed_passkey_disappears_from_the_list_and_cannot_sign_in(tmp_path, m
     passkey = add_passkey(server, "customer", customer["id"], "Old phone")
     client = app.web_app.test_client()
     customer_sign_in(client)
-    assert b"Old phone" in client.get("/customer/account").data
+    assert b"Old phone" in client.get("/customer/security").data
 
     removed = client.post(f"/customer/passkeys/{passkey['id']}/delete", follow_redirects=True)
 
@@ -4887,7 +4882,7 @@ def test_customer_passkey_enrollment_login_and_account_ui(tmp_path, monkeypatch)
     client = app.web_app.test_client()
 
     assert customer_sign_in(client).status_code == 302
-    account_page = client.get("/customer/account")
+    account_page = client.get("/customer/security")
     start_response = client.post("/customer/passkeys/start", data={"nickname": "Phone"})
     finish_response = client.post("/customer/passkeys/finish", json={"id": "ignored"})
 
@@ -5006,15 +5001,12 @@ def test_utility_access_guides_cover_manual_connect_and_ncuc_paths():
     guides = app.list_utility_access_guides()
 
     assert {guide["id"] for guide in guides} == {
-        "duke_automatic",
         "duke_download",
         "green_button_connect",
         "ncuc_data_access",
         "xcel_download",
     }
-    automatic_guide = next(guide for guide in guides if guide["id"] == "duke_automatic")
-    assert automatic_guide["action_label"] == "Download the Chrome helper"
-    assert automatic_guide["action_url"] == app.DUKE_OAUTH_HELPER_DOWNLOAD_URL
+    assert not any("helper" in str(guide).lower() for guide in guides)
     duke_guide = next(guide for guide in guides if guide["id"] == "duke_download")
     assert duke_guide["action_label"] == "Open Duke Usage Details"
     assert duke_guide["action_url"] == "https://www.duke-energy.com/my-account/usage?tab=day"
@@ -6166,7 +6158,7 @@ def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
     client = app.web_app.test_client()
     customer_sign_in(client)
     pages = {
-        "/customer": b"dashboard-links",
+        "/customer": b"home-cards",
         "/customer/alerts": b"Interval-level jumps",
         "/customer/days": b"data-day-table-body",
         "/customer/hourly": b"Reading this chart",
@@ -6181,7 +6173,12 @@ def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
         assert response.status_code == 200, path
         assert marker in response.data, path
         document = lxml_html.fromstring(response.data)
-        assert document.xpath(f'//nav[@aria-label="Main menu"]//a[@aria-current="page" and starts-with(@href, "{path}?")]'), path
+        assert len(document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current]')) == 1, path
+        if document.xpath('//nav[contains(@class, "section-tabs")]'):
+            # One tab is lit. It is the page itself, except for a page that sits under another's tab.
+            lit = document.xpath('//nav[contains(@class, "section-tabs")]//a[@aria-current="page"]/@href')
+            assert len(lit) == 1, path
+            assert lit[0].startswith(f"{path}?") or path == "/customer/home-setup", path
     alerts = client.get("/customer/alerts", query_string={"account_number": "acct-1"}).data
     assert b"Day inspector" not in alerts and b"Ask what happened" not in alerts
     days = client.get("/customer/days", query_string={"account_number": "acct-1"}).data
@@ -6351,7 +6348,7 @@ def test_sign_in_opens_the_account_with_data_and_then_the_last_one_chosen(tmp_pa
     assert app.remembered_customer_account_number("owner@example.com") == "third-home"
     fresh = app.web_app.test_client()
     customer_sign_in(fresh)
-    page = fresh.get("/customer/account").get_data(as_text=True)
+    page = fresh.get("/customer/house").get_data(as_text=True)
     assert 'name="account_number" value="third-home"' in page, re.findall(r'name="account_number" value="[^"]*"', page)[:3]
     assert app.choose_customer_account_number("owner@example.com") == "third-home"
 
