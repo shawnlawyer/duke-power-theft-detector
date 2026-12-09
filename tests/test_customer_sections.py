@@ -375,3 +375,23 @@ def test_the_homepage_preview_shows_what_my_home_shows(home):
     for gone in ("kWh", "Insights", "New insights", "Key insight", "Usage Explorer", "Appliances</span>", "Properties", "Last 30 Days", "Energy used", "↑ 4%"):
         assert gone not in preview.text_content() and gone not in hero, gone
     assert "Some utilities can send it automatically" not in html
+
+
+def test_the_homepage_questions_say_only_what_is_true_today(home):
+    import utility_guides
+    public = home.get("/", base_url="https://homeenergywatch.com")
+    page, text = lxml_html.fromstring(public.data), " ".join(lxml_html.fromstring(public.data).xpath('string(//div[contains(@class, "hew-faq")])').split())
+    assert [question.strip() for question in page.xpath('//div[contains(@class, "hew-faq")]//summary/text()')] == [
+        "Will this work with my electric utility?", "What do I need to get started?", "Do I need to install anything?",
+        "How much history do I need?", "How often do my readings update?", "What does a flag mean, and what should I do?",
+        "Can I manage more than one home?", "Who can see my account and readings?", "What can I download or print?",
+    ]
+    # The figures in the answers are the ones the product uses.
+    assert f"download guides for {len(utility_guides.UTILITY_DOWNLOAD_GUIDES)} utilities" in text
+    labels = {plan["price_label"] for plan in app.list_offered_billing_plans()}
+    assert {"$9.99 / month", "$99.99 / year"} <= labels and "$9.99 a month or $99.99 a year" in text
+    assert "Automatic updates aren't available yet." in text
+    assert "does not prove a fault, theft or a billing error" in text
+    assert "Approved reviewers at your state's utility commission can read your home's record but cannot change it, and every look is recorded." in text
+    for gone in ("connect automatically", "switched on for your account", "ZIP", "everything on file", "Duke"):
+        assert gone not in text, gone
