@@ -395,3 +395,29 @@ def test_the_homepage_questions_say_only_what_is_true_today(home):
     assert "Approved reviewers at your state's utility commission can read your home's record but cannot change it, and every look is recorded." in text
     for gone in ("connect automatically", "switched on for your account", "ZIP", "everything on file", "Duke"):
         assert gone not in text, gone
+
+
+def test_the_privacy_notice_says_who_at_a_commission_can_read_a_home(home, monkeypatch):
+    import commission_review
+    page = home.get("/privacy", base_url="https://homeenergywatch.com")
+    text = " ".join(lxml_html.fromstring(page.data).xpath('string(//section[@id="commission-review"])').split())
+    assert "State utility commission review" in text
+    for said in (
+        "Approved reviewers at the public utility commission for the state your home is in can read your home's record.",
+        "You are not asked to opt in, and a commission in another state cannot read your home's record.",
+        "A reviewer cannot change, upload, download, or delete anything.",
+        "Home Energy Watch approves each reviewer before they can read any home.",
+        "we record who they are, which commission they work for, what they opened, and when",
+    ):
+        assert said in text, said
+    # Everything the in-app notice lists as visible or hidden is accounted for here too.
+    for word in ("readings", "reports", "profile", "service address", "equipment", "breaker box", "notes", "rules", "map",
+                 "sign-in", "email address", "people you gave access to", "billing"):
+        assert word in text, word
+    assert len(commission_review.VISIBLE) == 5 and len(commission_review.HIDDEN) == 4      # A new line there needs a line here.
+    assert b"reviewers assigned to that electric account" not in page.data
+    # The in-app notice no longer names a page customers do not have.
+    notice = home.get("/commission-review", query_string=Q).get_data(as_text=True)
+    assert "Household Guide" not in notice and "Billing, payment and subscription details" in notice
+    monkeypatch.setenv("POWER_HOUSEHOLD_GUIDE", "1")
+    assert "Household Guide" in home.get("/commission-review", query_string=Q).get_data(as_text=True)

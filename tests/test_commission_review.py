@@ -143,7 +143,8 @@ def test_the_homes_page_says_which_commission_can_read_it_and_what_it_sees(site)
     assert page.status_code == 200
     assert b"North Carolina Utilities Commission" in page.data and b"Can read this home" in page.data
     assert b"South Carolina" not in page.data                       # Only the commission for the home's own state.
-    for line in commission_review.VISIBLE + commission_review.HIDDEN:
+    assert b"Household Guide" not in page.data                           # The Guide is off, so it is not named.
+    for line in commission_review.VISIBLE + tuple(line for line in commission_review.HIDDEN if "Household Guide" not in line):
         assert line.split(":")[0][:40].replace("'", "&#39;").encode() in page.data
     assert b"Every page a reviewer opens is recorded" in page.data
     # Nothing to tick, allow or stop: the page has no form of its own and takes no changes.

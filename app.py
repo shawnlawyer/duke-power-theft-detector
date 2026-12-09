@@ -19943,7 +19943,7 @@ def create_web_app() -> Flask:
             "commission_sharing.html",
             sharing=commission_review.for_account(sys.modules[__name__], account["account_number"]),
             visible=commission_review.VISIBLE,
-            hidden=commission_review.HIDDEN,
+            hidden=[line for line in commission_review.HIDDEN if household_guide_enabled() or "Household Guide" not in line],
             account=account,
             active_account_number=account["account_number"],
             customer_mode=actor["kind"] == "customer",
