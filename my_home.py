@@ -8,6 +8,27 @@ from __future__ import annotations
 import re
 
 
+# What the public homepage shows in its "My Home" preview. It has the same shape as `build` returns
+# and is drawn by the same template as the real page, so the preview cannot show a card, a figure
+# or a sentence that a signed-in customer would not see. The values are invented and the page
+# labels them "Sample data".
+SAMPLE: dict[str, object] = {
+    "days": 365,
+    "first_day": "2025-11-01",
+    "last_day": "2026-10-31",
+    "peak_kw": 9.8,
+    "baseline_kw": 0.4,
+    "night": "2:00–4:00 a.m.",
+    "flagged_nights": 3,
+    "jumps": 2,
+    "note_days": 4,
+    "latest_note": {"date": "2026-10-05", "text": "Charged the car overnight after the trip."},
+    "highest_night": {"date": "2026-10-05", "kw": 7.6, "window": "2:00–4:00 a.m."},
+    "largest_jump": {"date": "2026-10-05", "window": "12:45–1:00 a.m.", "at": "1:00 a.m.", "change_kw": 7.2, "reached_kw": 7.6},
+    "setup": None,
+}
+
+
 def _clock(api, iso: str | None) -> str | None:
     match = re.search(r"T(\d{2}):(\d{2})", str(iso or ""))
     return None if not match else api.clock_time(int(match.group(1)), int(match.group(2)))

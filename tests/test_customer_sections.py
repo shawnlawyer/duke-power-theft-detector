@@ -339,3 +339,39 @@ def test_times_and_parts_of_an_address():
     assert home_profile.split_address("Apt 4, 12 Oak Ln, Portland, Oregon") == {"street_address": "Apt 4, 12 Oak Ln", "city": "Portland", "state": "OR"}
     assert home_profile.split_address("33 Winterberry Lane") == {"street_address": "33 Winterberry Lane", "city": "", "state": ""}
     assert home_profile.split_address(None) == {"street_address": "", "city": "", "state": ""}
+
+
+def test_the_homepage_preview_shows_what_my_home_shows(home):
+    """The public preview is drawn by the same template as the signed-in page, with sample figures."""
+    app.add_customer_account_note("acct-1", app.get_customer_user_by_email("owner@example.com"), "2024-01-01", "Space heater in the garage overnight")
+    public = home.get("/", base_url="https://homeenergywatch.com")
+    assert public.status_code == 200
+    page, html = lxml_html.fromstring(public.data), public.get_data(as_text=True)
+    real, _html = doc(home, "/customer")
+
+    preview = page.xpath('//div[@aria-label="Sample of the My Home page"]')[0]
+    shown = [text.strip() for text in preview.xpath('.//div[contains(@class, "hew-dash-nav")]/span[not(contains(@class, "hew-brand"))]/text()') if text.strip()]
+    assert shown == menu(real)[:7] == ["My Home", "Usage", "Changes", "Compare", "Notes", "My House", "Utility & Data"]
+
+    def words(cards):
+        """Everything a card says, with the figures and dates taken out."""
+        import re
+        said = []
+        for card in cards:
+            text = " ".join(card.text_content().split())
+            text = re.sub(r"[A-Z][a-z]+ \d{1,2}(st|nd|rd|th), \d{4}", "DATE", text)
+            text = re.sub(r"\(?\d{1,2}:\d{2}(–\d{1,2}:\d{2})? [ap]\.m\.\)?", "TIME", text)
+            text = re.sub(r"“.*?”", "NOTE", text)
+            said.append(re.sub(r"[+]?\d[\d,.]*", "N", text).replace("day with", "days with").replace("night →", "nights →").replace("jump →", "jumps →"))
+        return said
+    sample = words(preview.xpath('.//div[contains(@class, "home-cards")]/section'))
+    signed_in = words(real.xpath('//div[contains(@class, "home-cards")]/section'))
+    assert len(sample) == 6 and len(signed_in) >= 5 and signed_in == sample[:len(signed_in)]      # This test home has no sudden jump to show.
+    assert not preview.xpath(".//a") and "Sample data" in preview.text_content()       # A picture of the page, not a way into it.
+
+    hero = page.xpath('//aside[contains(@class, "hew-hero-preview")]')[0].text_content()
+    assert "Sample data" in hero and "days measured" in hero and "flagged nights" in hero and "Highest overnight use" in hero
+    # Nothing the signed-in page does not have.
+    for gone in ("kWh", "Insights", "New insights", "Key insight", "Usage Explorer", "Appliances</span>", "Properties", "Last 30 Days", "Energy used", "↑ 4%"):
+        assert gone not in preview.text_content() and gone not in hero, gone
+    assert "Some utilities can send it automatically" not in html

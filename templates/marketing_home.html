@@ -1,8 +1,7 @@
 {% extends "marketing_base.html" %}
-{% from "_hew_ui.html" import icon, bar_chart, logo %}
+{% from "_hew_ui.html" import icon, logo %}
 {% from "_plan_cards.html" import plan_cards %}
-
-{% set sample_month = [52, 48, 61, 55, 47, 50, 58, 63, 49, 46, 57, 60, 66, 54, 51, 49, 62, 71, 58, 53, 50, 64, 69, 75, 61, 56, 59, 72, 78, 66] %}
+{% from "_home_cards.html" import home_cards %}
 
 {% block content %}
   {# ================= HERO ================= #}
@@ -45,17 +44,21 @@
         </div>
       </div>
 
-      <aside class="hew-hero-preview" aria-label="Sample energy summary">
+      <aside class="hew-hero-preview" aria-label="Sample of the My Home page">
         <header>
-          <span>My Home <span class="hew-muted">· Last 30 Days</span></span>
+          <span>My Home</span>
           <span class="hew-sample-tag">Sample data</span>
         </header>
-        {{ bar_chart(sample_month, flagged=(23, 28), width=360, height=96, label="Sample daily electricity use for 30 days") }}
         <div class="hew-stats-row">
-          <div class="hew-stat"><strong>842<small>kWh</small></strong><span class="hew-delta">↑ 4%</span></div>
-          <div class="hew-stat"><strong>0.38<small>kW</small></strong><span>Overnight baseline</span></div>
-          <div class="hew-stat"><strong>5</strong><span>Insights</span></div>
+          <div class="hew-stat"><strong>{{ "{:,}".format(sample_home.days) }}</strong><span>days measured</span></div>
+          <div class="hew-stat"><strong>{{ sample_home.baseline_kw }}<small>kW</small></strong><span>baseline at night</span></div>
+          <div class="hew-stat"><strong class="hew-flag">{{ sample_home.flagged_nights }}</strong><span>flagged nights</span></div>
         </div>
+        <p class="hew-hero-finding">
+          <span class="hew-eyebrow">Highest overnight use</span>
+          <strong>{{ sample_home.highest_night.date|long_date }}</strong>
+          {{ sample_home.highest_night.kw }} kW average, compared with an overnight baseline of {{ sample_home.baseline_kw }} kW.
+        </p>
       </aside>
     </div>
   </section>
@@ -85,7 +88,7 @@
           <div class="hew-step-art">{{ icon("plug") }}</div>
           <div class="hew-step-body">
             <h3><span class="hew-step-num">1</span>Connect</h3>
-            <p>Add your home and electric account, then upload the usage file your utility provides. Some utilities can send it automatically after a one-time setup.</p>
+            <p>Add your home and electric account, then upload the usage file your utility provides.</p>
           </div>
         </article>
         <article class="hew-card hew-step">
@@ -110,43 +113,24 @@
   <section class="hew-section hew-section-alt">
     <div class="hew-wrap">
       <div class="hew-section-head">
-        <span class="hew-eyebrow">Your dashboard</span>
+        <span class="hew-eyebrow">My Home</span>
         <h2>Your energy, beautifully explained.</h2>
-        <p class="hew-lead">See usage by hour, day and month, follow your overnight baseline, and review the changes that deserve a closer look.</p>
+        <p class="hew-lead">This is the first page you see: how much history you have, your overnight baseline, the readings worth a closer look, and your notes. Each card opens the page with the detail.</p>
       </div>
 
-      <div class="hew-dash" aria-label="Sample dashboard">
+      <div class="hew-dash" aria-label="Sample of the My Home page">
         <div class="hew-dash-nav" aria-hidden="true">
           <span class="hew-brand">{{ logo() }}Home Energy Watch</span>
-          <span class="is-active">{{ icon("grid") }}Dashboard</span>
-          <span>{{ icon("bars") }}Usage Explorer</span>
-          <span>{{ icon("spark") }}Insights</span>
-          <span>{{ icon("fan") }}Appliances</span>
-          <span>{{ icon("document") }}Reports</span>
-          <span>{{ icon("home") }}Properties</span>
+          {% for label, glyph in sample_menu %}
+          <span{% if loop.first %} class="is-active"{% endif %}>{{ icon(glyph) }}{{ label }}</span>
+          {% endfor %}
         </div>
         <div class="hew-dash-main">
           <div class="hew-dash-top">
-            <div><h3>My Home</h3><span class="hew-muted">Your energy overview</span></div>
+            <div><h3>My Home</h3><span class="hew-muted">What you see when you sign in</span></div>
             <span class="hew-sample-tag">Sample data</span>
           </div>
-          <div class="hew-dash-tiles">
-            <div class="hew-card">{{ icon("zap") }}<div class="hew-stat"><strong>842<small>kWh</small></strong><span>Energy used</span></div></div>
-            <div class="hew-card">{{ icon("moon") }}<div class="hew-stat"><strong>0.38<small>kW</small></strong><span>Overnight baseline</span></div></div>
-            <div class="hew-card">{{ icon("alert") }}<div class="hew-stat"><strong>2</strong><span>Flagged nights</span></div></div>
-            <div class="hew-card">{{ icon("spark") }}<div class="hew-stat"><strong>5</strong><span>New insights</span></div></div>
-          </div>
-          <div class="hew-dash-grid">
-            <div class="hew-card">
-              <h4>Daily Electricity Use</h4>
-              {{ bar_chart(sample_month, flagged=(23, 28), width=520, height=140, label="Sample daily electricity use with two flagged days") }}
-            </div>
-            <div class="hew-card hew-insight-card">
-              <h4><span class="hew-icon-tile is-amber">{{ icon("moon") }}</span>Key insight</h4>
-              <p>Overnight use on two nights was well above your usual baseline. Open those days to see the hours involved and the weather that night.</p>
-              <span class="hew-chip">{{ icon("cloud-sun") }} Weather added to flagged days</span>
-            </div>
-          </div>
+          {{ home_cards(sample_home, preview=True) }}
         </div>
       </div>
     </div>

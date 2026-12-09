@@ -15467,6 +15467,9 @@ def create_web_app() -> Flask:
             "support_email": SUPPORT_EMAIL,
             "public_plans": list_offered_billing_plans(),
             # Licensed photographs are optional; pages fall back to drawn artwork.
+            # The homepage preview of My Home: the real menu and the real cards, with sample figures.
+            "sample_home": my_home.SAMPLE,
+            "sample_menu": [(entry["label"], entry["icon"]) for entry in customer_sections.SECTIONS if not entry.get("group")],
             "hero_photo_available": (STATIC_DIR / "img" / "hero-home.jpg").is_file(),
             "professional_photo_available": (STATIC_DIR / "img" / "professional.jpg").is_file(),
             "terms_url": build_absolute_url(marketing_base_url, "/terms"),
