@@ -421,3 +421,22 @@ def test_the_privacy_notice_says_who_at_a_commission_can_read_a_home(home, monke
     assert "Household Guide" not in notice and "Billing, payment and subscription details" in notice
     monkeypatch.setenv("POWER_HOUSEHOLD_GUIDE", "1")
     assert "Household Guide" in home.get("/commission-review", query_string=Q).get_data(as_text=True)
+
+
+def test_the_privacy_notice_carries_its_own_date_and_promises_no_archive(home):
+    privacy = home.get("/privacy", base_url="https://homeenergywatch.com").get_data(as_text=True)
+    assert app.CURRENT_PRIVACY_VERSION == "2026-12-09" and "Effective December 9th, 2026" in privacy
+    assert "account archive" not in privacy and "You can withdraw utility-data permission and ask us to correct or delete account information." in privacy
+    # The terms and the data permission did not change, so their dates did not either.
+    assert (app.CURRENT_TERMS_VERSION, app.CURRENT_UTILITY_AUTHORIZATION_VERSION) == ("2026-07-21", "2026-07-21")
+    assert "Effective July 21st, 2026" in home.get("/terms", base_url="https://homeenergywatch.com").get_data(as_text=True)
+    assert "Effective July 21st, 2026" in home.get("/utility-data-authorization", base_url="https://homeenergywatch.com").get_data(as_text=True)
+    features = home.get("/features", base_url="https://homeenergywatch.com").get_data(as_text=True)
+    assert "account archive" not in features and "ZIP" not in features
+    # A new customer's acceptance is recorded against the notice as it reads now.
+    app.create_customer_user("new@example.com", "New Person", "customer-password-123")
+    with app.get_db_connection() as conn:
+        app.record_customer_policy_acceptance(conn, int(app.get_customer_user_by_email("new@example.com")["id"]),
+                                              accepted_at=app.timestamp_now(), remote_hash=None, user_agent_hash=None)
+        row = conn.execute("SELECT terms_version, privacy_version FROM customer_policy_acceptances ORDER BY id DESC LIMIT 1").fetchone()
+    assert (row["terms_version"], row["privacy_version"]) == ("2026-07-21", "2026-12-09")
