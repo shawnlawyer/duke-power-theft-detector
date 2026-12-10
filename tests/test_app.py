@@ -1290,7 +1290,7 @@ def test_customer_manager_can_request_and_cancel_deletion_but_viewer_cannot(tmp_
         }
 
     assert page.status_code == 200
-    assert b"Download my data" in page.data
+    assert b"Download my data" not in page.data and b"Ask for your account data to be deleted" in page.data
     assert b"Submit request" in page.data
     assert b"Confirm that you want" in unconfirmed.data
     assert b"submitted for review" in submitted.data
@@ -2767,7 +2767,7 @@ def test_setup_sections_are_separate_menu_pages(tmp_path, monkeypatch):
         "/account": b"Matched electric company",
         "/people": b"People with account access",
         "/utility": b"Keep the data source clear.",
-        "/inventory": b"Household load record",
+        "/inventory": b"Everything on",
         "/history": b"Files that work today",
     }
     for path, expected_text in pages.items():
@@ -3572,12 +3572,14 @@ def test_marketing_host_renders_public_homepage(tmp_path, monkeypatch):
     assert b"Sample data" in response.data
     assert b"Est. cost" not in response.data
     # The public page still states how the product works, framed by what it does.
-    assert b"Duke automatic updates take one quick setup." in response.data
-    assert b"Your password and verification stay with Duke." in response.data
-    assert b"New readings appear as your utility makes them available" in response.data
+    # The "Good to know" boxes, the full-download promise and the professionals link are gone.
+    for removed in (b"Good to know", b"Duke automatic updates take one quick setup.", b"Your password and verification stay with Duke.",
+                    b"Your history grows as your utility publishes it.", b"Flags point you to what changed.",
+                    b"Every reading is the meter's own.", b"Every reading is the meter&#39;s own.", b"Your records stay yours.",
+                    b"everything on file", b"Download everything", b"single ZIP", b"For Professionals"):
+        assert removed not in response.data, removed
     assert b"What a change means is for you to decide." in response.data
     assert b">Features</a>" in response.data
-    assert b">For Professionals</a>" in response.data
     assert b">Get Started</a>" in response.data
     assert b"https://app.homeenergywatch.com/signup" in response.data
     assert b"Commission Sign In" not in response.data
@@ -5578,7 +5580,7 @@ def test_web_routes_render_and_analyze(tmp_path, monkeypatch):
     assert b"Invite staff member" in client.get("/staff", follow_redirects=True).data
     assert b"People with account access" in client.get("/people").data
     assert b"Keep the data source clear." in client.get("/utility").data
-    assert b"Household load record" in client.get("/inventory").data
+    assert b"Everything on" in client.get("/inventory").data
     assert b"Files that work today" in client.get("/history").data
     assert b"Utility interval history" in client.get("/history").data
     assert b"Interval spreadsheet" in client.get("/history").data
@@ -6032,10 +6034,12 @@ def test_equipment_proposal_requires_confirmation_and_saves_confirmed_dates(tmp_
     assert confirmed.status_code == 200
     assert len(confirmed.get_json()["equipment"]) == 2
 
-    answer = client.post(
-        "/api/household-assistant",
-        json={"account_number": account["account_number"], "question": "What is my modeled annual use?"},
-    )
+    question = {"account_number": account["account_number"], "question": "What is my modeled annual use?"}
+    # The Guide is switched off unless the site turns it back on.
+    assert client.post("/api/household-assistant", json=question).status_code == 404
+    assert client.get("/api/household-assistant/history", query_string={"account_number": account["account_number"]}).status_code == 404
+    monkeypatch.setenv("POWER_HOUSEHOLD_GUIDE", "1")
+    answer = client.post("/api/household-assistant", json=question)
     assert answer.status_code == 200
     assert answer.get_json()["interaction"]["id"] > 0
     history = client.get(
@@ -6167,7 +6171,6 @@ def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
         "/customer/days": b"data-day-table-body",
         "/customer/hourly": b"Reading this chart",
         "/customer/home-setup": b"Tell us what is in the house",
-        "/customer/ask": b"Ask what happened",
         "/customer/compare": b"data-range-picker",
         "/customer/history": b'name="xml_file"',
         "/customer/get-history": b"guide-index",
@@ -6200,7 +6203,7 @@ def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
     assert picker.get("data-min") and picker.get("data-max") and picker.get("data-min") <= picker.get("data-max")
 
     sign_in(client)
-    for path in ("/", "/alerts", "/days", "/ask", "/compare", "/history", "/get-history", "/notes"):
+    for path in ("/", "/alerts", "/days", "/compare", "/history", "/get-history", "/notes"):
         assert client.get(path, query_string={"account_number": "acct-1"}).status_code == 200, path
 
 

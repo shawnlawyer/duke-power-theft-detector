@@ -28,9 +28,6 @@
       <h2>{{ selected_energy_company or "Electric account" }}</h2>
       <p class="plain-note">Account {{ current_account.account_number }}</p>
     </div>
-    {% if is_customer %}
-      <a class="button-link" href="{{ url_for('customer_data_export') }}">Download my data</a>
-    {% endif %}
   </div>
 
   <form class="account-search-form" action="{{ url_for('customer_dashboard') if is_customer else url_for('index') }}" method="get">
@@ -776,14 +773,6 @@
 
 {% if current_section in ["all", "inventory"] %}
 <section class="section-block">
-  <div class="section-header">
-    <div>
-      <p class="section-kicker">Household load record</p>
-      <h2>What should your meter be able to draw?</h2>
-      <p class="plain-note">Add appliances, lights, fans, chargers, and other household loads. Start typing a common item for a typical wattage, then replace it with the number on the device when you have it.</p>
-    </div>
-  </div>
-
   <div class="summary-strip inventory-strip">
     <div>
       <span class="label">Everything on</span>
@@ -832,10 +821,6 @@
       <label>
         <span>Watts each</span>
         <input type="number" name="watts_each" data-load-watts min="1" max="1000000" step="1" inputmode="numeric" placeholder="4500" required>
-      </label>
-      <label class="wide-field">
-        <span>Notes</span>
-        <input type="text" name="notes" placeholder="Two-stage heat strip, upstairs" maxlength="1000">
       </label>
       <label class="checkbox-field">
         <input type="checkbox" name="include_when_off" data-load-always-on value="1">

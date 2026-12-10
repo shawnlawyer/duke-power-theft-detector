@@ -128,7 +128,7 @@ def test_headings_sort_and_the_menu_has_a_reports_group(home):
     start = menu.index("Daily")
     assert menu[start:start + 5] == ["Daily", "Weekly", "Monthly", "Yearly", "Compare"]
     assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current="page"]/span/text()') == ["Monthly"]
-    assert "Household Guide" in menu and "Ask" not in menu
+    assert "Household Guide" not in menu and "Ask" not in menu
 
 
 def test_a_wrong_period_or_someone_elses_home_is_refused(home):
@@ -141,7 +141,24 @@ def test_a_wrong_period_or_someone_elses_home_is_refused(home):
     assert customer.get("/period-report/month", query_string={"account_number": "acct-2"}).status_code == 200
 
 
-def test_a_days_page_hands_the_household_guide_its_date(home):
+def test_the_household_guide_is_off_everywhere_unless_switched_on(home):
+    query = {"account_number": "acct-1"}
+    day = home.get("/day-report", query_string={**query, "date": "2024-11-03"}).get_data(as_text=True)
+    assert "Household Guide" not in day and "/ask?" not in day
+    staff = home.get("/ask", query_string=query, follow_redirects=False)
+    assert staff.status_code == 302 and staff.headers["Location"].endswith("/?account_number=acct-1")
+    authorize_account("acct-1", email="owner@example.com")
+    customer = app.web_app.test_client()
+    customer_sign_in(customer)
+    asked = customer.get("/customer/ask", query_string=query, follow_redirects=False)
+    assert asked.status_code == 302 and "/customer?account_number=acct-1" in asked.headers["Location"]
+    for path in ("/customer", "/customer/days", "/customer/notes", "/customer/inventory"):
+        assert b"Household Guide" not in customer.get(path, query_string=query).data, path
+    assert customer.post("/api/household-assistant", json={**query, "question": "What happened?"}).status_code == 404
+
+
+def test_a_days_page_hands_the_household_guide_its_date(home, monkeypatch):
+    monkeypatch.setenv("POWER_HOUSEHOLD_GUIDE", "1")
     day = home.get("/day-report", query_string={"account_number": "acct-1", "date": "2024-11-03"}).get_data(as_text=True)
     assert "/ask?account_number=acct-1&amp;date=2024-11-03" in day and "Ask the Household Guide" in day
 

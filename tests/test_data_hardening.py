@@ -299,6 +299,7 @@ def test_household_assistant_caps_question_length_and_rate(tmp_path, monkeypatch
     configure_tmp_paths(tmp_path, monkeypatch)
     app.web_app.config["TESTING"] = True
     monkeypatch.setattr(app, "invoke_bedrock_household_assistant", lambda context: None)
+    monkeypatch.setenv("POWER_HOUSEHOLD_GUIDE", "1")
     app.create_customer_user("owner@example.com", "Home Owner", "customer-password-123")
     authorize_account("acct-ask", email="owner@example.com")
     client = app.web_app.test_client()
