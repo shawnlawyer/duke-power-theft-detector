@@ -2024,3 +2024,27 @@ body.hew-app {
 .hew-app .home-cards .home-card h2, .hew-app h2.home-setup-title { font-size: 1.3rem; line-height: 1.25; }
 .hew-app .form-fieldset.is-plain { border-top: 0; padding-top: 0; }
 .hew-app .record-block > h2 { font-size: 1.6rem; line-height: 1.2; margin: 0; }
+
+/* The homepage preview of My Home: the same cards as the signed-in page, drawn smaller and inert. */
+.hew-home-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.hew-home-cards .hew-home-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px; border-radius: var(--hew-radius); }
+.hew-home-cards .hew-home-card :is(h4, p) { margin: 0; }
+.hew-home-cards .hew-home-card h4 { font-size: 1rem; }
+.hew-home-cards .section-kicker { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--hew-teal-500); }
+.hew-home-cards .plain-note { color: var(--hew-ink-2); }
+.hew-home-cards .home-figure { display: flex; align-items: baseline; gap: 8px; }
+.hew-home-cards .home-figure strong, .hew-home-cards .home-pair strong { font-family: var(--hew-font-display); font-size: 1.6rem; font-weight: 700; line-height: 1.1; color: var(--hew-forest-900); }
+.hew-home-cards .home-figure span { color: var(--hew-ink-2); }
+.hew-home-cards .home-pair { display: flex; gap: 28px; flex-wrap: wrap; }
+.hew-home-cards .home-pair > span { display: grid; gap: 2px; }
+.hew-home-cards .home-pair strong.value-flag, .hew-hero-preview .hew-stat strong.hew-flag { color: var(--hew-red-500); }
+.hew-home-cards .home-pair > span > span { text-decoration: underline; font-size: 0.85rem; }
+.hew-home-cards .hew-preview-link { margin-top: auto; padding: 5px 12px; border: 1px solid var(--hew-line); border-radius: 999px; background: var(--hew-surface); font-size: 0.8rem; font-weight: 600; color: var(--hew-forest-900); }
+.hew-hero-preview .hew-stats-row { margin-top: 14px; }
+.hew-hero-preview .hew-hero-finding { display: grid; gap: 2px; margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--hew-line); font-size: 0.85rem; color: var(--hew-ink-2); }
+.hew-hero-preview .hew-hero-finding strong { font-family: var(--hew-font-display); font-size: 1.05rem; color: var(--hew-forest-900); }
+.hew-hero-preview .hew-hero-finding .hew-eyebrow { font-size: 0.68rem; }
+@media (max-width: 720px) { .hew-home-cards { grid-template-columns: minmax(0, 1fr); } }
+.hew-dash:has(.hew-home-cards) { grid-template-columns: 216px minmax(0, 1fr); }
+.hew-dash:has(.hew-home-cards) .hew-dash-nav .hew-brand { font-size: 0.88rem; white-space: nowrap; }
+@media (max-width: 1040px) { .hew-dash:has(.hew-home-cards) { grid-template-columns: minmax(0, 1fr); } }

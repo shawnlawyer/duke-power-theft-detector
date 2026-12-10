@@ -1,4 +1,5 @@
 {# My Home for a customer: one card per thing, each finding dated and linked to its day. #}
+{% from "_home_cards.html" import home_cards %}
 {% set home = my_home %}
 {% set number = analysis.account.account_number %}
 <section class="section-block record-block" aria-labelledby="my-home-record">
@@ -15,70 +16,7 @@
   </div>
 </section>
 
-<div class="home-cards">
-  <section class="section-block home-card" aria-labelledby="home-use">
-    <h2 id="home-use">Your electricity use</h2>
-    <p class="home-figure"><strong>{{ "{:,}".format(home.days) }}</strong> <span>day{{ "" if home.days == 1 else "s" }} measured</span></p>
-    {% if home.first_day and home.last_day %}<p>{{ home.first_day|long_date }} to {{ home.last_day|long_date }}</p>{% endif %}
-    {% if home.peak_kw is not none %}<p>Highest recorded draw: <strong>{{ home.peak_kw }} kW</strong></p>{% endif %}
-    <a class="button-secondary button-small" href="{{ url_for('customer_days_page', account_number=number) }}">See daily electricity use</a>
-  </section>
-
-  <section class="section-block home-card" aria-labelledby="home-night">
-    <h2 id="home-night">Your nighttime use</h2>
-    {% if home.baseline_kw is not none %}
-      <p class="home-figure"><strong>{{ home.baseline_kw }}</strong> <span>kW baseline</span></p>
-      <p>The usual steady draw during your chosen night hours{% if home.night %} ({{ home.night }}){% endif %}.</p>
-    {% else %}
-      <p>There are not enough night readings yet to work out a usual level.</p>
-    {% endif %}
-    <a class="button-secondary button-small" href="{{ url_for('customer_hourly_page', account_number=number) }}">See your hourly pattern</a>
-  </section>
-
-  <section class="section-block home-card" aria-labelledby="home-look">
-    <h2 id="home-look">Readings to look at</h2>
-    <div class="home-pair">
-      <a href="{{ url_for('customer_days_page', account_number=number, show='flagged') }}"><strong class="{{ 'value-flag' if home.flagged_nights else '' }}">{{ "{:,}".format(home.flagged_nights) }}</strong><span>Flagged night{{ "" if home.flagged_nights == 1 else "s" }} &rarr;</span></a>
-      <a href="{{ url_for('customer_alerts_page', account_number=number) }}"><strong class="{{ 'value-flag' if home.jumps else '' }}">{{ "{:,}".format(home.jumps) }}</strong><span>Sudden jump{{ "" if home.jumps == 1 else "s" }} &rarr;</span></a>
-    </div>
-    <p class="plain-note">Across your recorded history. Open a list to see the dates, readings and the rule that flagged each one.</p>
-    <p class="plain-note">A flag does not establish a cause, a fault or a billing error.</p>
-  </section>
-
-  <section class="section-block home-card" aria-labelledby="home-notes">
-    <h2 id="home-notes">Your notes</h2>
-    <p class="home-figure"><strong>{{ home.note_days }}</strong> <span>day{{ "" if home.note_days == 1 else "s" }} with a note</span></p>
-    {% if home.latest_note %}
-      <p class="plain-note">Latest{% if home.latest_note.date %} &middot; {{ home.latest_note.date|long_date }}{% endif %}</p>
-      <p>&ldquo;{{ home.latest_note.text }}&rdquo;</p>
-    {% else %}
-      <p class="plain-note">Write down what was happening on a day, so it is there when you look back.</p>
-    {% endif %}
-    <a class="button-secondary button-small" href="{{ url_for('customer_notes_page', account_number=number) }}">Read or add a note</a>
-  </section>
-
-  {% if home.highest_night %}
-  <section class="section-block home-card" aria-labelledby="home-highest-night">
-    <p class="section-kicker">Highest overnight use</p>
-    <h2 id="home-highest-night">{{ home.highest_night.date|long_date }}</h2>
-    {% if home.highest_night.window %}<p class="plain-note">{{ home.highest_night.window }}</p>{% endif %}
-    <p class="home-figure"><strong>{{ home.highest_night.kw }}</strong> <span>kW average</span></p>
-    {% if home.baseline_kw is not none %}<p>Compared with your overnight baseline of {{ home.baseline_kw }} kW.</p>{% endif %}
-    <a class="button-secondary button-small" href="{{ url_for('day_report_page', account_number=number, date=home.highest_night.date) }}">See this night's readings</a>
-  </section>
-  {% endif %}
-
-  {% if home.largest_jump %}
-  <section class="section-block home-card" aria-labelledby="home-largest-jump">
-    <p class="section-kicker">Largest sudden jump</p>
-    <h2 id="home-largest-jump">{{ home.largest_jump.date|long_date }}</h2>
-    {% if home.largest_jump.window %}<p class="plain-note">{{ home.largest_jump.window }}</p>{% endif %}
-    <p class="home-figure"><strong>+{{ home.largest_jump.change_kw }}</strong> <span>kW change</span></p>
-    {% if home.largest_jump.reached_kw is not none %}<p>The reading reached {{ home.largest_jump.reached_kw }} kW{% if home.largest_jump.at %} at {{ home.largest_jump.at }}{% else %}.{% endif %}</p>{% endif %}
-    <a class="button-secondary button-small" href="{{ url_for('day_report_page', account_number=number, date=home.largest_jump.date) }}">See this jump in the day report</a>
-  </section>
-  {% endif %}
-</div>
+{{ home_cards(home, number) }}
 
 {% if home.setup %}
 <section class="section-block" aria-labelledby="home-setup">

@@ -1,8 +1,7 @@
 {% extends "marketing_base.html" %}
-{% from "_hew_ui.html" import icon, bar_chart, logo %}
+{% from "_hew_ui.html" import icon, logo %}
 {% from "_plan_cards.html" import plan_cards %}
-
-{% set sample_month = [52, 48, 61, 55, 47, 50, 58, 63, 49, 46, 57, 60, 66, 54, 51, 49, 62, 71, 58, 53, 50, 64, 69, 75, 61, 56, 59, 72, 78, 66] %}
+{% from "_home_cards.html" import home_cards %}
 
 {% block content %}
   {# ================= HERO ================= #}
@@ -45,17 +44,21 @@
         </div>
       </div>
 
-      <aside class="hew-hero-preview" aria-label="Sample energy summary">
+      <aside class="hew-hero-preview" aria-label="Sample of the My Home page">
         <header>
-          <span>My Home <span class="hew-muted">· Last 30 Days</span></span>
+          <span>My Home</span>
           <span class="hew-sample-tag">Sample data</span>
         </header>
-        {{ bar_chart(sample_month, flagged=(23, 28), width=360, height=96, label="Sample daily electricity use for 30 days") }}
         <div class="hew-stats-row">
-          <div class="hew-stat"><strong>842<small>kWh</small></strong><span class="hew-delta">↑ 4%</span></div>
-          <div class="hew-stat"><strong>0.38<small>kW</small></strong><span>Overnight baseline</span></div>
-          <div class="hew-stat"><strong>5</strong><span>Insights</span></div>
+          <div class="hew-stat"><strong>{{ "{:,}".format(sample_home.days) }}</strong><span>days measured</span></div>
+          <div class="hew-stat"><strong>{{ sample_home.baseline_kw }}<small>kW</small></strong><span>baseline at night</span></div>
+          <div class="hew-stat"><strong class="hew-flag">{{ sample_home.flagged_nights }}</strong><span>flagged nights</span></div>
         </div>
+        <p class="hew-hero-finding">
+          <span class="hew-eyebrow">Highest overnight use</span>
+          <strong>{{ sample_home.highest_night.date|long_date }}</strong>
+          {{ sample_home.highest_night.kw }} kW average, compared with an overnight baseline of {{ sample_home.baseline_kw }} kW.
+        </p>
       </aside>
     </div>
   </section>
@@ -85,7 +88,7 @@
           <div class="hew-step-art">{{ icon("plug") }}</div>
           <div class="hew-step-body">
             <h3><span class="hew-step-num">1</span>Connect</h3>
-            <p>Add your home and electric account, then upload the usage file your utility provides. Some utilities can send it automatically after a one-time setup.</p>
+            <p>Add your home and electric account, then upload the usage file your utility provides.</p>
           </div>
         </article>
         <article class="hew-card hew-step">
@@ -110,43 +113,24 @@
   <section class="hew-section hew-section-alt">
     <div class="hew-wrap">
       <div class="hew-section-head">
-        <span class="hew-eyebrow">Your dashboard</span>
+        <span class="hew-eyebrow">My Home</span>
         <h2>Your energy, beautifully explained.</h2>
-        <p class="hew-lead">See usage by hour, day and month, follow your overnight baseline, and review the changes that deserve a closer look.</p>
+        <p class="hew-lead">This is the first page you see: how much history you have, your overnight baseline, the readings worth a closer look, and your notes. Each card opens the page with the detail.</p>
       </div>
 
-      <div class="hew-dash" aria-label="Sample dashboard">
+      <div class="hew-dash" aria-label="Sample of the My Home page">
         <div class="hew-dash-nav" aria-hidden="true">
           <span class="hew-brand">{{ logo() }}Home Energy Watch</span>
-          <span class="is-active">{{ icon("grid") }}Dashboard</span>
-          <span>{{ icon("bars") }}Usage Explorer</span>
-          <span>{{ icon("spark") }}Insights</span>
-          <span>{{ icon("fan") }}Appliances</span>
-          <span>{{ icon("document") }}Reports</span>
-          <span>{{ icon("home") }}Properties</span>
+          {% for label, glyph in sample_menu %}
+          <span{% if loop.first %} class="is-active"{% endif %}>{{ icon(glyph) }}{{ label }}</span>
+          {% endfor %}
         </div>
         <div class="hew-dash-main">
           <div class="hew-dash-top">
-            <div><h3>My Home</h3><span class="hew-muted">Your energy overview</span></div>
+            <div><h3>My Home</h3><span class="hew-muted">What you see when you sign in</span></div>
             <span class="hew-sample-tag">Sample data</span>
           </div>
-          <div class="hew-dash-tiles">
-            <div class="hew-card">{{ icon("zap") }}<div class="hew-stat"><strong>842<small>kWh</small></strong><span>Energy used</span></div></div>
-            <div class="hew-card">{{ icon("moon") }}<div class="hew-stat"><strong>0.38<small>kW</small></strong><span>Overnight baseline</span></div></div>
-            <div class="hew-card">{{ icon("alert") }}<div class="hew-stat"><strong>2</strong><span>Flagged nights</span></div></div>
-            <div class="hew-card">{{ icon("spark") }}<div class="hew-stat"><strong>5</strong><span>New insights</span></div></div>
-          </div>
-          <div class="hew-dash-grid">
-            <div class="hew-card">
-              <h4>Daily Electricity Use</h4>
-              {{ bar_chart(sample_month, flagged=(23, 28), width=520, height=140, label="Sample daily electricity use with two flagged days") }}
-            </div>
-            <div class="hew-card hew-insight-card">
-              <h4><span class="hew-icon-tile is-amber">{{ icon("moon") }}</span>Key insight</h4>
-              <p>Overnight use on two nights was well above your usual baseline. Open those days to see the hours involved and the weather that night.</p>
-              <span class="hew-chip">{{ icon("cloud-sun") }} Weather added to flagged days</span>
-            </div>
-          </div>
+          {{ home_cards(sample_home, preview=True) }}
         </div>
       </div>
     </div>
@@ -194,20 +178,40 @@
       </div>
       <div class="hew-faq">
         <details>
-          <summary>Where does my energy data come from?</summary>
-          <p>From your electric utility. Most utilities let you download your usage history as a Green Button file or spreadsheet, and Home Energy Watch reads interval XML and CSV files directly. Step-by-step download guides are included for many utilities.</p>
+          <summary>Will this work with my electric utility?</summary>
+          <p>If your utility lets you download your usage history, yes. Home Energy Watch reads Green Button XML files and interval CSV files, and has step-by-step download guides for 25 utilities.</p>
         </details>
         <details>
-          <summary>Which utilities can connect automatically?</summary>
-          <p>Automatic updates are available where a utility has approved Home Energy Watch and the connection is switched on for your account. Everyone else can upload their utility's download at any time and get the same analysis.</p>
+          <summary>What do I need to get started?</summary>
+          <p>Your online login with your electric utility and the usage file it lets you download. You add your home, upload the file, and your history appears.</p>
         </details>
         <details>
-          <summary>What does a flagged night mean?</summary>
-          <p>It means overnight use rose well above your usual baseline, a good moment to take a closer look. Each flag shows the rule that produced it.</p>
+          <summary>Do I need to install anything?</summary>
+          <p>No. There is no hardware and nothing is attached to your meter or panel.</p>
         </details>
         <details>
-          <summary>Can I share my reports?</summary>
-          <p>Yes. Download reports as files, or give someone you trust access to your account as a viewer or manager.</p>
+          <summary>How much history do I need?</summary>
+          <p>Start with whatever your utility gives you. More history gives a steadier picture of what is usual for your home, so download as far back as your utility allows.</p>
+        </details>
+        <details>
+          <summary>How often do my readings update?</summary>
+          <p>Whenever you upload a new file. Automatic updates aren't available yet. My Home always shows the date of your latest reading.</p>
+        </details>
+        <details>
+          <summary>What does a flag mean, and what should I do?</summary>
+          <p>A flag marks a night or a reading that was well above what is usual for your home, and shows when and by how much. It does not say why, and it does not prove a fault, theft or a billing error. Open the day, look at the hours involved, and add a note if you know what was running.</p>
+        </details>
+        <details>
+          <summary>Can I manage more than one home?</summary>
+          <p>Yes. Each electric account is one meter and has its own subscription, at $9.99 a month or $99.99 a year. You switch between homes from the menu.</p>
+        </details>
+        <details>
+          <summary>Who can see my account and readings?</summary>
+          <p>You, anyone you give viewer or manager access, and Home Energy Watch staff. Approved reviewers at your state's utility commission can read your home's record but cannot change it, and every look is recorded.</p>
+        </details>
+        <details>
+          <summary>What can I download or print?</summary>
+          <p>You can print the report for any day, and download a comparison of two periods as a written report, CSV or JSON.</p>
         </details>
       </div>
     </div>

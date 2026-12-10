@@ -1,0 +1,74 @@
+{# The My Home cards. The signed-in page and the public homepage preview both draw them from here,
+   so the homepage can only ever show what My Home shows. In the preview nothing is a link. #}
+{% macro onward(endpoint, label, args, preview, number) -%}
+  {% if preview %}<span class="hew-preview-link">{{ label }}</span>{% else %}<a class="button-secondary button-small" href="{{ url_for(endpoint, account_number=number, **args) }}">{{ label }}</a>{% endif %}
+{%- endmacro %}
+
+{% macro home_cards(home, number=None, preview=False) %}
+{% set card = "hew-card hew-home-card" if preview else "section-block home-card" %}
+{% set tag = "h4" if preview else "h2" %}
+<div class="home-cards{{ " hew-home-cards" if preview else "" }}">
+  <section class="{{ card }}" aria-labelledby="home-use">
+    <{{ tag }} id="home-use">Your electricity use</{{ tag }}>
+    <p class="home-figure"><strong>{{ "{:,}".format(home.days) }}</strong> <span>day{{ "" if home.days == 1 else "s" }} measured</span></p>
+    {% if home.first_day and home.last_day %}<p>{{ home.first_day|long_date }} to {{ home.last_day|long_date }}</p>{% endif %}
+    {% if home.peak_kw is not none %}<p>Highest recorded draw: <strong>{{ home.peak_kw }} kW</strong></p>{% endif %}
+    {{ onward('customer_days_page', "See daily electricity use", {}, preview, number) }}
+  </section>
+
+  <section class="{{ card }}" aria-labelledby="home-night">
+    <{{ tag }} id="home-night">Your nighttime use</{{ tag }}>
+    {% if home.baseline_kw is not none %}
+      <p class="home-figure"><strong>{{ home.baseline_kw }}</strong> <span>kW baseline</span></p>
+      <p>The usual steady draw during your chosen night hours{% if home.night %} ({{ home.night }}){% endif %}.</p>
+    {% else %}
+      <p>There are not enough night readings yet to work out a usual level.</p>
+    {% endif %}
+    {{ onward('customer_hourly_page', "See your hourly pattern", {}, preview, number) }}
+  </section>
+
+  <section class="{{ card }}" aria-labelledby="home-look">
+    <{{ tag }} id="home-look">Readings to look at</{{ tag }}>
+    <div class="home-pair">
+      {% if preview %}<span><strong class="{{ 'value-flag' if home.flagged_nights else '' }}">{{ "{:,}".format(home.flagged_nights) }}</strong><span>Flagged night{{ "" if home.flagged_nights == 1 else "s" }} &rarr;</span></span>{% else %}<a href="{{ url_for('customer_days_page', account_number=number, show='flagged') }}"><strong class="{{ 'value-flag' if home.flagged_nights else '' }}">{{ "{:,}".format(home.flagged_nights) }}</strong><span>Flagged night{{ "" if home.flagged_nights == 1 else "s" }} &rarr;</span></a>{% endif %}
+      {% if preview %}<span><strong class="{{ 'value-flag' if home.jumps else '' }}">{{ "{:,}".format(home.jumps) }}</strong><span>Sudden jump{{ "" if home.jumps == 1 else "s" }} &rarr;</span></span>{% else %}<a href="{{ url_for('customer_alerts_page', account_number=number) }}"><strong class="{{ 'value-flag' if home.jumps else '' }}">{{ "{:,}".format(home.jumps) }}</strong><span>Sudden jump{{ "" if home.jumps == 1 else "s" }} &rarr;</span></a>{% endif %}
+    </div>
+    <p class="plain-note">Across your recorded history. Open a list to see the dates, readings and the rule that flagged each one.</p>
+    <p class="plain-note">A flag does not establish a cause, a fault or a billing error.</p>
+  </section>
+
+  <section class="{{ card }}" aria-labelledby="home-notes">
+    <{{ tag }} id="home-notes">Your notes</{{ tag }}>
+    <p class="home-figure"><strong>{{ home.note_days }}</strong> <span>day{{ "" if home.note_days == 1 else "s" }} with a note</span></p>
+    {% if home.latest_note %}
+      <p class="plain-note">Latest{% if home.latest_note.date %} &middot; {{ home.latest_note.date|long_date }}{% endif %}</p>
+      <p>&ldquo;{{ home.latest_note.text }}&rdquo;</p>
+    {% else %}
+      <p class="plain-note">Write down what was happening on a day, so it is there when you look back.</p>
+    {% endif %}
+    {{ onward('customer_notes_page', "Read or add a note", {}, preview, number) }}
+  </section>
+
+  {% if home.highest_night %}
+  <section class="{{ card }}" aria-labelledby="home-highest-night">
+    <p class="section-kicker">Highest overnight use</p>
+    <{{ tag }} id="home-highest-night">{{ home.highest_night.date|long_date }}</{{ tag }}>
+    {% if home.highest_night.window %}<p class="plain-note">{{ home.highest_night.window }}</p>{% endif %}
+    <p class="home-figure"><strong>{{ home.highest_night.kw }}</strong> <span>kW average</span></p>
+    {% if home.baseline_kw is not none %}<p>Compared with your overnight baseline of {{ home.baseline_kw }} kW.</p>{% endif %}
+    {{ onward('day_report_page', "See this night's readings", dict(date=home.highest_night.date), preview, number) }}
+  </section>
+  {% endif %}
+
+  {% if home.largest_jump %}
+  <section class="{{ card }}" aria-labelledby="home-largest-jump">
+    <p class="section-kicker">Largest sudden jump</p>
+    <{{ tag }} id="home-largest-jump">{{ home.largest_jump.date|long_date }}</{{ tag }}>
+    {% if home.largest_jump.window %}<p class="plain-note">{{ home.largest_jump.window }}</p>{% endif %}
+    <p class="home-figure"><strong>+{{ home.largest_jump.change_kw }}</strong> <span>kW change</span></p>
+    {% if home.largest_jump.reached_kw is not none %}<p>The reading reached {{ home.largest_jump.reached_kw }} kW{% if home.largest_jump.at %} at {{ home.largest_jump.at }}{% else %}.{% endif %}</p>{% endif %}
+    {{ onward('day_report_page', "See this jump in the day report", dict(date=home.largest_jump.date), preview, number) }}
+  </section>
+  {% endif %}
+</div>
+{% endmacro %}

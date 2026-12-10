@@ -339,3 +339,104 @@ def test_times_and_parts_of_an_address():
     assert home_profile.split_address("Apt 4, 12 Oak Ln, Portland, Oregon") == {"street_address": "Apt 4, 12 Oak Ln", "city": "Portland", "state": "OR"}
     assert home_profile.split_address("33 Winterberry Lane") == {"street_address": "33 Winterberry Lane", "city": "", "state": ""}
     assert home_profile.split_address(None) == {"street_address": "", "city": "", "state": ""}
+
+
+def test_the_homepage_preview_shows_what_my_home_shows(home):
+    """The public preview is drawn by the same template as the signed-in page, with sample figures."""
+    app.add_customer_account_note("acct-1", app.get_customer_user_by_email("owner@example.com"), "2024-01-01", "Space heater in the garage overnight")
+    public = home.get("/", base_url="https://homeenergywatch.com")
+    assert public.status_code == 200
+    page, html = lxml_html.fromstring(public.data), public.get_data(as_text=True)
+    real, _html = doc(home, "/customer")
+
+    preview = page.xpath('//div[@aria-label="Sample of the My Home page"]')[0]
+    shown = [text.strip() for text in preview.xpath('.//div[contains(@class, "hew-dash-nav")]/span[not(contains(@class, "hew-brand"))]/text()') if text.strip()]
+    assert shown == menu(real)[:7] == ["My Home", "Usage", "Changes", "Compare", "Notes", "My House", "Utility & Data"]
+
+    def words(cards):
+        """Everything a card says, with the figures and dates taken out."""
+        import re
+        said = []
+        for card in cards:
+            text = " ".join(card.text_content().split())
+            text = re.sub(r"[A-Z][a-z]+ \d{1,2}(st|nd|rd|th), \d{4}", "DATE", text)
+            text = re.sub(r"\(?\d{1,2}:\d{2}(–\d{1,2}:\d{2})? [ap]\.m\.\)?", "TIME", text)
+            text = re.sub(r"“.*?”", "NOTE", text)
+            said.append(re.sub(r"[+]?\d[\d,.]*", "N", text).replace("day with", "days with").replace("night →", "nights →").replace("jump →", "jumps →"))
+        return said
+    sample = words(preview.xpath('.//div[contains(@class, "home-cards")]/section'))
+    signed_in = words(real.xpath('//div[contains(@class, "home-cards")]/section'))
+    assert len(sample) == 6 and len(signed_in) >= 5 and signed_in == sample[:len(signed_in)]      # This test home has no sudden jump to show.
+    assert not preview.xpath(".//a") and "Sample data" in preview.text_content()       # A picture of the page, not a way into it.
+
+    hero = page.xpath('//aside[contains(@class, "hew-hero-preview")]')[0].text_content()
+    assert "Sample data" in hero and "days measured" in hero and "flagged nights" in hero and "Highest overnight use" in hero
+    # Nothing the signed-in page does not have.
+    for gone in ("kWh", "Insights", "New insights", "Key insight", "Usage Explorer", "Appliances</span>", "Properties", "Last 30 Days", "Energy used", "↑ 4%"):
+        assert gone not in preview.text_content() and gone not in hero, gone
+    assert "Some utilities can send it automatically" not in html
+
+
+def test_the_homepage_questions_say_only_what_is_true_today(home):
+    import utility_guides
+    public = home.get("/", base_url="https://homeenergywatch.com")
+    page, text = lxml_html.fromstring(public.data), " ".join(lxml_html.fromstring(public.data).xpath('string(//div[contains(@class, "hew-faq")])').split())
+    assert [question.strip() for question in page.xpath('//div[contains(@class, "hew-faq")]//summary/text()')] == [
+        "Will this work with my electric utility?", "What do I need to get started?", "Do I need to install anything?",
+        "How much history do I need?", "How often do my readings update?", "What does a flag mean, and what should I do?",
+        "Can I manage more than one home?", "Who can see my account and readings?", "What can I download or print?",
+    ]
+    # The figures in the answers are the ones the product uses.
+    assert f"download guides for {len(utility_guides.UTILITY_DOWNLOAD_GUIDES)} utilities" in text
+    labels = {plan["price_label"] for plan in app.list_offered_billing_plans()}
+    assert {"$9.99 / month", "$99.99 / year"} <= labels and "$9.99 a month or $99.99 a year" in text
+    assert "Automatic updates aren't available yet." in text
+    assert "does not prove a fault, theft or a billing error" in text
+    assert "Approved reviewers at your state's utility commission can read your home's record but cannot change it, and every look is recorded." in text
+    for gone in ("connect automatically", "switched on for your account", "ZIP", "everything on file", "Duke"):
+        assert gone not in text, gone
+
+
+def test_the_privacy_notice_says_who_at_a_commission_can_read_a_home(home, monkeypatch):
+    import commission_review
+    page = home.get("/privacy", base_url="https://homeenergywatch.com")
+    text = " ".join(lxml_html.fromstring(page.data).xpath('string(//section[@id="commission-review"])').split())
+    assert "State utility commission review" in text
+    for said in (
+        "Approved reviewers at the public utility commission for the state your home is in can read your home's record.",
+        "You are not asked to opt in, and a commission in another state cannot read your home's record.",
+        "A reviewer cannot change, upload, download, or delete anything.",
+        "Home Energy Watch approves each reviewer before they can read any home.",
+        "we record who they are, which commission they work for, what they opened, and when",
+    ):
+        assert said in text, said
+    # Everything the in-app notice lists as visible or hidden is accounted for here too.
+    for word in ("readings", "reports", "profile", "service address", "equipment", "breaker box", "notes", "rules", "map",
+                 "sign-in", "email address", "people you gave access to", "billing"):
+        assert word in text, word
+    assert len(commission_review.VISIBLE) == 5 and len(commission_review.HIDDEN) == 4      # A new line there needs a line here.
+    assert b"reviewers assigned to that electric account" not in page.data
+    # The in-app notice no longer names a page customers do not have.
+    notice = home.get("/commission-review", query_string=Q).get_data(as_text=True)
+    assert "Household Guide" not in notice and "Billing, payment and subscription details" in notice
+    monkeypatch.setenv("POWER_HOUSEHOLD_GUIDE", "1")
+    assert "Household Guide" in home.get("/commission-review", query_string=Q).get_data(as_text=True)
+
+
+def test_the_privacy_notice_carries_its_own_date_and_promises_no_archive(home):
+    privacy = home.get("/privacy", base_url="https://homeenergywatch.com").get_data(as_text=True)
+    assert app.CURRENT_PRIVACY_VERSION == "2026-12-09" and "Effective December 9th, 2026" in privacy
+    assert "account archive" not in privacy and "You can withdraw utility-data permission and ask us to correct or delete account information." in privacy
+    # The terms and the data permission did not change, so their dates did not either.
+    assert (app.CURRENT_TERMS_VERSION, app.CURRENT_UTILITY_AUTHORIZATION_VERSION) == ("2026-07-21", "2026-07-21")
+    assert "Effective July 21st, 2026" in home.get("/terms", base_url="https://homeenergywatch.com").get_data(as_text=True)
+    assert "Effective July 21st, 2026" in home.get("/utility-data-authorization", base_url="https://homeenergywatch.com").get_data(as_text=True)
+    features = home.get("/features", base_url="https://homeenergywatch.com").get_data(as_text=True)
+    assert "account archive" not in features and "ZIP" not in features
+    # A new customer's acceptance is recorded against the notice as it reads now.
+    app.create_customer_user("new@example.com", "New Person", "customer-password-123")
+    with app.get_db_connection() as conn:
+        app.record_customer_policy_acceptance(conn, int(app.get_customer_user_by_email("new@example.com")["id"]),
+                                              accepted_at=app.timestamp_now(), remote_hash=None, user_agent_hash=None)
+        row = conn.execute("SELECT terms_version, privacy_version FROM customer_policy_acceptances ORDER BY id DESC LIMIT 1").fetchone()
+    assert (row["terms_version"], row["privacy_version"]) == ("2026-07-21", "2026-12-09")

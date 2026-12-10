@@ -615,7 +615,7 @@ SUPPORT_EMAIL = os.getenv("POWER_SUPPORT_EMAIL", "support@homeenergywatch.com")
 DEFAULT_MARKETING_HOSTS = ("homeenergywatch.com", "www.homeenergywatch.com")
 DEFAULT_APP_HOSTS = ("app.homeenergywatch.com",)
 CURRENT_TERMS_VERSION = "2026-07-21"
-CURRENT_PRIVACY_VERSION = "2026-07-21"
+CURRENT_PRIVACY_VERSION = "2026-12-09"
 CURRENT_UTILITY_AUTHORIZATION_VERSION = "2026-07-21"
 UTILITY_AUTHORIZATION_SCOPE = (
     "Import, store, analyze, compare, and report electricity usage for this account."
@@ -15467,6 +15467,9 @@ def create_web_app() -> Flask:
             "support_email": SUPPORT_EMAIL,
             "public_plans": list_offered_billing_plans(),
             # Licensed photographs are optional; pages fall back to drawn artwork.
+            # The homepage preview of My Home: the real menu and the real cards, with sample figures.
+            "sample_home": my_home.SAMPLE,
+            "sample_menu": [(entry["label"], entry["icon"]) for entry in customer_sections.SECTIONS if not entry.get("group")],
             "hero_photo_available": (STATIC_DIR / "img" / "hero-home.jpg").is_file(),
             "professional_photo_available": (STATIC_DIR / "img" / "professional.jpg").is_file(),
             "terms_url": build_absolute_url(marketing_base_url, "/terms"),
@@ -17012,7 +17015,7 @@ def create_web_app() -> Flask:
     def terms_page():
         return render_template(
             "marketing_terms.html",
-            effective_date="July 21, 2026",
+            effective_date=long_date(CURRENT_TERMS_VERSION),
             **build_marketing_page_context(
                 page_title="Terms",
                 page_description="The terms for using Home Energy Watch to store and review electric usage history.",
@@ -17024,7 +17027,7 @@ def create_web_app() -> Flask:
     def privacy_page():
         return render_template(
             "marketing_privacy.html",
-            effective_date="July 21, 2026",
+            effective_date=long_date(CURRENT_PRIVACY_VERSION),
             **build_marketing_page_context(
                 page_title="Privacy Notice",
                 page_description="How Home Energy Watch handles account, household, usage, and billing information.",
@@ -17036,7 +17039,7 @@ def create_web_app() -> Flask:
     def utility_data_authorization_page():
         return render_template(
             "marketing_data_authorization.html",
-            effective_date="July 21, 2026",
+            effective_date=long_date(CURRENT_UTILITY_AUTHORIZATION_VERSION),
             authorization_scope=UTILITY_AUTHORIZATION_SCOPE,
             **build_marketing_page_context(
                 page_title="Utility Data Permission",
@@ -19940,7 +19943,7 @@ def create_web_app() -> Flask:
             "commission_sharing.html",
             sharing=commission_review.for_account(sys.modules[__name__], account["account_number"]),
             visible=commission_review.VISIBLE,
-            hidden=commission_review.HIDDEN,
+            hidden=[line for line in commission_review.HIDDEN if household_guide_enabled() or "Household Guide" not in line],
             account=account,
             active_account_number=account["account_number"],
             customer_mode=actor["kind"] == "customer",
