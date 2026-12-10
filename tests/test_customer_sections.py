@@ -1,0 +1,341 @@
+"""The customer menu in seven sections, My Home, My House and Utility account details."""
+from pathlib import Path
+
+import pytest
+from lxml import html as lxml_html
+
+import app
+import customer_sections
+import home_profile
+from test_app import authorize_account, configure_tmp_paths, customer_sign_in, sign_in
+
+FIXTURE = Path(__file__).parent / "fixtures" / "sample_interval.xml"
+Q = {"account_number": "acct-1"}
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    configure_tmp_paths(tmp_path, monkeypatch)
+    app.web_app.config["TESTING"] = True
+    monkeypatch.setattr(app, "load_day_weather", lambda *args, **kwargs: {"available": False, "reason": "off"})
+    monkeypatch.setattr(app.weather_noaa, "locate", lambda *args, **kwargs: None)
+    monkeypatch.setattr(app, "lookup_energy_company_by_zip", lambda zip_code, address=None: {"energy_company": "Duke Energy Progress, LLC"})
+    history = tmp_path / "input" / "history.xml"
+    history.parent.mkdir(parents=True, exist_ok=True)
+    history.write_bytes(FIXTURE.read_bytes())
+    app.import_interval_file_to_db(history, account_number="acct-1", display_name="My home")
+    authorize_account("acct-1", email="owner@example.com")
+    app.save_account_profile("acct-1", display_name="My home", energy_company="Duke Energy Progress, LLC")
+    app.save_household_profile("acct-1", {"address": "12 Oak Ln, Asheville, NC", "zip_code": "28801", "occupant_count": "2",
+                                          "heating_system": "Heat pump", "cooling_system": "Heat pump", "water_heater": "Electric tank"})
+    client = app.web_app.test_client()
+    customer_sign_in(client)
+    return client
+
+
+def doc(client, path, **query):
+    response = client.get(path, query_string={**Q, **query})
+    assert response.status_code == 200, path
+    return lxml_html.fromstring(response.data), response.get_data(as_text=True)
+
+
+def menu(document):
+    return [text.strip() for text in document.xpath('//nav[@aria-label="Main menu"]//a/span/text()')]
+
+
+def tabs(document):
+    return [text.strip() for text in document.xpath('//nav[contains(@class, "section-tabs")]//a/text()')]
+
+
+def title(document):
+    return document.xpath('string(//header[contains(@class, "app-topbar")]//h1)').strip()
+
+
+def test_the_menu_has_seven_sections_and_your_account(home):
+    document, html = doc(home, "/customer")
+    assert menu(document) == ["My Home", "Usage", "Changes", "Compare", "Notes", "My House", "Utility & Data", "Sign-in, billing & privacy"]
+    assert document.xpath('//nav[@aria-label="Main menu"]//p[contains(@class, "app-nav-group")]/text()') == ["Your account"]
+    assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current]/span/text()') == ["My Home"]
+    assert tabs(document) == [] and title(document) == "My Home"
+    for gone in ("Household Guide", "Administration", "Inventory</span>", "Overview</span>", "Daily</span>", "Get history"):
+        assert gone not in html, gone
+
+
+@pytest.mark.parametrize("section, expected", [
+    ("usage", ["Days", "Weeks", "Months", "Years", "Typical day"]),
+    ("changes", ["Flagged days", "Spike intervals", "Alert settings"]),
+    ("compare", ["Two periods", "Homes", "Typical homes"]),
+    ("house", ["Home details", "Equipment", "Virtual breaker box", "Set up this home"]),
+    ("utility", ["Your readings", "Utility account details", "People & access", "Upload a file", "Get my file", "Automatic updates", "Import permission"]),
+    ("account", ["Sign-in & security", "Billing", "Data & privacy"]),
+])
+def test_every_tab_opens_lights_itself_and_carries_its_name(home, section, expected):
+    entry = next(item for item in customer_sections.SECTIONS if item["key"] == section)
+    assert [label for label, _endpoint, _args in entry["tabs"]] == expected
+    titles = {"Home details": "My House", "Your readings": "Utility & Data"}
+    with app.web_app.test_request_context():
+        links = [(label, app.url_for(endpoint, **Q, **fixed)) for label, endpoint, fixed in entry["tabs"]]
+    for label, link in links:
+        response = home.get(link)
+        assert response.status_code == 200, link
+        document = lxml_html.fromstring(response.data)
+        assert tabs(document) == expected, link
+        assert document.xpath('//nav[contains(@class, "section-tabs")]//a[@aria-current="page"]/text()') == [label], link
+        assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current]/span/text()') == [entry["label"]], link
+        assert title(document) == titles.get(label, label), link
+        assert document.xpath('string(//header[contains(@class, "app-topbar")]//p[contains(@class, "eyebrow")])').strip() == (entry.get("group") or entry["label"])
+
+
+def test_pages_without_a_tab_sit_under_the_right_one(home):
+    for path, section, tab, name in (
+        ("/day-report", "Usage", "Days", "Day"),
+        ("/customer/home-setup", "My House", "Equipment", "Describe your house"),
+        ("/commission-review", "Utility & Data", "People & access", "Commission access information"),
+    ):
+        document, _html = doc(home, path)
+        assert document.xpath('//nav[@aria-label="Main menu"]//a[@aria-current]/span/text()') == [section], path
+        assert document.xpath('//nav[contains(@class, "section-tabs")]//a[@aria-current="page"]/text()') == [tab], path
+        assert title(document) == name, path
+
+
+def test_staff_keep_their_own_menu(home):
+    staff = app.web_app.test_client()
+    sign_in(staff)
+    document = lxml_html.fromstring(staff.get("/", query_string=Q).data)
+    labels = menu(document)
+    assert "Overview" in labels and "Spike intervals" in labels and "My House" not in labels and "Utility & Data" not in labels
+    assert not document.xpath('//nav[contains(@class, "section-tabs")]')
+    assert document.xpath('//*[contains(@class, "readout-strip")]')              # The review desk's overview is unchanged.
+
+
+def test_my_home_is_six_cards_each_leading_somewhere(home):
+    owner = app.get_customer_user_by_email("owner@example.com")
+    app.add_customer_account_note("acct-1", owner, "2024-01-01", "Space heater in the garage overnight")
+    document, html = doc(home, "/customer")
+    cards = document.xpath('//div[contains(@class, "home-cards")]/section')
+    headings = [card.xpath("string(.//h2)").strip() for card in cards]
+    assert headings[:4] == ["Your electricity use", "Your nighttime use", "Readings to look at", "Your notes"]
+    analysis_rows = app.load_intervals_from_db("acct-1")
+    assert not analysis_rows.empty
+    # Each card has one way onward, to the page that holds the detail.
+    links = [card.xpath(".//a/@href") for card in cards]
+    assert links[0][0].startswith("/customer/days?") and links[1][0].startswith("/customer/hourly?")
+    assert any("show=flagged" in link for link in links[2]) and any(link.startswith("/customer/alerts?") for link in links[2])
+    assert links[3][0].startswith("/customer/notes?")
+    for card in cards[4:]:
+        kicker = card.xpath('string(.//p[contains(@class, "section-kicker")])').strip()
+        assert kicker in ("Highest overnight use", "Largest sudden jump")
+        day = card.xpath(".//a/@href")[0]
+        assert day.startswith("/day-report?") and "date=20" in day                # The finding opens its own day.
+        assert card.xpath("string(.//h2)").strip().endswith(("2024", "2025", "2026"))
+    # Dates are written out, and nothing from the old strip or the rule read-out is repeated.
+    assert "January 1st, 2024" in html and "Space heater in the garage overnight" in html
+    for gone in ("readout-strip", "rule-strip", "dashboard-links", "What the current rules picked out", "All-on ceiling", "Source files", "Run at"):
+        assert gone not in html, gone
+    assert html.count("day with a note") + html.count("days with a note") == 1
+    assert "A flag does not establish a cause, a fault or a billing error." in html
+    assert "Finish setting up your home" in html and " of 5 done." in html
+
+
+def test_the_home_chooser_names_the_home_and_offers_another(home):
+    document, _html = doc(home, "/customer/house")
+    chooser = document.xpath('//div[contains(@class, "home-chooser")]')[0]
+    assert chooser.xpath("string(.//strong)").strip() == "My home" and "Duke Energy Progress, LLC" in chooser.text_content()
+    assert chooser.xpath('.//a[contains(@class, "home-chooser-add")]/text()') == ["+ Add electric account"]
+    assert not chooser.xpath(".//details")                                       # One home: nothing to switch between.
+
+    authorize_account("acct-2", email="owner@example.com")
+    app.save_account_profile("acct-2", display_name="The cabin", energy_company="Haywood EMC")
+    document, _html = doc(home, "/customer/house")
+    chooser = document.xpath('//div[contains(@class, "home-chooser")]')[0]
+    switch = chooser.xpath(".//details//a/@href")
+    assert switch == ["/customer/house?account_number=acct-1", "/customer/house?account_number=acct-2"]     # Stay on the page, change the home.
+    assert "The cabin" in chooser.text_content() and "All homes" in chooser.text_content()
+    homes = home.get("/customer/account", query_string=Q)
+    assert homes.status_code == 200 and b"Your homes" in homes.data and b"save_account" not in homes.data
+    assert b'name="energy_company"' not in homes.data                            # The long account form is gone for customers.
+
+
+def test_house_details_save_only_the_house_and_check_what_was_typed(home):
+    document, _html = doc(home, "/customer/house")
+    form = document.xpath('//form[contains(@action, "/customer/house")]')[0]
+    assert [field.get("name") for field in form.xpath('.//select | .//input[not(@type="hidden")] | .//textarea')] == ["occupant_count", "year_built", "square_footage", "about"]
+    assert form.xpath('.//textarea/@maxlength') == ["500"] and "sq ft" in form.text_content()
+    assert form.xpath('.//select[@name="occupant_count"]/option[@selected]/@value') == ["2"]
+
+    saved = home.post("/customer/house", data={**Q, "occupant_count": "3", "year_built": "1641", "square_footage": "1,850", "about": "Unfinished addition at the back."}, follow_redirects=True)
+    assert b"House details saved." in saved.data
+    profile = app.load_household_profile("acct-1")
+    assert (profile["occupant_count"], profile["year_built"], profile["square_footage"], profile["notes"]) == (3, 1641, 1850, "Unfinished addition at the back.")
+    # Nothing else on the profile moved.
+    assert (profile["address"], profile["zip_code"], profile["heating_system"], profile["water_heater"]) == ("12 Oak Ln, Asheville, NC", "28801", "Heat pump", "Electric tank")
+
+    for field, value, message in (
+        ("occupant_count", "2.5", b"Choose how many people live here"),
+        ("occupant_count", "400", b"Choose how many people live here"),
+        ("year_built", "nineteen", b"as a year, such as 1987"),
+        ("year_built", "3024", b"cannot be in the future"),
+        ("square_footage", "0", b"as a whole number"),
+        ("square_footage", "big", b"as a whole number"),
+        ("about", "x" * 501, b"500 characters. It is 501 now."),
+    ):
+        refused = home.post("/customer/house", data={**Q, "occupant_count": "3", "year_built": "1641", "square_footage": "1850", "about": "", field: value})
+        assert refused.status_code == 200 and message in refused.data, field
+        if field != "about":
+            assert f'value="{value}"'.encode() in refused.data or field == "occupant_count"      # What was typed is still there to correct.
+    assert app.load_household_profile("acct-1")["year_built"] == 1641           # A refused save changes nothing.
+
+    cleared = home.post("/customer/house", data={**Q, "occupant_count": "", "year_built": "", "square_footage": "", "about": ""}, follow_redirects=True)
+    profile = app.load_household_profile("acct-1")
+    assert b"House details saved." in cleared.data
+    assert (profile["occupant_count"], profile["year_built"], profile["square_footage"]) == (None, None, None)    # Not given is not zero.
+
+
+def test_utility_account_details_fill_the_company_from_the_address(home, monkeypatch):
+    document, html = doc(home, "/customer/utility-account")
+    form = document.xpath('//form[contains(@action, "/customer/utility-account")]')[0]
+    assert [field.get("name") for field in form.xpath('.//select | .//input[not(@type="hidden")]')] == ["street_address", "city", "state", "zip_code", "meter_id"]
+    values = {field.get("name"): field.get("value") for field in form.xpath('.//input[not(@type="hidden")]')}
+    assert (values["street_address"], values["city"], values["zip_code"]) == ("12 Oak Ln", "Asheville", "28801")       # Read from the one-line address on file.
+    assert form.xpath('.//select[@name="state"]/option[@selected]/@value') == ["NC"]
+    assert "Matched electric company" not in html and "Meter ID (optional)" in html
+    assert [text.strip() for text in form.xpath('.//output/text()')] == ["Duke Energy Progress, LLC", "acct-1"] and not form.xpath('.//input[@name="account_number" and not(@type="hidden")]')
+
+    seen = {}
+    monkeypatch.setattr(app, "lookup_energy_company_by_zip", lambda zip_code, address=None: seen.update(zip=zip_code, address=address) or {"energy_company": "Portland General Electric"})
+    saved = home.post("/customer/utility-account", data={**Q, "street_address": "40 Fir St", "city": "Portland", "state": "OR", "zip_code": "97201", "meter_id": "M-7781"}, follow_redirects=True)
+    assert b"Utility account details saved." in saved.data
+    assert seen == {"zip": "97201", "address": "40 Fir St, Portland, OR"}
+    account, profile = app.find_account("acct-1"), app.load_household_profile("acct-1")
+    assert (account["energy_company"], account["meter_value"]) == ("Portland General Electric", "M-7781")
+    assert (profile["address"], profile["zip_code"], profile["jurisdiction_code"]) == ("40 Fir St, Portland, OR", "97201", "OR")
+    assert (profile["occupant_count"], profile["heating_system"]) == (2, "Heat pump")          # The house half is untouched.
+    again = lxml_html.fromstring(home.get("/customer/utility-account", query_string=Q).data)
+    assert again.xpath('//input[@name="street_address"]/@value') == ["40 Fir St"] and again.xpath('//input[@name="city"]/@value') == ["Portland"]
+
+    for missing in ("street_address", "city", "state", "zip_code"):
+        data = {**Q, "street_address": "40 Fir St", "city": "Portland", "state": "OR", "zip_code": "97201", missing: ""}
+        assert home.post("/customer/utility-account", data=data).status_code == 200
+    assert app.load_household_profile("acct-1")["address"] == "40 Fir St, Portland, OR"
+
+
+def test_an_address_with_no_single_company_asks_the_customer_to_choose_a_supported_one(home, monkeypatch):
+    def no_match(zip_code, address=None):
+        raise ValueError("We couldn't match an electric company to that address. Choose yours from the list.")
+    monkeypatch.setattr(app, "lookup_energy_company_by_zip", no_match)
+    form = {**Q, "street_address": "1 Ridge Rd", "city": "Waynesville", "state": "NC", "zip_code": "28786", "meter_id": ""}
+
+    asked = home.post("/customer/utility-account", data=form)
+    document = lxml_html.fromstring(asked.data)
+    assert asked.status_code == 200 and b"We could not tell which electric company serves this address." in asked.data
+    assert document.xpath('//select[@name="energy_company"]') and document.xpath('//input[@name="street_address"]/@value') == ["1 Ridge Rd"]
+    assert app.load_household_profile("acct-1")["address"] == "12 Oak Ln, Asheville, NC"       # Nothing saved until a company is chosen.
+
+    refused = home.post("/customer/utility-account", data={**form, "energy_company": "Made Up Power & Light"})
+    assert lxml_html.fromstring(refused.data).xpath('//select[@name="energy_company"]')
+    assert app.find_account("acct-1")["energy_company"] == "Duke Energy Progress, LLC"
+
+    supported = app.list_energy_companies()[0]
+    chosen = home.post("/customer/utility-account", data={**form, "energy_company": supported}, follow_redirects=True)
+    assert b"Utility account details saved." in chosen.data
+    assert app.find_account("acct-1")["energy_company"] == supported
+    assert app.load_household_profile("acct-1")["address"] == "1 Ridge Rd, Waynesville, NC"
+
+
+def test_only_a_manager_changes_house_or_utility_details(home):
+    app.create_customer_user("viewer@example.com", "A Viewer", "customer-password-123")
+    app.add_account_access_email("acct-1", "viewer@example.com", access_level="Viewer")
+    viewer = app.web_app.test_client()
+    customer_sign_in(viewer, email="viewer@example.com")
+    for path in ("/customer/house", "/customer/utility-account"):
+        page = viewer.get(path, query_string=Q)
+        assert page.status_code == 200 and b"view-only access" in page.data and b"<fieldset class=\"form-fieldset is-plain\" disabled" in page.data
+    assert viewer.post("/customer/house", data={**Q, "year_built": "1900"}).status_code == 403
+    assert viewer.post("/customer/utility-account", data={**Q, "street_address": "9 Elsewhere", "city": "X", "state": "NC", "zip_code": "28801"}).status_code == 403
+    stranger = app.web_app.test_client()
+    authorize_account("acct-9", email="stranger@example.com")
+    customer_sign_in(stranger, email="stranger@example.com")
+    assert stranger.get("/customer/house", query_string=Q, follow_redirects=False).status_code in (302, 403, 404)
+    assert app.load_household_profile("acct-1")["address"] == "12 Oak Ln, Asheville, NC"
+
+
+def test_heating_cooling_and_water_heating_are_offered_for_the_equipment_list_not_added(home):
+    document, html = doc(home, "/customer/inventory")
+    offered = document.xpath('//div[@id="profile-equipment"]//li')
+    assert [item.xpath("string(strong)") for item in offered] == ["Heat pump", "Electric tank"]      # One heat pump, though it heats and cools.
+    assert "Heating and Cooling" in offered[0].text_content() and "Water heater" in offered[1].text_content()
+    assert app.list_load_items("acct-1") == []                                   # Nothing was added on anyone's behalf.
+    prefilled = lxml_html.fromstring(home.get(offered[0].xpath(".//a/@href")[0]).data)
+    assert prefilled.xpath('//form[@id="add-equipment"]//input[@name="label"]/@value') == ["Heat pump"]
+
+    app.add_load_item("acct-1", "Heat pump", 1, 3500, False)
+    document, _html = doc(home, "/customer/inventory")
+    assert [item.xpath("string(strong)") for item in document.xpath('//div[@id="profile-equipment"]//li')] == ["Electric tank"]
+    app.add_load_item("acct-1", "Electric tank water heater", 1, 4500, False)
+    document, html = doc(home, "/customer/inventory")
+    assert not document.xpath('//div[@id="profile-equipment"]')
+    assert "Describe your house instead" in html and "Open virtual breaker box" in html
+    # The house page no longer asks for them.
+    assert b"heating_system" not in home.get("/customer/house", query_string=Q).data
+
+
+def test_utility_and_data_is_three_pages_with_no_helper_keys_or_feed_links(home):
+    readings, html = doc(home, "/customer/utility")
+    assert "Your readings" in html and "Latest reading we have:" in html and "Reading coverage:" in html
+    assert "Customer permission" not in html and "Connect" not in readings.xpath("string(//main)")
+    permission, html = doc(home, "/customer/import-permission")
+    assert "Customer permission" in html and "Latest reading we have:" not in html
+    automatic, html = doc(home, "/customer/automatic-updates")
+    assert "Automatic updates aren't available yet." in html and "Duke Energy Progress, LLC" in html
+    assert [link.strip() for link in automatic.xpath('//div[@id="automatic-unavailable"]//a/text()')] == ["Upload a file", "Get my file"]
+    for path in ("/customer/utility", "/customer/import-permission", "/customer/automatic-updates", "/customer/get-history", "/customer/history"):
+        text = home.get(path, query_string=Q).get_data(as_text=True)
+        for gone in ("helper", "chrome://", "One-time Duke code", "access_secret", "Export link", "Other approved feeds", 'name="access_method"', "duke/start"):
+            assert gone not in text, (path, gone)
+    # The review desk still has the feed form for the cases staff handle.
+    staff = app.web_app.test_client()
+    sign_in(staff)
+    assert b"Other approved feeds" in staff.get("/utility", query_string=Q).data
+
+
+def test_alert_settings_hold_the_rules_the_reference_day_and_the_email_choices(home, monkeypatch):
+    monkeypatch.setenv("POWER_USAGE_ALERT_EMAILS_ENABLED", "1")
+    document, html = doc(home, "/alert-rules")
+    assert document.xpath('//input[@name="baseline_date"]') and "Tell me when something needs a look" in html
+    saved = home.post("/alert-rules", data={**Q, "tz": "America/New_York", "night_start": "02:00", "night_end": "04:00", "min_night_kw": "1.0", "night_multiplier": "2.0", "baseline_date": "2024-01-01"}, follow_redirects=True)
+    assert b"Rules saved." in saved.data and app.find_account("acct-1")["baseline_date"] == "2024-01-01"
+    emails = home.post("/customer/alerts", data={**Q, "unusual_usage": "yes"}, follow_redirects=True)
+    assert b"Email alerts saved." in emails.data and b"What counts as unusual for this home" in emails.data     # Back on Alert settings.
+    # Sign-in and security holds the passkeys, and nothing about one home.
+    security = home.get("/customer/security").get_data(as_text=True)
+    assert "Sign in without a password" in security and "Tell me when something needs a look" not in security
+
+
+def test_flagged_days_is_the_days_table_opened_on_the_flagged_ones(home):
+    document, html = doc(home, "/customer/days", show="flagged")
+    assert title(document) == "Flagged days" and "data-day-table-body" in html
+    assert 'new URLSearchParams(window.location.search).get("show")' in (Path(app.__file__).parent / "static" / "app.js").read_text()
+    plain, _html = doc(home, "/customer/days")
+    assert title(plain) == "Days"
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-10-05", "October 5th, 2026"), ("2024-07-01", "July 1st, 2024"), ("2024-07-02", "July 2nd, 2024"),
+    ("2024-07-03", "July 3rd, 2024"), ("2024-07-11", "July 11th, 2024"), ("2024-07-12", "July 12th, 2024"),
+    ("2024-07-13", "July 13th, 2024"), ("2024-07-21", "July 21st, 2024"), ("2024-07-22", "July 22nd, 2024"),
+    ("2024-07-23", "July 23rd, 2024"), ("2024-07-31", "July 31st, 2024"), ("2026-12-08T17:48:40", "December 8th, 2026"),
+    ("not a date", "not a date"), ("", ""), (None, ""), ("2024-13-40", "2024-13-40"),
+])
+def test_dates_are_written_the_way_people_say_them(value, expected):
+    assert app.long_date(value) == expected
+
+
+def test_times_and_parts_of_an_address():
+    assert app.long_datetime("2026-12-08T17:48:40") == "December 8th, 2026 at 5:48 p.m."
+    assert app.long_datetime("2026-12-09 09:00") == "December 9th, 2026 at 9:00 a.m."
+    assert app.long_datetime("2026-12-09T00:05:00") == "December 9th, 2026 at 12:05 a.m."
+    assert app.long_datetime("2026-12-09") == "December 9th, 2026"
+    assert home_profile.split_address("12 Oak Ln, Portland, OR 97201") == {"street_address": "12 Oak Ln", "city": "Portland", "state": "OR"}
+    assert home_profile.split_address("Apt 4, 12 Oak Ln, Portland, Oregon") == {"street_address": "Apt 4, 12 Oak Ln", "city": "Portland", "state": "OR"}
+    assert home_profile.split_address("33 Winterberry Lane") == {"street_address": "33 Winterberry Lane", "city": "", "state": ""}
+    assert home_profile.split_address(None) == {"street_address": "", "city": "", "state": ""}

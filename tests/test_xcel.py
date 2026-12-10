@@ -92,7 +92,7 @@ def complete(client):
 
 def test_connect_select_sync_idempotency(setup):
     client, calls, _ = setup
-    assert b"Connect Xcel" in client.get("/customer/utility?account_number=123456").data
+    assert b"Connect Xcel" in client.get("/customer/automatic-updates?account_number=123456").data
     state = start(client)
     result = client.get(xc.CALLBACK, query_string={"state": state, "code": "code"})
     assert "no-store" in result.headers["Cache-Control"]
@@ -124,7 +124,7 @@ def test_disabled_blocks_all_entry_points(setup, monkeypatch):
     client.post("/utility-connection/xcel/start", data={"account_number": "123456"})
     client.get(xc.CALLBACK, query_string={"code": "code", "state": "s" * 43})
     assert client.post(xc.NOTIFICATION).status_code == 415
-    assert b"Automatic updates are being prepared" in client.get("/customer/utility?account_number=123456").data
+    assert b"Automatic updates are being prepared" in client.get("/customer/automatic-updates?account_number=123456").data
     with pytest.raises(xc.ConnectionError):
         app.sync_utility_connection("123456", connection["id"])
     app.run_scheduled_utility_sync()

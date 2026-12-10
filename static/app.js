@@ -1412,6 +1412,9 @@
       applyDayExplorerState();
     });
   });
+  // "Flagged days" opens this same table with the flagged days already chosen.
+  const shownFirst = new URLSearchParams(window.location.search).get("show");
+  if (shownFirst) dayFilterButtons.find((button) => button.dataset.dayFilter === shownFirst)?.click();
 
   // A day's full report is stepped through in the order the table is in when the link is used.
   document.querySelectorAll("[data-day-report]").forEach((link) => {

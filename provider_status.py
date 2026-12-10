@@ -44,7 +44,7 @@ DETAILS = {
     "not_switched_on": "Until they are, download your history from {provider} and upload it here. Nothing is collected from {provider} for you automatically yet.",
     "file": "Download your usage history from {provider}, then upload it here. Automatic updates are not available for {provider} yet.",
     "unknown": "If {provider}'s website lets you download your usage as a Green Button XML or interval CSV file, you can upload that here.",
-    "unset": "Set it on your Account page. Until then you can still upload any Green Button XML or interval CSV file.",
+    "unset": "Set it on Utility account details. Until then you can still upload any Green Button XML or interval CSV file.",
 }
 
 
@@ -83,9 +83,7 @@ def connector(host, company: str | None) -> dict | None:
         return {"name": "Xcel Energy", "available": bool(host.xcel.available())}
     if host.national_grid.provider_matches(name):
         return {"name": "National Grid", "available": bool(host.national_grid.available())}
-    if "duke" in name.lower():
-        # The Duke helper runs on the customer's own computer; nothing has to be switched on here.
-        return {"name": "Duke Energy sign-in helper", "available": True, "optional": True}
+    # Duke has no direct connection: its readings come in by file, like any company without one.
     return None
 
 
@@ -114,7 +112,7 @@ def freshness(host, account_id: int) -> dict:
     stale = days is not None and days >= limit
     return {
         "last_reading": last_reading,
-        "last_reading_label": f"{last_reading.strftime('%B')} {last_reading.day}, {last_reading.year}" if last_reading else "",
+        "last_reading_label": host.long_date(last_reading.isoformat()) if last_reading else "",
         "days_since": days,
         "stale": stale,
         "stale_reason": host.usage_alerts.STALE_REASONS[host.usage_alerts.stale_reason(host, int(account_id))] if stale else "",

@@ -30,6 +30,7 @@
             </a>
           </div>
 
+          {% if staff_user %}
           <div class="sidebar-account">
             <span class="label">Active account</span>
             <strong>{{ nav_account or "Select an account" }}</strong>
@@ -39,6 +40,28 @@
               <p>{{ account.energy_company }}</p>
             {% endif %}
           </div>
+          {% else %}
+          {# The home chooser: which home is open, a way to switch when there is more than one, and adding another. #}
+          {% set current_home = customer_homes|selectattr("account_number", "equalto", nav_account)|first %}
+          <div class="sidebar-account home-chooser">
+            <span class="label">Your home</span>
+            {% if customer_homes|length > 1 %}
+              <details>
+                <summary><strong>{{ (current_home.display_name or current_home.account_number) if current_home else "Choose a home" }}</strong></summary>
+                <ul>
+                  {% for home in customer_homes %}
+                    <li><a href="{{ request.path }}?account_number={{ home.account_number|urlencode }}" {% if home.account_number == nav_account %}aria-current="true"{% endif %}>{{ home.display_name or home.account_number }}{% if home.energy_company %}<small>{{ home.energy_company }}</small>{% endif %}</a></li>
+                  {% endfor %}
+                </ul>
+              </details>
+            {% else %}
+              <strong>{{ (current_home.display_name or current_home.account_number) if current_home else (nav_account or "No home yet") }}</strong>
+            {% endif %}
+            {% if current_home and current_home.energy_company %}<p>{{ current_home.energy_company }}</p>{% endif %}
+            {% if customer_homes|length > 1 %}<a class="home-chooser-add" href="{{ url_for('customer_account_page', account_number=nav_account) }}">All homes</a>{% endif %}
+            <a class="home-chooser-add" href="{{ url_for('customer_add_account') }}">+ Add electric account</a>
+          </div>
+          {% endif %}
 
           <nav class="app-nav" aria-label="Main menu">
             {% macro nav_link(endpoint, icon_name, label, hint, active_endpoints=none, account=true) -%}
@@ -98,37 +121,11 @@
               <p class="app-nav-group">You</p>
               {{ nav_link('staff_security', 'shield', 'Security', 'Sign-in', account=false) }}
             {% else %}
-              <p class="app-nav-group">Usage</p>
-              {{ nav_link('customer_dashboard', 'bars', 'Overview', 'Summary') }}
-              {{ nav_link('customer_alerts_page', 'alert', 'Spike intervals', 'Flagged jumps') }}
-              {{ nav_link('customer_hourly_page', 'clock', 'Hourly pattern', 'Typical day') }}
-              {{ nav_link('whats_normal_page', 'home', "What's normal", 'Typical homes') }}
-              {% if household_guide|default(false) %}{{ nav_link('customer_ask_page', 'search', 'Household Guide', 'Ask about the home') }}{% endif %}
-              <p class="app-nav-group">Reports</p>
-              {{ nav_link('customer_days_page', 'calendar', 'Daily', 'By date', ['day_report_page']) }}
-              <a class="{% if request.endpoint == 'period_report_page' and request.view_args.period == 'week' %}active{% endif %}" href="{{ url_for('period_report_page', period='week', account_number=nav_account) }}" {% if request.endpoint == 'period_report_page' and request.view_args.period == 'week' %}aria-current="page"{% endif %}>{{ icon("calendar") }}<span>Weekly</span><small>Sunday to Saturday</small></a>
-              <a class="{% if request.endpoint == 'period_report_page' and request.view_args.period == 'month' %}active{% endif %}" href="{{ url_for('period_report_page', period='month', account_number=nav_account) }}" {% if request.endpoint == 'period_report_page' and request.view_args.period == 'month' %}aria-current="page"{% endif %}>{{ icon("calendar") }}<span>Monthly</span><small>Calendar months</small></a>
-              <a class="{% if request.endpoint == 'period_report_page' and request.view_args.period == 'year' %}active{% endif %}" href="{{ url_for('period_report_page', period='year', account_number=nav_account) }}" {% if request.endpoint == 'period_report_page' and request.view_args.period == 'year' %}aria-current="page"{% endif %}>{{ icon("calendar") }}<span>Yearly</span><small>Calendar years</small></a>
-              {{ nav_link('customer_compare_page', 'compare', 'Compare', 'Two periods') }}
-              {{ nav_link('compare_homes_page', 'grid', 'Compare homes', 'Side by side, on a map') }}
-              <p class="app-nav-group">Record</p>
-              {{ nav_link('customer_history_page', 'upload', 'Upload', 'Add a file') }}
-              {{ nav_link('customer_get_history_page', 'download', 'Get history', 'Utility steps') }}
-              {{ nav_link('customer_notes_page', 'document', 'Notes', 'Dated notes') }}
-              <p class="app-nav-group">Setup</p>
-              {{ nav_link('setup_page', 'check', 'Set up this home', 'Step by step') }}
-              {{ nav_link('customer_account_page', 'home', 'Account', 'Profile') }}
-              {{ nav_link('customer_utility_page', 'plug', 'Utility', 'Connection') }}
-              {{ nav_link('customer_home_setup_page', 'home', "What's in your house", 'Describe it') }}
-              {{ nav_link('customer_inventory_page', 'fan', 'Inventory', 'Loads') }}
-              {{ nav_link('breaker_box_page', 'plug', 'Breaker box', 'Panel') }}
-              {{ nav_link('alert_rules_page', 'alert', 'Alert rules', 'What gets flagged') }}
-              {{ nav_link('customer_admin_page', 'settings', 'Administration', 'Access') }}
-              {{ nav_link('commission_sharing_page', 'eye', 'Commission review', 'Who can read this home') }}
-              <p class="app-nav-group">Account</p>
-              {{ nav_link('customer_data_requests_page', 'download', 'My data', 'Exports', ['request_account_deletion', 'cancel_account_deletion'], account=false) }}
-              {{ nav_link('customer_billing_page', 'layers', 'Billing', 'Plan') }}
-              {{ nav_link('customer_add_account', 'plus', 'Add account', 'Another meter', account=false) }}
+              {# The customer menu and its tabs come from customer_sections.py, one list for both. #}
+              {% for item in customer_layout.menu %}
+                {% if item.group %}<p class="app-nav-group">{{ item.group }}</p>{% endif %}
+                <a class="{{ 'active' if item.current else '' }}" href="{{ url_for(item.endpoint, account_number=(none if item.personal else nav_account), **item.args) }}" {% if item.current %}aria-current="{{ 'page' if not customer_layout.tabs else 'true' }}"{% endif %}>{{ icon(item.icon) }}<span>{{ item.label }}</span></a>
+              {% endfor %}
             {% endif %}
           </nav>
 
@@ -157,11 +154,11 @@
           {% endif %}
           <header class="app-topbar">
             <div>
-              <p class="eyebrow">{{ "Review desk" if staff_user else "Homeowner record" }}</p>
-              <h1>{{ page_title or ("Usage findings" if analysis else "Customer history") }}</h1>
+              <p class="eyebrow">{{ "Review desk" if staff_user else (customer_layout.section_label or "Homeowner record") }}</p>
+              <h1>{{ (customer_layout.title if not staff_user else none) or page_title or ("Usage findings" if analysis else "Customer history") }}</h1>
             </div>
             <div class="topbar-meta">
-              {% if accounts is defined and accounts|length > 1 %}
+              {% if staff_user and accounts is defined and accounts|length > 1 %}
                 <form class="account-switcher" action="{{ request.path }}" method="get">
                   <label for="active-account">Account</label>
                   <select id="active-account" name="account_number">
@@ -172,14 +169,21 @@
                   <button type="submit" class="button-secondary button-small">Open</button>
                 </form>
               {% endif %}
-              {% if nav_account %}
+              {% if nav_account and staff_user %}
                 <span class="topbar-chip">Account {{ nav_account }}</span>
               {% endif %}
-              {% if analysis and analysis.coverage_start and analysis.coverage_end %}
+              {% if staff_user and analysis and analysis.coverage_start and analysis.coverage_end %}
                 <span class="topbar-chip">{{ analysis.coverage_start }} to {{ analysis.coverage_end }}</span>
               {% endif %}
             </div>
           </header>
+          {% if not staff_user and customer_layout.tabs %}
+            <nav class="section-tabs" aria-label="{{ customer_layout.section_label }}">
+              {% for tab in customer_layout.tabs %}
+                <a class="{{ 'active' if tab.current else '' }}" href="{{ url_for(tab.endpoint, account_number=(none if tab.personal else nav_account), **tab.args) }}" {% if tab.current %}aria-current="page"{% endif %}>{{ tab.label }}</a>
+              {% endfor %}
+            </nav>
+          {% endif %}
     {% else %}
       <header class="hew-header">
         <div class="hew-wrap hew-header-inner">

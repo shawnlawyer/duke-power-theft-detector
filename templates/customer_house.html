@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <main class="app-layout day-report">
+    <section class="section-block">
+      <div class="section-header"><div><h2>About this house</h2></div></div>
+      <form class="account-form" action="{{ url_for('customer_house_page') }}" method="post">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="account_number" value="{{ account.account_number }}">
+        <fieldset class="form-fieldset is-plain" {% if not can_edit %}disabled{% endif %}>
+          <div class="field-grid thirds">
+            <label>
+              <span>People living here</span>
+              <select name="occupant_count">
+                {% set current_people = "" if house.occupant_count is none else house.occupant_count|string %}
+                {% for value, label in people_choices %}
+                  <option value="{{ value }}" {% if value == current_people %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>
+              <span>Year built</span>
+              <input type="text" name="year_built" inputmode="numeric" pattern="[0-9]{1,4}" maxlength="4" placeholder="1987" value="{{ "" if house.year_built is none else house.year_built }}">
+            </label>
+            <label>
+              <span>Square feet</span>
+              <span class="input-with-unit"><input type="text" name="square_footage" inputmode="numeric" pattern="[0-9,]{1,9}" maxlength="9" placeholder="1850" value="{{ "" if house.square_footage is none else house.square_footage }}"><em>sq ft</em></span>
+            </label>
+          </div>
+          <label class="wide-field">
+            <span>About this house (optional)</span>
+            <textarea name="about" rows="3" maxlength="{{ about_limit }}" placeholder="Add details about the house that may help explain its energy use, such as an unfinished addition or rooms you rarely use.">{{ house.about }}</textarea>
+            <small>Up to {{ about_limit }} characters. Things that happened on a particular day go in Notes; appliances go in Equipment.</small>
+          </label>
+          {% if can_edit %}<button type="submit">Save house details</button>{% endif %}
+        </fieldset>
+      </form>
+      {% if not can_edit %}<p class="plain-note">You have view-only access. Someone who manages this home can change these.</p>{% endif %}
+    </section>
+  </main>
+{% endblock %}

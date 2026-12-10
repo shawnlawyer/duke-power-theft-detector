@@ -44,6 +44,13 @@
               <input type="number" name="night_multiplier" min="1" max="100" step="0.1" inputmode="decimal" value="{{ rules.night_multiplier }}" required>
               <small>A night is flagged when it averages at least this many times the home's usual overnight level.</small>
             </label>
+            {% if customer_mode %}
+            <label>
+              <span>Reference day</span>
+              <input type="date" name="baseline_date" value="{{ account.baseline_date or '' }}" max="{{ today_iso }}">
+              <small>A day you know was ordinary, to measure other days against. Leave it empty to use the home's usual level.</small>
+            </label>
+            {% endif %}
           </div>
           {% if can_edit %}
             <div class="button-row">
@@ -56,5 +63,8 @@
       {% if not can_edit %}<p class="plain-note">You can see these rules but not change them.</p>{% endif %}
       <p class="plain-note">Standard rules: {{ standard.tz }}, night {{ standard.night_start }} to {{ standard.night_end }}, at least {{ standard.min_night_kw }} kW and {{ standard.night_multiplier }} times the usual night.</p>
     </section>
+    {% if customer_mode and usage_alert_emails and usage_alert_emails.enabled %}
+      {% include "_email_alerts.html" %}
+    {% endif %}
   </main>
 {% endblock %}

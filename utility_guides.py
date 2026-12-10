@@ -33,7 +33,7 @@ UTILITY_DOWNLOAD_GUIDES = (
         ),
         url="https://www.duke-energy.com/my-account/usage?tab=day",
         link_label="Open Duke Usage Details",
-        note="You can upload a file without installing the Duke sign-in helper.",
+        note="Automatic updates are not available for Duke yet, so a file is how its readings come in.",
         source_url="https://www.duke-energy.com/my-account/usage?tab=day",
     ),
     UtilityDownloadGuide(
