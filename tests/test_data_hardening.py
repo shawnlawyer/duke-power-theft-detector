@@ -15,6 +15,7 @@ from cryptography.fernet import Fernet
 from lxml import etree
 
 from test_app import (
+    finish_import,
     FIXTURE,
     FakeStripeWebhook,
     authorize_account,
@@ -443,6 +444,8 @@ def test_analysis_surface_always_shows_caveat(tmp_path, monkeypatch):
         content_type="multipart/form-data",
     )
 
+    assert finish_import(client, response).status_code == 200
+    response = client.get("/customer/days", query_string={"account_number": "acct-cav"})
     assert response.status_code == 200
     assert CAVEAT.encode() in response.data
 

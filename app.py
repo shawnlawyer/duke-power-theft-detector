@@ -81,6 +81,7 @@ import affiliate_payouts
 import billing_support
 import ops_queue
 import home_compare
+import history_import
 import home_profile
 import my_home
 import period_reports
@@ -656,6 +657,19 @@ class DatabaseConnection:
         cursor.executemany(self._translate_query(query), seq_of_params)
         return cursor
 
+    def copy_rows(self, table: str, columns: tuple[str, ...], rows: list[tuple]) -> None:
+        """Add many rows to one table in a single round trip. Names come from code, never from a request."""
+        if not rows:
+            return
+        if self.kind == "postgres":
+            with self._raw_connection.cursor() as cursor:
+                with cursor.copy(f"COPY {table} ({', '.join(columns)}) FROM STDIN") as copy:
+                    for row in rows:
+                        copy.write_row(row)
+            return
+        placeholders = ", ".join("?" for _ in columns)
+        self._raw_connection.executemany(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})", rows)
+
     def commit(self) -> None:
         self._raw_connection.commit()
 
@@ -770,6 +784,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--send-affiliate-statements", action="store_true",
                         help="Email each affiliate last month's statement once (safe to run again) and exit")
     parser.add_argument("--statement-month", metavar="YYYY-MM", help="Month for --send-affiliate-statements (default: last month)")
+    parser.add_argument("--finish-imports", action="store_true",
+                        help="Carry every unfinished usage-file import through to the end, then exit.")
     parser.add_argument("--send-usage-alerts", action="store_true",
                         help="Email the usage and missing-data alerts customers asked for (safe to run again) and exit")
     parser.add_argument("--finish-paid-signups", action="store_true",
@@ -1180,6 +1196,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     alert_rules.ensure_tables(sys.modules[__name__], conn)
     commission_review.ensure_tables(sys.modules[__name__], conn)
     home_profile.ensure_columns(sys.modules[__name__], conn)
+    history_import.ensure_tables(conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -12811,10 +12828,9 @@ def import_interval_frame_to_db(
 
     imported_at = timestamp_now()
     modified_time = modified_time if modified_time is not None else datetime.now(tz.UTC).timestamp()
-    added_count = 0
-    already_present_count = 0
-    conflicts_skipped_count = 0
 
+    # The readings are compared and saved by the database in a few statements (history_import),
+    # not one at a time, and the whole frame is saved or none of it.
     with get_db_connection() as conn:
         if connection_guard is not None:
             lock_authorized_utility_connection(conn, account_number, connection_guard)
@@ -12825,68 +12841,29 @@ def import_interval_frame_to_db(
             energy_company=energy_company,
             baseline_date=baseline_date,
         )
-        for row in frame.itertuples(index=False):
-            row_account_id = int(account["id"])
-            start_epoch = int(row.start_epoch)
-            duration_s = int(row.duration_s)
-            wh = float(row.wh)
-            if not math.isfinite(wh):
-                raise ValueError("Interval usage must be a finite number.")
-            existing = conn.execute(
-                """
-                SELECT wh
-                FROM interval_readings
-                WHERE account_id = ? AND start_epoch = ? AND duration_s = ?
-                """,
-                (row_account_id, start_epoch, duration_s),
-            ).fetchone()
-            if existing is None:
-                conn.execute(
-                    """
-                    INSERT INTO interval_readings (account_id, start_epoch, duration_s, wh, source_path, imported_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (row_account_id, start_epoch, duration_s, wh, source_path, imported_at),
-                )
-                added_count += 1
-                matches_retained = True
-            else:
-                matches_retained = round(float(existing["wh"]), 9) == round(wh, 9)
-                if matches_retained:
-                    already_present_count += 1
-                else:
-                    conflicts_skipped_count += 1
-            conn.execute("""
-                INSERT INTO interval_reading_sources
-                    (account_id, start_epoch, duration_s, source_path, asserted_wh,
-                     matches_retained_value, record_kind, adapter_id, guarded_connection_id,
-                     first_observed_at, last_observed_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'observed_import', ?, ?, ?, ?)
-                ON CONFLICT(account_id, start_epoch, duration_s, source_path, asserted_wh, record_kind)
-                DO UPDATE SET last_observed_at = excluded.last_observed_at
-            """, (row_account_id, start_epoch, duration_s, source_path, wh, int(matches_retained),
-                  adapter_id, (connection_guard["id"] if isinstance(connection_guard, dict) else connection_guard[0]) if connection_guard is not None else None,
-                  imported_at, imported_at))
-        conn.execute(
-            """
-            INSERT INTO imported_files (account_id, path, modified_time, interval_count, imported_at, service_point_id)
-            VALUES (?, ?, ?, ?, ?, NULL)
-            ON CONFLICT(account_id, path) DO UPDATE SET
-                modified_time = excluded.modified_time,
-                interval_count = excluded.interval_count,
-                imported_at = excluded.imported_at
-            """,
-            (int(account["id"]), source_path, modified_time, int(frame.shape[0]), imported_at),
+        counts = history_import.import_frame(
+            conn,
+            frame,
+            account_id=int(account["id"]),
+            source_path=source_path,
+            adapter_id=adapter_id,
+            guarded_connection_id=(
+                (connection_guard["id"] if isinstance(connection_guard, dict) else connection_guard[0])
+                if connection_guard is not None
+                else None
+            ),
+            imported_at=imported_at,
+            modified_time=modified_time,
         )
         conn.commit()
 
     return {
         "path": source_path,
-        "imported": bool(added_count),
+        "imported": bool(counts["added"]),
         "interval_count": int(frame.shape[0]),
-        "added_count": added_count,
-        "already_present_count": already_present_count,
-        "conflicts_skipped_count": conflicts_skipped_count,
+        "added_count": counts["added"],
+        "already_present_count": counts["present"],
+        "conflicts_skipped_count": counts["conflicts"],
         "account_number": account["account_number"],
         "adapter_id": adapter_id,
         "adapter_name": adapter_name,
@@ -15291,6 +15268,7 @@ def create_web_app() -> Flask:
     COMMISSION_CLOSED_ENDPOINTS = {
         "people_page", "utility_page", "history_page", "get_history_page", "home_setup_page", "ask_page",
         "setup_page", "commission_sharing_page", "api_household_assistant",
+        "import_job_page", "import_job_status",
     }
 
     @app.before_request
@@ -16280,6 +16258,9 @@ def create_web_app() -> Flask:
             "coned_oru_available": coned_oru.available,
             "utility_provider_status": lambda account: provider_status.for_account(sys.modules[__name__], dict(account)),
             "csrf_token": get_csrf_token,
+            "recent_history_imports": lambda account: history_import.recent_for_account(sys.modules[__name__], str(account["account_number"])) if account and account.get("account_number") else [],
+            "history_import_page_url": lambda item: url_for("import_job_page", public_id=item["id"]),
+            "max_upload_mb": MAX_UPLOAD_BYTES // (1024 * 1024),
             "today_iso": ddate.today().isoformat(),
             "explained_days": lambda account: set(day_insight.labels_by_date(sys.modules[__name__], account)) if account and account.get("id") else set(),
             "app_base_url": build_public_base_url(),
@@ -21045,22 +21026,40 @@ def create_web_app() -> Flask:
             return staff_user
         return redirect(url_for("index", account_number=normalize_account_number(account_number)))
 
-    @app.post("/analyze")
-    def analyze():
+    def history_upload_page(actor: dict[str, object] | None, account_number: str | None) -> str:
+        customer = actor is not None and actor["kind"] == "customer"
+        return url_for("customer_history_page" if customer else "history_page", account_number=normalize_account_number(account_number))
+
+    def history_import_state(job: dict[str, object]) -> dict[str, object]:
+        """A job as a page or a script may see it: counts and a sentence, with the links that go with it."""
+        state = history_import.view(job)
+        state["url"] = url_for("import_job_page", public_id=state["id"])
+        state["status_url"] = url_for("import_job_status", public_id=state["id"])
+        state["advance_url"] = url_for("import_job_advance", public_id=state["id"])
+        return state
+
+    def history_import_for_request(public_id: str, *, api: bool, write: bool = False):
+        job = history_import.find_job(sys.modules[__name__], public_id)
+        if job is None:
+            if api:
+                return jsonify({"error": "That import was not found."}), 404
+            abort(404)
+        # The job belongs to one home. Whoever asks must be allowed on that home.
+        actor = require_account_actor(str(job["account_number"]), api=api, write=write)
+        if not isinstance(actor, dict):
+            return actor
+        return job, actor
+
+    def start_history_import():
+        """Take an uploaded usage file and answer at once. The file is read and added in stages afterwards."""
         ensure_data_dirs()
         account_number = request.form.get("account_number")
         display_name = request.form.get("display_name")
-        energy_company = request.form.get("energy_company")
         baseline_date = request.form.get("baseline_date")
-        actor = require_account_actor(account_number, write=True)
+        wants_json = request.headers.get("Accept", "").startswith("application/json")
+        actor = require_account_actor(account_number, api=wants_json, write=True)
         if not isinstance(actor, dict):
             return actor
-        try:
-            settings = alert_rules.for_account(sys.modules[__name__], account_number, request.form)
-        except ValueError as exc:
-            flash(str(exc))
-            return redirect_back_or_account(account_number)
-
         try:
             if not account_has_active_data_authorization(account_number) and not customer_can_manage_own_history_without_data_permission(
                 account_number,
@@ -21075,20 +21074,129 @@ def create_web_app() -> Flask:
                 existing_profile=existing_profile,
                 require_zip=existing_account is None,
             )
-            input_path = save_uploaded_file(request.files.get("xml_file"))
-            import_result = import_interval_file_to_db(
-                input_path,
-                account_number=account_number,
-                display_name=display_name,
-                energy_company=energy_company,
-                baseline_date=baseline_date,
-            )
+            uploaded = request.files.get("xml_file")
+            input_path = save_uploaded_file(uploaded)
             account = save_account_profile(
                 account_number,
                 display_name=display_name,
                 energy_company=energy_company,
                 baseline_date=baseline_date,
             )
+            job, created = history_import.create_job(
+                sys.modules[__name__],
+                account=account,
+                actor=actor,
+                path=input_path,
+                file_name=secure_filename(uploaded.filename) or "usage file",
+            )
+        except Exception as exc:
+            message = user_facing_error_message(exc)
+            if wants_json:
+                return jsonify({"error": message}), 400
+            flash(message)
+            return redirect(history_upload_page(actor, account_number))
+        if created:
+            record_actor_event(
+                actor,
+                "history.upload_received",
+                account_number=account["account_number"],
+                target_type="history_import",
+                target_id=job["public_id"],
+                metadata={"file_bytes": int(job["file_bytes"])},
+            )
+        if wants_json:
+            return jsonify(history_import_state(job)), 202
+        return redirect(url_for("import_job_page", public_id=job["public_id"]))
+
+    @app.post("/imports")
+    def start_import():
+        return start_history_import()
+
+    @app.post("/analyze")
+    def analyze():
+        # The older address for the same upload. It no longer analyses anything before answering.
+        return start_history_import()
+
+    @app.get("/imports/<public_id>")
+    def import_job_page(public_id: str):
+        found = history_import_for_request(public_id, api=False)
+        if not isinstance(found, tuple) or not isinstance(found[0], dict):
+            return found
+        job, actor = found
+        account = find_account(str(job["account_number"]))
+        if account is None:
+            abort(404)
+        if normalize_account_number(request.args.get("account_number")) != account["account_number"]:
+            # Keep the home in the address so the menu and the home chooser show the right one.
+            return redirect(url_for("import_job_page", public_id=public_id, account_number=account["account_number"]))
+        customer_mode = actor["kind"] == "customer"
+        can_continue = actor["kind"] == "staff" and actor["user"]["role"] != "Commissioner"
+        if customer_mode:
+            can_continue = actor["account_access"]["access_level"] == "Manager"
+        return render_template(
+            "import_job.html",
+            job=history_import_state(job),
+            can_continue=can_continue,
+            account=account,
+            active_account_number=account["account_number"],
+            household_profile=load_household_profile(account["account_number"]),
+            customer_mode=customer_mode,
+            upload_url=history_upload_page(actor, account["account_number"]),
+            days_url=url_for("customer_days_page" if customer_mode else "days_page", account_number=account["account_number"]),
+            home_url=url_for("customer_dashboard" if customer_mode else "index", account_number=account["account_number"]),
+            page_title="Adding your file",
+        )
+
+    @app.get("/imports/<public_id>/status")
+    def import_job_status(public_id: str):
+        found = history_import_for_request(public_id, api=True)
+        if not isinstance(found, tuple) or not isinstance(found[0], dict):
+            return found
+        return jsonify(history_import_state(found[0]))
+
+    @app.post("/imports/<public_id>/advance")
+    def import_job_advance(public_id: str):
+        wants_json = request.headers.get("Accept", "").startswith("application/json")
+        found = history_import_for_request(public_id, api=wants_json, write=True)
+        if not isinstance(found, tuple) or not isinstance(found[0], dict):
+            return found
+        job, actor = found
+        state, finished = history_import.advance(sys.modules[__name__], public_id)
+        if finished:
+            record_actor_event(
+                actor,
+                "history.imported",
+                account_number=str(job["account_number"]),
+                target_type="history_import",
+                target_id=public_id,
+                metadata={
+                    "readings_in_file": state["total"],
+                    "added": state["added"],
+                    "already_saved": state["present"],
+                    "different_from_saved": state["conflicts"],
+                },
+            )
+        if wants_json:
+            return jsonify(history_import_state(history_import.find_job(sys.modules[__name__], public_id)))
+        return redirect(url_for("import_job_page", public_id=public_id, account_number=str(job["account_number"])))
+
+    @app.post("/history-report")
+    def build_history_report():
+        """Work out the report for everything saved on a home and offer it as files.
+
+        This used to happen inside every upload. It is its own action now: adding a file is finished
+        before this is asked for, and a problem here cannot make an upload look as if it failed.
+        """
+        ensure_data_dirs()
+        account_number = request.form.get("account_number")
+        actor = require_account_actor(account_number, write=True)
+        if not isinstance(actor, dict):
+            return actor
+        account = find_account(account_number)
+        if account is None:
+            abort(404)
+        try:
+            settings = alert_rules.for_account(sys.modules[__name__], account["account_number"], request.form)
             df, summary, baseline, alert_events = analyze_history_store(
                 account_number=account["account_number"],
                 tz_name=settings["tz"],
@@ -21099,15 +21207,15 @@ def create_web_app() -> Flask:
                 baseline_date=account.get("baseline_date"),
             )
             report_path = build_output_path(Path("combined-history.xml"))
-            # Keep upload/import synchronous only for local meter data. Historical
-            # weather is fetched on demand by the selected-day detail endpoint.
+            # Weather is fetched when a day is opened, not here.
             weather_contexts = {}
             report_summary = attach_weather_context_to_summary(summary, weather_contexts)
             report_summary.to_csv(report_path, index=True)
         except Exception as exc:
             flash(user_facing_error_message(exc))
-            return redirect(url_for("index", account_number=normalize_account_number(account_number)))
+            return redirect(history_upload_page(actor, account["account_number"]))
 
+        customer_mode = actor["kind"] == "customer"
         analysis = build_report_context(
             "Customer history",
             df,
@@ -21120,19 +21228,15 @@ def create_web_app() -> Flask:
             accounts=list_accounts(),
             household_profile=load_household_profile(account["account_number"]),
             load_items=list_load_items(account["account_number"]),
-            account_notes=list_account_notes(
-                account["account_number"],
-                {"kind": "customer", "user": actor["user"]},
-            )
-            if actor["kind"] == "customer"
+            account_notes=list_account_notes(account["account_number"], {"kind": "customer", "user": actor["user"]})
+            if customer_mode
             else list_account_notes(account["account_number"]),
             imported_files_count=count_imported_files(account["account_number"]),
-            import_result=import_result,
             weather_contexts=weather_contexts,
         )
         account_page = list_account_page()
         rendered_accounts = list_accounts()
-        if actor["kind"] == "customer":
+        if customer_mode:
             account_page = list_customer_account_page(str(actor["user"]["email"]))
             rendered_accounts = account_page["accounts"]
             analysis["accounts"] = rendered_accounts
@@ -21140,9 +21244,9 @@ def create_web_app() -> Flask:
         register_report_artifacts(account["account_number"], [report_path, json_report_path])
         record_actor_event(
             actor,
-            "history.imported_and_analyzed",
+            "history.report_built",
             account_number=account["account_number"],
-            target_type="imported_history",
+            target_type="history_report",
             target_id=report_path.name,
             metadata={"interval_rows": int(len(df)), "flagged_days": int(report_summary["suspicious"].sum())},
         )
@@ -21160,10 +21264,10 @@ def create_web_app() -> Flask:
             utility_connections=list_utility_connections(account["account_number"]),
             data_authorizations=list_account_data_authorizations(account["account_number"]),
             has_active_data_authorization=account_has_active_data_authorization(account["account_number"]),
-            staff_team=[] if actor["kind"] == "customer" else visible_staff_team(actor["user"]),
+            staff_team=[] if customer_mode else visible_staff_team(actor["user"]),
             latest_invite_url=None if actor["kind"] in {"customer", "commission"} else consume_latest_invite_url(),
-            customer_mode=actor["kind"] == "customer",
-            page_title="Your energy history" if actor["kind"] == "customer" else "Commission Review",
+            customer_mode=customer_mode,
+            page_title="Your energy history" if customer_mode else "Commission Review",
         )
 
     national_grid.register_routes(app, sys.modules[__name__], current_customer_user)
@@ -21241,6 +21345,14 @@ def main() -> None:
 
     if args.xcel_process_queue:
         print(json.dumps(xcel.process_fetch_queue(sys.modules[__name__])))
+        return
+
+    if args.finish_imports:
+        # For an operator: uploads normally move forward from the page that shows them.
+        ensure_data_dirs()
+        for public_id in history_import.unfinished(sys.modules[__name__]):
+            state = history_import.run_to_end(sys.modules[__name__], public_id)
+            print(f"{public_id}: {state['status']} - {state['message']}")
         return
 
     if args.send_usage_alerts:
