@@ -122,19 +122,19 @@
           <p class="plain-note">Typical figures: {{ report.everyday.source }}. <a class="inline-link" href="{{ url_for('whats_normal_page', account_number=account.account_number) }}">What's normal for a home</a></p>
         </div>
         <div>
-          <h3>As appliances left on for all 24 hours</h3>
+          <h3>As one appliance running without a break</h3>
           <ul class="report-list">
             {% for item in report.everyday.appliances %}
-              <li><strong>{{ item.count }}</strong> × {{ item.label }} ({{ "{:,}".format(item.watts) }} W each{% if item.from_inventory %}, from this home's inventory, which lists {{ item.owned }}{% endif %}).</li>
+              <li><strong>{{ item.running }}</strong> of one {{ item.label[0]|lower }}{{ item.label[1:] }} running ({{ "{:,}".format(item.watts) }} W{% if item.from_inventory %}, the wattage on this home's equipment list{% endif %}).</li>
             {% endfor %}
           </ul>
-          <p class="plain-note">Each line is the whole day's energy by itself, not a mix. Wattages are typical figures unless marked as from this home's inventory.</p>
+          <p class="plain-note">Each line is the whole day's energy by itself: how long that one appliance would have to run flat out to use it. Nothing runs like that. A refrigerator's compressor runs for about a third of the day, and a heater stops when the room is warm. It is only a way to picture the amount.</p>
         </div>
       </div>
     </section>
 
     <section class="section-block">
-      <div class="section-header"><div><p class="section-kicker">Ceiling</p><h2>Against the most this home could use</h2></div></div>
+      <div class="section-header"><div><p class="section-kicker">Ceiling</p><h2>Against the main breaker and the equipment list</h2></div></div>
       {% if report.panel %}
         <p>
           The main breaker is {{ report.panel.main_amps }} amps. At 240 volts it can deliver at most {{ report.panel.main_kw }} kW,
@@ -154,25 +154,38 @@
         <p class="plain-note">Enter the main breaker size in the <a class="inline-link" href="{{ url_for('breaker_box_page', account_number=account.account_number) }}">breaker box</a> to see the most this home could physically draw in a day.</p>
       {% endif %}
       {% if report.ceiling %}
-        <p>
-          Everything on this home's inventory list ({{ report.ceiling.item_count }} item{{ "" if report.ceiling.item_count == 1 else "s" }}, {{ report.ceiling.all_on_kw }} kW together),
-          left on for all 24 hours, would use <strong>{{ report.ceiling.limit_kwh }} kWh</strong>.
-          This day used {{ report.row.total_kwh }} kWh: <strong>{{ report.ceiling.share_pct }}%</strong> of that.
-        </p>
-        <svg class="ceiling-bar" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="{{ report.ceiling.share_pct }} percent of the everything-on ceiling">
-          <rect class="ceiling-track" x="0" y="0" width="100" height="4" rx="2"/>
-          <rect class="ceiling-fill{{ ' over' if report.ceiling.over else '' }}" x="0" y="0" width="{{ [report.ceiling.share_pct, 100]|min }}" height="4" rx="2"/>
-        </svg>
-        {% if report.ceiling.over %}
-          <p class="plain-note"><strong>More than the list can account for.</strong> The day's energy is above what every listed item could use running non-stop. Either the inventory is missing equipment, or the wattages on it are too low, or the readings include power the listed equipment did not use.</p>
-        {% endif %}
-        {% if report.ceiling.peak_over %}
-          <p class="plain-note"><strong>The highest reading ({{ report.row.max_kw }} kW) is above everything on the list switched on at once ({{ report.ceiling.all_on_kw }} kW).</strong></p>
+        {% set equipment_url = url_for('customer_inventory_page' if customer_mode else 'inventory_page', account_number=account.account_number) %}
+        {% if report.ceiling.typical_kwh is not none %}
+          <p>
+            On a typical day, the equipment on this home's list would use about <strong>{{ report.ceiling.typical_kwh }} kWh</strong>.
+            That is each item's wattage times the hours it actually runs, as described on the <a class="inline-link" href="{{ equipment_url }}">equipment list</a>.
+            This day used {{ report.row.total_kwh }} kWh{% if report.ceiling.share_pct is not none %}: <strong>{{ report.ceiling.share_pct }}%</strong> of that{% endif %}.
+          </p>
+          {% if report.ceiling.share_pct is not none %}
+            <svg class="ceiling-bar" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="{{ report.ceiling.share_pct }} percent of the equipment list's typical day">
+              <rect class="ceiling-track" x="0" y="0" width="100" height="4" rx="2"/>
+              <rect class="ceiling-fill{{ ' over' if report.ceiling.above_kwh else '' }}" x="0" y="0" width="{{ [report.ceiling.share_pct, 100]|min }}" height="4" rx="2"/>
+            </svg>
+          {% endif %}
+          {% if report.ceiling.above_kwh %}
+            <p class="plain-note"><strong>{{ report.ceiling.above_kwh }} kWh more than the list's typical day.</strong> That can mean something ran longer than usual, the hours on the list are low, or equipment is missing from it. The readings do not show which.</p>
+          {% endif %}
         {% else %}
-          <p class="plain-note">The highest reading ({{ report.row.max_kw }} kW) was {{ report.ceiling.peak_share_pct }}% of everything on the list switched on at once.</p>
+          <p class="plain-note">Nothing on this home's equipment list says how it runs yet, so there is no typical day to compare with. <a class="inline-link" href="{{ equipment_url }}">Say how each item runs</a> and this fills in.</p>
         {% endif %}
+        {% if report.ceiling.undescribed and report.ceiling.typical_kwh is not none %}
+          <p class="plain-note"><strong>The typical day is not complete.</strong> Not counted, because the list does not say how {{ "it runs" if report.ceiling.undescribed|length == 1 else "they run" }} yet: {{ report.ceiling.undescribed|join(", ") }}. Until {{ "it is" if report.ceiling.undescribed|length == 1 else "they are" }}, a day above the figure means nothing. <a class="inline-link" href="{{ equipment_url }}">Describe {{ "it" if report.ceiling.undescribed|length == 1 else "them" }}</a></p>
+        {% endif %}
+        {% if report.ceiling.peak_share_pct is not none %}
+          {% if report.ceiling.peak_over %}
+            <p class="plain-note"><strong>The highest reading ({{ report.row.max_kw }} kW) is above everything in use on the list switched on at the same moment ({{ report.ceiling.all_on_kw }} kW).</strong></p>
+          {% else %}
+            <p class="plain-note">The highest reading ({{ report.row.max_kw }} kW) was {{ report.ceiling.peak_share_pct }}% of everything in use on the list switched on at the same moment ({{ report.ceiling.all_on_kw }} kW).</p>
+          {% endif %}
+        {% endif %}
+        <p class="plain-note">The typical day is an estimate: watts times hours run, the method in the {{ report.ceiling.source }}. The wattage on a label is the most an appliance draws, so real use is often lower.</p>
       {% else %}
-        <p class="plain-note">No inventory has been entered for this home, so there is no ceiling to compare with. Add the home's equipment under Inventory and this section fills in.</p>
+        <p class="plain-note">No equipment has been listed for this home, so there is nothing to compare with. Add the home's equipment and this section fills in.</p>
       {% endif %}
     </section>
 

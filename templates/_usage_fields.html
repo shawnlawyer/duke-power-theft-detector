@@ -1,0 +1,37 @@
+{# How an item on the equipment list runs. One select, and only the questions that go with the answer.
+   Without a script every question shows, and the server keeps only the ones that belong to the choice. #}
+{% macro usage_fields(item=None, prefix="new") %}
+  <div class="usage-fields" data-usage-fields>
+    <label>
+      <span>How does it run?</span>
+      <select name="usage_kind" data-usage-kind>
+        <option value="">Choose…</option>
+        {% for key, label, example in equipment_kinds %}
+          <option value="{{ key }}"{% if item and item.usage_kind == key %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label data-usage-for="cycles">
+      <span>Hours it actually runs, out of 24</span>
+      <input type="number" name="cycle_hours" min="0" max="24" step="0.25" inputmode="decimal" placeholder="8"
+             value="{{ item.hours_per_day if item and item.usage_kind == 'cycles' and item.hours_per_day is not none else '' }}">
+      <small>A refrigerator runs about a third of the time: 8 hours.</small>
+    </label>
+    <label data-usage-for="use">
+      <span>Hours used in a typical day</span>
+      <input type="number" name="use_hours" min="0" max="24" step="0.05" inputmode="decimal" placeholder="2"
+             value="{{ item.hours_per_day if item and item.usage_kind == 'use' and item.hours_per_day is not none else '' }}">
+      <small>Fifteen minutes is 0.25.</small>
+    </label>
+    <label data-usage-for="loads">
+      <span>Loads in a week</span>
+      <input type="number" name="loads_per_week" min="0" max="200" step="0.5" inputmode="decimal" placeholder="4"
+             value="{{ item.loads_per_week if item and item.loads_per_week is not none else '' }}">
+    </label>
+    <label data-usage-for="loads">
+      <span>Minutes a load takes</span>
+      <input type="number" name="minutes_per_load" min="1" max="1440" step="1" inputmode="numeric" placeholder="60"
+             value="{{ item.minutes_per_load if item and item.minutes_per_load is not none else '' }}">
+    </label>
+  </div>
+{% endmacro %}

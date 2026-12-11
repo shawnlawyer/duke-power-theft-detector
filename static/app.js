@@ -201,6 +201,31 @@
   }
 
   function setupLoadAutocomplete() {
+    // How an item runs: show only the questions that go with the answer chosen.
+    document.querySelectorAll("[data-usage-fields]").forEach((group) => {
+      if (group.dataset.usageReady === "true") {
+        return;
+      }
+      group.dataset.usageReady = "true";
+      const select = group.querySelector("[data-usage-kind]");
+      const sync = () => {
+        group.querySelectorAll("[data-usage-for]").forEach((field) => {
+          field.hidden = field.dataset.usageFor !== select.value;
+        });
+      };
+      select.addEventListener("change", () => {
+        select.dataset.userChanged = "true";
+        sync();
+      });
+      select.addEventListener("usage-sync", sync);
+      group.querySelectorAll("input").forEach((input) => {
+        input.addEventListener("input", () => {
+          input.dataset.userChanged = "true";
+        });
+      });
+      sync();
+    });
+
     document.querySelectorAll("[data-load-autocomplete]").forEach((form) => {
       if (form.dataset.loadAutocompleteReady === "true") {
         return;
@@ -231,6 +256,18 @@
           wattsInput.value = match.dataset.watts;
           wattsInput.dataset.autofilled = "true";
           suggestedWatts = match.dataset.watts;
+        }
+
+        // Start "how it runs" at the kind of appliance this is. Hours are filled in only where a
+        // published figure exists (a refrigerator); everything else is left for the customer to say.
+        const kindSelect = form.querySelector("[data-usage-kind]");
+        if (kindSelect && kindSelect.dataset.userChanged !== "true") {
+          kindSelect.value = match.dataset.runs || "";
+          const cycleHours = form.querySelector('input[name="cycle_hours"]');
+          if (cycleHours && cycleHours.dataset.userChanged !== "true") {
+            cycleHours.value = match.dataset.runs === "cycles" ? match.dataset.hours || "" : "";
+          }
+          kindSelect.dispatchEvent(new Event("usage-sync"));
         }
 
         if (alwaysOnInput && alwaysOnInput.dataset.userChanged !== "true") {
@@ -1079,8 +1116,8 @@
         value: formatNumber(detail.load_summary?.off_kw, " kW"),
         note:
           detail.inventory_alignment?.off_gap_kw === null
-            ? "Mark any always-on loads in your inventory first."
-            : describeGap(detail.inventory_alignment.off_gap_kw, "always-on estimate"),
+            ? "Say how your equipment runs on the equipment list first."
+            : describeGap(detail.inventory_alignment.off_gap_kw, "equipment-list estimate"),
       },
     ];
 
@@ -1120,10 +1157,10 @@
     if (detail.load_summary) {
       rows.push({
         title: "House load list",
-        body: `Listed loads at once: ${formatNumber(detail.load_summary.all_on_watts, " W")}. Marked always-on loads: ${formatNumber(
+        body: `Everything in use at once: ${formatNumber(detail.load_summary.all_on_watts, " W")}. Running by themselves, on average: ${formatNumber(
           detail.load_summary.off_watts,
           " W"
-        )}. This is the inventory estimate, not the meter reading.`,
+        )}. These are estimates from the equipment list, not meter readings.`,
       });
     }
 

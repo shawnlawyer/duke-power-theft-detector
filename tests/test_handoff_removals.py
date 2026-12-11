@@ -30,11 +30,14 @@ def test_the_customer_area_offers_no_full_data_download(customer):
 def test_equipment_has_no_notes_box_inner_heading_or_introduction(customer):
     document = lxml_html.fromstring(customer.get("/customer/inventory", query_string={"account_number": "acct-1"}).data)
     form = document.xpath('//form[contains(@class, "inventory-form")]')[0]
-    assert [field.get("name") for field in form.xpath('.//input[not(@type="hidden")]')] == ["label", "quantity", "watts_each", "include_when_off"]
+    assert [field.get("name") for field in form.xpath('.//input[not(@type="hidden")]')] == [
+        "label", "quantity", "watts_each", "cycle_hours", "use_hours", "loads_per_week", "minutes_per_load",
+    ]
+    assert form.xpath('.//select/@name') == ["usage_kind"]                  # How it runs replaced the tick box.
     text = document.text_content()
     assert "What should your meter be able to draw" not in text and "Household load record" not in text
     assert "Add appliances, lights, fans" not in text
-    assert "Electric water heater" in text and "Everything on" in text          # The list and its totals are untouched.
+    assert "Electric water heater" in text and "All in use at once" in text          # The list and its totals are untouched.
 
 
 def test_the_breaker_form_asks_for_a_starting_slot_a_number_of_slots_and_an_optional_label(customer):
