@@ -424,17 +424,25 @@ def test_sign_in_requests_are_limited_per_email_across_addresses(tmp_path, monke
     app.web_app.config["TESTING"] = True
     client = app.web_app.test_client()
 
-    statuses = []
-    for attempt in range(22):
-        response = client.post(
+    def ask(attempt):
+        return client.post(
             "/login",
             data={"email": "target@example.com"},
             environ_base={"REMOTE_ADDR": f"198.51.100.{attempt + 1}"},
         )
-        statuses.append(response.status_code)
 
-    assert statuses[:20] == [200] * 20
-    assert statuses[20:] == [429, 429]
+    # One link per address in ten minutes, whichever network address the request comes from.
+    answers = [ask(attempt) for attempt in range(22)]
+    assert [answer.status_code for answer in answers] == [200] + [429] * 21
+    assert all(b"A sign-in link was already requested." in answer.data for answer in answers[1:])
+
+    # Behind that, the older limit of twenty in an hour still holds.
+    statuses = []
+    for attempt in range(22, 44):
+        app.release_rate_limit("sign_in_link", "target@example.com")
+        statuses.append(ask(attempt).status_code)
+    assert statuses[:19] == [200] * 19
+    assert statuses[19:] == [429] * 3
 
 
 def test_passkey_start_answers_the_same_for_unknown_emails(tmp_path, monkeypatch):

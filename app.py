@@ -173,6 +173,8 @@ def passkey_user_verification(kind: str) -> UserVerificationRequirement:
 CUSTOMER_AUTH_TOKEN_PURPOSES = ("verify_email", "password_reset", "login")
 STAFF_AUTH_TOKEN_PURPOSES = ("password_reset", "login")
 LOGIN_TOKEN_EXPIRY_MINUTES = 15
+# One sign-in link is emailed to an address in this long, however many times it is asked for.
+SIGN_IN_LINK_SECONDS = 10 * 60
 EMAIL_OUTBOX: list[dict[str, str]] = []
 CUSTOMER_ACCESS_LEVELS = ("Viewer", "Manager")
 APP_LOGGER_NAME = "home_energy_watch"
@@ -4311,6 +4313,14 @@ def consume_rate_limit(
         )
         conn.commit()
     return {"allowed": True, "retry_after": 0}
+
+
+def release_rate_limit(scope: str, identity: str) -> None:
+    """Give back what consume_rate_limit counted, for something that did not happen after all."""
+    identity_hash = hmac.new(
+        get_app_secret().encode("utf-8"), f"{scope}:{identity}".encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    clear_auth_failures(scope, identity_hash)
 
 
 def clean_role(value: str | None) -> str:
@@ -18017,7 +18027,22 @@ def create_web_app() -> Flask:
         email = request.form.get("email", "")
         identity_hash = auth_request_identity("sign_in", email)
         limit_status = auth_rate_limit_status("sign_in", identity_hash)
-        if limit_status["blocked"] or account_limit_blocked("sign_in", email, 20, 3600):
+        if limit_status["blocked"]:
+            return render_template("login_link_notice.html", page_title="Check Your Email"), 429
+        # One link per address every ten minutes, wherever the request comes from. Every address
+        # is counted the same way, connected to an account or not, so the answer does not say
+        # which it is. Asking again too soon is answered here and counts toward nothing else:
+        # nobody can lock an address out for longer by asking over and over.
+        address = str(email or "").strip().lower()
+        if address:
+            link_limit = consume_rate_limit("sign_in_link", address, 1, SIGN_IN_LINK_SECONDS)
+            if not link_limit["allowed"]:
+                return render_template(
+                    "login_link_notice.html",
+                    page_title="Check Your Email",
+                    wait_minutes=max(1, (int(link_limit["retry_after"]) + 59) // 60),
+                ), 429
+        if account_limit_blocked("sign_in", email, 20, 3600):
             return render_template("login_link_notice.html", page_title="Check Your Email"), 429
         record_auth_failure("sign_in", identity_hash)
         # The sign-in form never creates anything. Unknown emails get the same
@@ -18043,6 +18068,9 @@ def create_web_app() -> Flask:
                     send_first_sign_in_email(email, "customer", base_url)
         except Exception:
             delivered = False
+            # A link that never left does not use up the ten minutes.
+            if address:
+                release_rate_limit("sign_in_link", address)
         if customer_user is not None or staff_user is not None:
             record_audit_event(
                 "auth.login_link_requested",
