@@ -333,3 +333,26 @@ def test_the_highest_reading_is_shown_beside_everything_in_use_at_once(home, tmp
     assert app.highest_reading_kw("acct-1") == 7.6                           # 1,900 Wh in a quarter of an hour.
     assert strip(page(home)[0])["Peak on meter"] == "7.6 kW"
     assert app.highest_reading_kw("no-such-home") is None
+
+
+def test_a_small_tankless_water_heater_heats_only_while_hot_water_runs(home):
+    """No tank to keep hot, so it is not something that switches itself on and off all day."""
+    small = app.match_appliance("very small tankless water heater")
+    assert (small["label"], small["runs"], small["watts_each"]) == ("Small tankless water heater", "use", 3000)
+    for said in ("my mini tankless", "point-of-use water heater under the sink", "small tankless"):
+        assert app.match_appliance(said)["label"] == "Small tankless water heater", said
+    # The whole-house kind and the tank kind are still their own entries.
+    assert (app.match_appliance("tankless water heater")["label"], app.match_appliance("tankless water heater")["runs"]) == ("Electric tankless water heater", "use")
+    assert (app.match_appliance("electric water heater")["label"], app.match_appliance("electric water heater")["runs"]) == ("Electric water heater", "cycles")
+
+    add(home, "Small tankless water heater", 3000)
+    waiting = listed()["Small tankless water heater"]
+    assert (waiting["usage_kind"], waiting["usage_question"]) == ("use", "About how many hours a day is it used?")
+    home.post(f"/load-items/{waiting['id']}/usage", data={**Q, "usage_kind": "use", "use_hours": "0.5"})
+    heater = listed()["Small tankless water heater"]
+    assert heater["typical_day_kwh"] == 1.5 and heater["usage_text"] == "Only when used: about 30 minutes a day"
+    assert heater["unattended_watts"] == 0.0                                 # Nothing drawn with nobody running hot water.
+    totals = strip(page(home)[0])
+    assert totals["A typical day"] == "1.5 kWh" and totals["Running by themselves"] == "0 W"
+    options = {option.get("value"): option for option in page(home)[0].xpath('//form[@id="add-equipment"]//datalist/option')}
+    assert (options["Small tankless water heater"].get("data-runs"), options["Small tankless water heater"].get("data-watts")) == ("use", "3000")

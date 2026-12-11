@@ -619,6 +619,26 @@
    "runs": "use"
   },
   {
+   "label": "Small tankless water heater",
+   "watts_each": 3000,
+   "always_on": false,
+   "words": [
+    "small tankless water heater",
+    "mini tankless water heater",
+    "point of use tankless water heater",
+    "point-of-use tankless water heater",
+    "point of use water heater",
+    "point-of-use water heater",
+    "under sink tankless water heater",
+    "under-sink tankless water heater",
+    "small tankless",
+    "mini tankless",
+    "point of use tankless",
+    "point-of-use tankless"
+   ],
+   "runs": "use"
+  },
+  {
    "label": "Central air conditioner",
    "watts_each": 3500,
    "always_on": false,
