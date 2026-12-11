@@ -12,6 +12,7 @@
     <script defer src="{{ url_for('static', filename='app.js') }}"></script>
     <script defer src="{{ url_for('static', filename='calendar.js') }}"></script>
     <script defer src="{{ url_for('static', filename='form-guard.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='history-import.js') }}"></script>
     {% block extra_head %}{% endblock %}
   </head>
   {% set active_user = staff_user if staff_user else customer_user %}

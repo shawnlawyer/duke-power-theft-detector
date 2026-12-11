@@ -32,26 +32,59 @@
 
   <p class="plain-note">Don't have the file yet? <a class="inline-link" href="{{ url_for('customer_get_history_page' if is_customer_history else 'get_history_page', account_number=(analysis.account.account_number if analysis else account.account_number)) }}">See how to download it from your utility</a>.</p>
 
+  {% set shown_account = analysis.account if analysis else account %}
+  {% set imports = recent_history_imports(shown_account) %}
+  {% set unfinished = imports|rejectattr("done")|list %}
+  {% if unfinished %}
+    <div class="import-notice" id="import-in-progress" role="status">
+      {% for item in unfinished %}
+        <p><strong>{{ item.file_name }}</strong> has not finished being added. {{ item.message }}
+          <a class="inline-link" href="{{ history_import_page_url(item) }}">{{ "Continue adding it" if can_manage_history else "See where it is" }}</a></p>
+      {% endfor %}
+    </div>
+  {% endif %}
+
   {% if can_manage_history %}
-    <form class="upload-form" action="{{ url_for('analyze') }}" method="post" enctype="multipart/form-data">
+    <form class="upload-form" action="{{ url_for('start_import') }}" method="post" enctype="multipart/form-data"
+          data-history-upload data-no-submit-guard data-max-mb="{{ max_upload_mb }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-    <input type="hidden" name="account_number" value="{{ (analysis.account.account_number if analysis else account.account_number) }}">
-    <input type="hidden" name="display_name" value="{{ (analysis.account.display_name if analysis else account.display_name) }}">
-    <input type="hidden" name="baseline_date" value="{{ (analysis.account.baseline_date if analysis and analysis.account.baseline_date else account.baseline_date or '') }}">
+    <input type="hidden" name="account_number" value="{{ shown_account.account_number }}">
+    <input type="hidden" name="display_name" value="{{ shown_account.display_name }}">
+    <input type="hidden" name="baseline_date" value="{{ shown_account.baseline_date or '' }}">
 
     <fieldset class="form-fieldset" {% if history_permission_required %}disabled{% endif %}>
     <label class="upload-field">
       <span>History file</span>
       <input type="file" name="xml_file" accept=".xml,.csv,application/xml,text/xml,text/csv" required>
     </label>
+    <p class="plain-note">Files up to {{ max_upload_mb }} MB. Readings you have already added are skipped, so it is fine to upload a file that overlaps your history.</p>
 
     <button type="submit" {% if history_permission_required %}disabled{% endif %}>Save to history</button>
     </fieldset>
+
+    <div class="upload-progress" data-upload-progress hidden>
+      <p class="upload-progress-label"><strong data-upload-stage>Uploading file</strong> <span data-upload-detail></span></p>
+      <progress data-upload-bar max="100"></progress>
+    </div>
+    <p class="import-error" data-upload-error role="alert" hidden></p>
     </form>
     {% if history_permission_required %}
       <p class="plain-note">Customer data permission must be active before new history can be added.</p>
     {% endif %}
   {% else %}
     <p class="plain-note">You have view-only access. An account manager can add more history.</p>
+  {% endif %}
+
+  {% set finished = imports|selectattr("done")|list %}
+  {% if finished %}
+    <div class="import-history" id="recent-imports">
+      <h3>Recent uploads</h3>
+      <ul class="plain-list">
+        {% for item in finished %}
+          <li><strong>{{ item.file_name }}</strong> · {{ item.finished_at|long_datetime }}<br>
+            <span class="{{ 'import-error' if item.failed else 'plain-note' }}">{{ item.message }}</span></li>
+        {% endfor %}
+      </ul>
+    </div>
   {% endif %}
 </section>

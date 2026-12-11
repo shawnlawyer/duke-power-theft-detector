@@ -2048,3 +2048,36 @@ body.hew-app {
 .hew-dash:has(.hew-home-cards) { grid-template-columns: 216px minmax(0, 1fr); }
 .hew-dash:has(.hew-home-cards) .hew-dash-nav .hew-brand { font-size: 0.88rem; white-space: nowrap; }
 @media (max-width: 1040px) { .hew-dash:has(.hew-home-cards) { grid-template-columns: minmax(0, 1fr); } }
+
+/* Uploading a usage file and watching it being added. */
+.hew-app .upload-progress { display: grid; gap: 8px; margin-top: 14px; }
+.hew-app .upload-progress-label { margin: 0; }
+.hew-app :is(.upload-progress, .import-steps) progress { width: 100%; height: 10px; border: 0; border-radius: 999px; overflow: hidden; background: var(--hew-teal-50); accent-color: var(--hew-forest-600); }
+.hew-app :is(.upload-progress, .import-steps) progress::-webkit-progress-bar { background: var(--hew-teal-50); }
+.hew-app :is(.upload-progress, .import-steps) progress::-webkit-progress-value { background: var(--hew-forest-600); }
+.hew-app :is(.upload-progress, .import-steps) progress::-moz-progress-bar { background: var(--hew-forest-600); }
+.hew-app .import-error { margin: 12px 0 0; color: var(--hew-red-500); font-weight: 600; }
+.hew-app .import-notice { margin: 16px 0; padding: 12px 16px; border: 1px solid var(--hew-line); border-left: 4px solid var(--hew-teal-500); border-radius: var(--hew-radius); background: var(--hew-teal-50); }
+.hew-app .import-notice p { margin: 0; }
+.hew-app .import-notice p + p { margin-top: 8px; }
+.hew-app .import-history { margin-top: 24px; }
+.hew-app .import-history li + li { margin-top: 10px; }
+.hew-app .import-steps { display: grid; gap: 0; margin: 4px 0 18px; padding: 0; list-style: none; counter-reset: import-step; }
+.hew-app .import-steps > li { position: relative; display: grid; gap: 4px; padding: 0 0 18px 44px; color: var(--hew-ink-2); counter-increment: import-step; }
+.hew-app .import-steps > li::before { content: counter(import-step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 28px; height: 28px; border: 2px solid var(--hew-line); border-radius: 50%; background: var(--hew-surface); font-size: 0.82rem; font-weight: 700; }
+.hew-app .import-steps > li:not(:last-child)::after { content: ""; position: absolute; left: 13px; top: 30px; bottom: 2px; width: 2px; background: var(--hew-line); }
+.hew-app .import-steps > li strong { color: var(--hew-ink-2); line-height: 28px; }
+.hew-app .import-steps > li.is-done::before { content: "✓"; border-color: var(--hew-forest-600); background: var(--hew-forest-600); color: #fff; }
+.hew-app .import-steps > li.is-done::after { background: var(--hew-forest-600); }
+.hew-app .import-steps > li:is(.is-done, .is-current) strong { color: var(--hew-forest-900); }
+.hew-app .import-steps > li.is-current::before { border-color: var(--hew-forest-600); color: var(--hew-forest-900); }
+.hew-app .import-steps > li.is-stopped::before { content: "!"; border-color: var(--hew-red-500); color: var(--hew-red-500); }
+.hew-app .import-message { margin: 0 0 16px; font-size: 1.05rem; color: var(--hew-forest-900); }
+.hew-app .import-message.import-error { color: var(--hew-red-500); }
+.hew-app .import-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 0 0 18px; }
+.hew-app .import-totals > div { padding: 12px 14px; border: 1px solid var(--hew-line); border-radius: var(--hew-radius); }
+.hew-app .import-totals dt { font-size: 0.8rem; color: var(--hew-ink-2); }
+.hew-app .import-totals dd { margin: 2px 0 0; font-family: var(--hew-font-display); font-size: 1.5rem; font-weight: 700; color: var(--hew-forest-900); }
+.hew-app .import-job .form-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.hew-app :is(.upload-progress, .import-error, .import-notice)[hidden], .hew-app .import-job [hidden] { display: none; }
+.hew-app .import-history ul { margin: 8px 0 0; padding: 0; list-style: none; }

@@ -64,6 +64,7 @@ ALSO = {
     "compare_exports": ("compare", "Two periods"),
     "customer_note_page": ("notes", "Notes"),
     "customer_new_note_page": ("notes", "Notes"),
+    "import_job_page": ("utility", "Upload a file"),
     "request_account_deletion": ("account", "Data & privacy"),
     "cancel_account_deletion": ("account", "Data & privacy"),
 }
@@ -78,6 +79,7 @@ TITLES = {
     "compare_exports": "Comparison result",
     "customer_note_page": "Note",
     "customer_new_note_page": "Add a note",
+    "import_job_page": "Adding your file",
 }
 # Pages that are about the person, not one home: their links carry no account number.
 PERSONAL = {"customer_security_page", "customer_data_requests_page"}

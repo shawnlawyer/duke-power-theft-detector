@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block content %}
+  {% set reading_state = "is-done" if job.status in ("adding", "succeeded") or (job.failed and job.total is not none) else ("is-current" if job.status in ("received", "reading") else "is-stopped") %}
+  {% set adding_state = "is-done" if job.status == "succeeded" else ("is-current" if job.status == "adding" else ("is-stopped" if job.failed and job.total is not none else "")) %}
+  <main class="app-layout section-page">
+    <section class="section-block import-job" id="import-job"
+             data-import-job data-done="{{ 1 if job.done else 0 }}"
+             {% if can_continue %}data-advance-url="{{ job.advance_url }}"{% endif %}
+             data-status-url="{{ job.status_url }}" data-csrf="{{ csrf_token() }}">
+      <div class="section-header">
+        <div>
+          <h2 data-import-heading>{% if job.status == "succeeded" %}{{ "Your file was added." if job.added else "Nothing new in this file." }}{% elif job.failed %}This file could not be added.{% else %}Adding your file.{% endif %}</h2>
+          <p class="plain-note">{{ job.file_name }}</p>
+        </div>
+      </div>
+
+      <ol class="import-steps" aria-label="Progress">
+        <li class="is-done" data-step="upload"><strong>Uploading file</strong><span>Received.</span></li>
+        <li class="{{ reading_state }}" data-step="reading"><strong>Reading file</strong>
+          <span data-step-note>{% if job.total is not none %}{{ "{:,}".format(job.total) }} reading{{ "" if job.total == 1 else "s" }} found.{% elif job.failed %}Stopped.{% elif job.status == "reading" %}Working…{% else %}Waiting to start.{% endif %}</span></li>
+        <li class="{{ adding_state }}" data-step="adding"><strong>Adding missing readings</strong>
+          <span data-step-note>{% if job.total is not none %}{{ "{:,}".format(job.processed) }} of {{ "{:,}".format(job.total) }} checked.{% endif %}</span>
+          <progress data-import-bar max="{{ job.total or 1 }}" value="{{ job.processed if job.total is not none else 0 }}"{% if job.total is none or job.done %} hidden{% endif %}></progress></li>
+        <li class="{{ "is-done" if job.status == "succeeded" else "" }}" data-step="complete"><strong>Complete</strong><span data-step-note></span></li>
+      </ol>
+
+      <p class="import-message{{ " import-error" if job.failed else "" }}" role="status" aria-live="polite" data-import-message>{% if job.interrupted %}This import was interrupted. {% endif %}{{ job.message }}</p>
+
+      <dl class="import-totals" data-import-totals{% if job.total is none %} hidden{% endif %}>
+        <div><dt>Readings in the file</dt><dd data-total="total">{{ "{:,}".format(job.total or 0) }}</dd></div>
+        <div><dt>New readings added</dt><dd data-total="added">{{ "{:,}".format(job.added) }}</dd></div>
+        <div><dt>Already saved</dt><dd data-total="present">{{ "{:,}".format(job.present) }}</dd></div>
+        <div data-total-row="conflicts"{% if not job.conflicts %} hidden{% endif %}><dt>Different from the saved value</dt><dd data-total="conflicts">{{ "{:,}".format(job.conflicts) }}</dd></div>
+      </dl>
+
+      <div class="form-actions" data-import-actions{% if not job.done %} hidden{% endif %}>
+        <a class="button-link" data-import-next href="{{ days_url }}"{% if job.failed %} hidden{% endif %}>See your days</a>
+        <a class="button-secondary" href="{{ upload_url }}">{{ "Try again" if job.failed else "Upload another file" }}</a>
+        {% if can_continue %}
+          <form method="post" action="{{ url_for('build_history_report') }}" data-import-next{% if job.failed %} hidden{% endif %}>
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="account_number" value="{{ account.account_number }}">
+            <button type="submit" class="button-secondary">Build a report of all days</button>
+          </form>
+        {% endif %}
+      </div>
+
+      {% if not job.done %}
+        {% if can_continue %}
+          <noscript>
+            <form method="post" action="{{ job.advance_url }}" data-no-submit-guard>
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+              <p class="plain-note">This page moves the import forward a step at a time. Press Continue until it says Complete.</p>
+              <button type="submit">Continue</button>
+            </form>
+          </noscript>
+          <p class="plain-note" data-import-hint>You can leave this page. Come back to it, or to Upload a file, and it carries on from where it stopped. Readings already added stay saved.</p>
+        {% else %}
+          <p class="plain-note">You have view-only access. An account manager can finish adding this file.</p>
+        {% endif %}
+      {% endif %}
+    </section>
+  </main>
+{% endblock %}

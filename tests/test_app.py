@@ -28,6 +28,17 @@ DUKE_FIXTURE = Path(__file__).parent / "fixtures" / "duke_interval_block.xml"
 CSV_FIXTURE = Path(__file__).parent / "fixtures" / "utility_interval.csv"
 
 
+def finish_import(client, response):
+    """Carry an upload through its stages the way the page does, and return the page once it has finished."""
+    assert response.status_code == 302, response.status_code
+    public_id = response.headers["Location"].split("/imports/")[1].split("?")[0]
+    for _step in range(500):
+        state = client.post(f"/imports/{public_id}/advance", headers={"Accept": "application/json"}).get_json()
+        if state["done"]:
+            break
+    return client.get(f"/imports/{public_id}", follow_redirects=True)
+
+
 def configure_tmp_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "INPUT_DIR", tmp_path / "input")
     monkeypatch.setattr(app, "OUTPUT_DIR", tmp_path / "output")
@@ -717,6 +728,7 @@ def test_new_provider_account_can_upload_supported_file_without_connection(tmp_p
         "account_number": "upload-account",
         "xml_file": (BytesIO(fixture.read_bytes()), fixture.name),
     }, content_type="multipart/form-data")
+    response = finish_import(client, response)
     assert response.status_code == 200
     assert app.find_account("upload-account")["energy_company"] == provider
     assert len(app.load_intervals_from_db("upload-account")) == reading_count
@@ -2643,6 +2655,7 @@ def test_history_import_keeps_zip_matched_provider_when_request_is_tampered(tmp_
         content_type="multipart/form-data",
     )
 
+    response = finish_import(client, response)
     assert response.status_code == 200
     assert app.find_account("acct-1")["energy_company"] == "Duke Energy Progress, LLC"
 
@@ -5308,6 +5321,7 @@ def test_customer_owner_can_upload_and_compare_without_active_data_permission(tm
         content_type="multipart/form-data",
         follow_redirects=False,
     )
+    upload = finish_import(client, upload)
     comparison = client.post(
         "/compare",
         data={
@@ -5594,8 +5608,11 @@ def test_web_routes_render_and_analyze(tmp_path, monkeypatch):
             content_type="multipart/form-data",
         )
 
+    response = finish_import(client, response)
     assert response.status_code == 200
-    assert b"Last import" in response.data
+    # The upload answers with what was added, and nothing else: the figures are on the pages that show them.
+    assert b"Your file was added." in response.data and b"Added 6 new readings." in response.data
+    assert b"Last import" not in response.data
     days = client.get("/days", query_string={"account_number": "acct-1"}).data
     # The daily report is the list of days; each day opens its own report.
     assert b"Day inspector" not in days and b"All-on check" not in days
@@ -5603,11 +5620,15 @@ def test_web_routes_render_and_analyze(tmp_path, monkeypatch):
     day_page = client.get("/day-report", query_string={"account_number": "acct-1", "date": "2024-01-01"}).data
     assert b"Compare appliance use" in day_page and b"Notes for this day" in day_page
     assert b"Spike intervals" in client.get("/alerts", query_string={"account_number": "acct-1"}).data
+    # Adding the file wrote no report. The report is asked for afterwards, as its own step.
+    assert b"New readings added" in response.data and b"Already saved" in response.data
+    assert not list((tmp_path / "output").glob("*.csv")) and not list((tmp_path / "output").glob("*.json"))
+    assert b"Build a report of all days" in response.data
+    response = client.post("/history-report", data={"account_number": "acct-1"})
+    assert response.status_code == 200
     assert b"Download CSV" in response.data
     assert b"Download JSON" in response.data
-    assert b"Readings added" in response.data
-    assert b"Already present" in response.data
-    assert b"Conflicts skipped" in response.data
+    assert b"Last import" not in response.data
     assert list((tmp_path / "output").glob("*.csv"))
     assert list((tmp_path / "output").glob("*.json"))
 
@@ -5645,6 +5666,7 @@ def test_web_analyze_does_not_fetch_weather_during_upload(tmp_path, monkeypatch)
             content_type="multipart/form-data",
         )
 
+    response = finish_import(client, response)
     assert response.status_code == 200
     assert b"Weather loads when you open a day." not in response.data
 
@@ -5673,6 +5695,7 @@ def test_spike_table_renders_from_and_to_readings(tmp_path, monkeypatch):
             content_type="multipart/form-data",
         )
 
+    response = finish_import(client, response)
     assert response.status_code == 200
     response = client.get("/alerts", query_string={"account_number": "acct-1"})
     assert response.status_code == 200
