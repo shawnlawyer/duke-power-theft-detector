@@ -83,6 +83,19 @@ def test_typical_homes_come_from_the_named_survey():
     assert "Energy Information Administration" in day_insight.TYPICAL_SOURCE and "CE2.1" in day_insight.TYPICAL_SOURCE
 
 
+def test_a_name_in_the_middle_of_a_sentence_keeps_its_initials():
+    for label, reads in (
+        ("LED light bulb", "LED light bulb"), ("EV charger", "EV charger"), ("TV", "TV"), ("U.S. home", "U.S. home"),
+        ("iPhone charger", "iPhone charger"), ("Refrigerator", "refrigerator"), ("Space heater", "space heater"),
+        ("A typical U.S. home", "a typical U.S. home"), ("Washer-dryer combo", "washer-dryer combo"), ("", ""), (None, ""),
+    ):
+        assert day_insight.in_sentence(label) == reads, label
+    # No name in the catalog is mangled.
+    for item in app.COMMON_LOAD_CATALOG:
+        assert day_insight.in_sentence(item["label"])[1:] == item["label"][1:]
+        assert day_insight.in_sentence(item["label"]).lower() == item["label"].lower()
+
+
 def test_a_day_in_everyday_terms_is_plain_arithmetic():
     inventory = [{"label": "Electric water heater", "quantity": 1, "watts_each": 5500.0}, {"label": "Freezer", "quantity": 2, "watts_each": 200.0}]
 
@@ -96,7 +109,7 @@ def test_a_day_in_everyday_terms_is_plain_arithmetic():
     assert by_label["Electric stove or range"]["running"] == "111 hours (4.6 days)"     # 332 kWh / 3 kW.
     # The home's own figure is used where its inventory has one.
     assert by_label["Electric water heater"] == {
-        "label": "Electric water heater", "watts": 5500, "from_inventory": True, "hours": 60.4, "running": "60 hours (2.5 days)", "owned": 1,
+        "label": "Electric water heater", "name": "electric water heater", "watts": 5500, "from_inventory": True, "hours": 60.4, "running": "60 hours (2.5 days)", "owned": 1,
     }
     assert by_label["Electric dryer"]["from_inventory"] is False
     assert day_insight.everyday_terms(3.0, app.COMMON_LOAD_CATALOG, [], None)["appliances"][2]["running"] == "2 hours"    # 3 kWh / 1.5 kW heater.
@@ -151,6 +164,8 @@ def test_the_report_puts_the_whole_day_on_one_page(home):
     assert "more than the list's typical day" not in text
     assert "everything in use on the list switched on at the same moment (7.35 kW)" in text
     assert "As one appliance running without a break" in text and "26 hours of one space heater running" in text
+    # Names that start with initials keep their capitals in the middle of the sentence.
+    assert "of one LED light bulb running" in text and "lED" not in text
     assert "A steady 7.2 kW for 4 hours" in text and "On this home's inventory list, about this size: EV charger." in text
     assert day_insight.CAVEAT in text
     assert "96, one about every 15 minutes, covering 24.0 of the day's 24.0 hours" in text

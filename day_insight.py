@@ -78,14 +78,28 @@ def _duration(hours: float) -> str:
     return text
 
 
+def in_sentence(label: object) -> str:
+    """A name as it reads in the middle of a sentence: "Refrigerator" becomes "refrigerator".
+
+    Names that open with initials keep their capitals: "LED light bulb", "EV charger", "U.S. home".
+    """
+    text = str(label or "")
+    first_word = text.split(" ", 1)[0]
+    if not first_word or any(char.isupper() for char in first_word[1:]):
+        return text
+    return text[0].lower() + text[1:]
+
+
 def everyday_terms(total_kwh: float, catalog, load_items, people) -> dict:
     """The day's energy as homes, and as how long one appliance would have to run to use it."""
     total = float(total_kwh)
     typical_all = typical_daily_kwh(None)
     typical_here = typical_daily_kwh(people)
-    homes = [{"label": typical_all["label"], "daily_kwh": typical_all["daily_kwh"], "times": _count(total / typical_all["daily_kwh"])}]
-    if typical_here["people"]:
-        homes.append({"label": typical_here["label"], "daily_kwh": typical_here["daily_kwh"], "times": _count(total / typical_here["daily_kwh"])})
+    homes = [typical_all] + ([typical_here] if typical_here["people"] else [])
+    homes = [
+        {"label": home["label"], "name": in_sentence(home["label"]), "daily_kwh": home["daily_kwh"], "times": _count(total / home["daily_kwh"])}
+        for home in homes
+    ]
     by_label = {str(item["label"]): item for item in catalog}
     owned = {str(item["label"]).lower(): item for item in load_items}
     appliances = []
@@ -99,7 +113,7 @@ def everyday_terms(total_kwh: float, catalog, load_items, people) -> dict:
             continue
         hours = total / (watts / 1000)
         appliances.append({
-            "label": label, "watts": round(watts), "from_inventory": mine is not None,
+            "label": label, "name": in_sentence(label), "watts": round(watts), "from_inventory": mine is not None,
             # No appliance runs flat out all day, so the day is not counted in appliances-left-on.
             # It is counted in running time: how long this one would take to use the same energy.
             "hours": round(hours, 1), "running": _duration(hours),
