@@ -78,15 +78,15 @@
       <h3>What the large users draw while they are on</h3>
       <div class="table-wrap narrow-table">
         <table>
-          <thead><tr><th>Equipment</th><th class="num">While on</th><th class="num">If on all 24 hours</th></tr></thead>
+          <thead><tr><th>Equipment</th><th class="num">While on</th><th class="num">Each hour it runs</th></tr></thead>
           <tbody>
             {% for item in big_loads|sort(attribute="watts_each", reverse=true) %}
-              <tr><td>{{ item.label }}</td><td class="num">{{ "{:,}".format(item.watts_each) }} W</td><td class="num">{{ "%.1f"|format(item.watts_each * 24 / 1000) }} kWh</td></tr>
+              <tr><td>{{ item.label }}</td><td class="num">{{ "{:,}".format(item.watts_each) }} W</td><td class="num">{{ "%.2f"|format(item.watts_each / 1000) }} kWh</td></tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      <p class="plain-note">These wattages are the typical figures in this app's appliance list. The label on the equipment itself is the figure to trust; enter it under Inventory and the day reports use it. Most of this equipment switches on and off through the day, so the last column is a limit, not what it normally uses.</p>
+      <p class="plain-note">These wattages are the typical figures in this app's appliance list. The label on the equipment itself is the figure to trust; enter it on the equipment list and the day reports use it. None of this equipment runs all day: it switches on and off, or runs only when someone uses it. What it uses in a day is the last column times the hours it actually runs, which the equipment list asks for.</p>
     </section>
   </main>
 {% endblock %}

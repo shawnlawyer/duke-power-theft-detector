@@ -2,8 +2,10 @@
 
 Three things, all worked out from the readings and the home's own record with fixed rules:
 
-- scale      what the day's energy amounts to: typical homes, and common appliances running all day
-- ceiling    the most the home could use in a day if everything on its inventory list never switched off
+- scale      what the day's energy amounts to: typical homes, and how long one common appliance
+             would have to run without a break to use it
+- ceiling    the day set against the home's equipment list: what the list uses on a typical day
+             (each item's watts x the hours it really runs), and everything in use switched on at once
 - patterns   what the shape of the day is consistent with (a long steady block, repeating bursts,
              a level that never drops), with the readings that show it
 
@@ -15,6 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import statistics
+
+import equipment_use
 
 # U.S. Energy Information Administration, 2020 Residential Energy Consumption Survey, Table CE2.1:
 # average electricity used in a year by a household that uses electricity, by number of people.
@@ -66,8 +70,16 @@ def _count(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
+def _duration(hours: float) -> str:
+    """Hours a person can picture, with days alongside once it passes two days."""
+    text = f"{_count(hours)} hour{'' if _count(hours) == '1' else 's'}"
+    if hours >= 48:
+        text += f" ({_count(hours / 24)} days)"
+    return text
+
+
 def everyday_terms(total_kwh: float, catalog, load_items, people) -> dict:
-    """The day's energy as homes and as appliances left on for all 24 hours."""
+    """The day's energy as homes, and as how long one appliance would have to run to use it."""
     total = float(total_kwh)
     typical_all = typical_daily_kwh(None)
     typical_here = typical_daily_kwh(people)
@@ -85,9 +97,12 @@ def everyday_terms(total_kwh: float, catalog, load_items, people) -> dict:
         watts = float(mine["watts_each"]) if mine else float(item["watts_each"])
         if watts <= 0:
             continue
+        hours = total / (watts / 1000)
         appliances.append({
             "label": label, "watts": round(watts), "from_inventory": mine is not None,
-            "count": _count(total / (watts * 24 / 1000)),
+            # No appliance runs flat out all day, so the day is not counted in appliances-left-on.
+            # It is counted in running time: how long this one would take to use the same energy.
+            "hours": round(hours, 1), "running": _duration(hours),
             "owned": None if mine is None else int(mine["quantity"]),
         })
     return {
@@ -97,18 +112,37 @@ def everyday_terms(total_kwh: float, catalog, load_items, people) -> dict:
 
 
 def ceiling(total_kwh: float, peak_kw: float, load_items) -> dict | None:
-    """The most the home could use in a day with every listed item on for all 24 hours."""
-    all_on_watts = sum(float(item["watts_each"]) * int(item["quantity"]) for item in load_items)
-    if all_on_watts <= 0:
+    """The day set against the home's equipment list.
+
+    Two comparisons that must not be confused. Energy over the day is compared with the list's
+    typical day: each item's watts x the hours it really runs, counting only items whose owner
+    has said how they run. The highest reading is compared with everything in use switched on
+    at the same moment. Neither assumes anything was left on for 24 hours.
+    """
+    if not load_items:
         return None
-    limit_kwh = all_on_watts * 24 / 1000
-    share = float(total_kwh) / limit_kwh
+    items = []
+    for item in load_items:
+        if "typical_day_kwh" not in item:
+            item = equipment_use.enrich({**item, "total_watts": float(item["watts_each"]) * int(item["quantity"])})
+        items.append(item)
+    use = equipment_use.summary(items)
+    typical, at_once_kw = use["typical_day_kwh"], use["at_once_watts"] / 1000
+    total = float(total_kwh)
     return {
-        "item_count": sum(int(item["quantity"]) for item in load_items),
-        "all_on_kw": round(all_on_watts / 1000, 2), "limit_kwh": round(limit_kwh, 1),
-        "share_pct": round(share * 100, 1), "over": float(total_kwh) > limit_kwh,
-        "peak_over": float(peak_kw) > all_on_watts / 1000,
-        "peak_share_pct": round(float(peak_kw) / (all_on_watts / 1000) * 100, 1),
+        "item_count": sum(int(item["quantity"]) for item in items),
+        "all_on_kw": round(at_once_kw, 2),
+        "typical_kwh": typical if use["described_count"] else None,
+        "described_count": use["described_count"],
+        "undescribed": use["undescribed"],
+        "complete": use["undescribed_count"] == 0,
+        "share_pct": round(total / typical * 100, 1) if typical > 0 else None,
+        # "More than the list accounts for" is only said once every item on the list is counted.
+        "above_kwh": round(total - typical, 1) if use["described_count"] and not use["undescribed_count"] and total > typical else None,
+        "peak_over": at_once_kw > 0 and float(peak_kw) > at_once_kw,
+        "peak_share_pct": round(float(peak_kw) / at_once_kw * 100, 1) if at_once_kw > 0 else None,
+        "source": use["source"],
+        "source_url": use["source_url"],
     }
 
 

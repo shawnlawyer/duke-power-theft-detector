@@ -2775,7 +2775,7 @@ def test_setup_sections_are_separate_menu_pages(tmp_path, monkeypatch):
         "/account": b"Matched electric company",
         "/people": b"People with account access",
         "/utility": b"Keep the data source clear.",
-        "/inventory": b"Everything on",
+        "/inventory": b"All in use at once",
         "/history": b"Files that work today",
     }
     for path, expected_text in pages.items():
@@ -5586,7 +5586,7 @@ def test_web_routes_render_and_analyze(tmp_path, monkeypatch):
     assert b"Invite staff member" in client.get("/staff", follow_redirects=True).data
     assert b"People with account access" in client.get("/people").data
     assert b"Keep the data source clear." in client.get("/utility").data
-    assert b"Everything on" in client.get("/inventory").data
+    assert b"All in use at once" in client.get("/inventory").data
     assert b"Files that work today" in client.get("/history").data
     assert b"Utility interval history" in client.get("/history").data
     assert b"Interval spreadsheet" in client.get("/history").data

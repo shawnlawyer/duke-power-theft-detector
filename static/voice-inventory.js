@@ -76,15 +76,15 @@
     watts.type = "number"; watts.min = "1"; watts.max = "1000000"; watts.step = "1"; watts.required = true; watts.value = item.watts_each; watts.dataset.field = "watts_each";
     const always = document.createElement("input");
     always.type = "checkbox"; always.checked = Boolean(item.always_on); always.dataset.field = "always_on";
-    const alwaysLabel = document.createElement("label");
-    alwaysLabel.className = "voice-item-check";
-    alwaysLabel.append(always, document.createTextNode(" Runs all the time"));
+    // How an item runs is asked on the equipment list once it is saved (hours, loads, or not in use),
+    // so there is no "runs all the time" tick here. The value is still sent, unseen, for older servers.
+    always.hidden = true;
     const meta = document.createElement("p");
     meta.className = "voice-item-meta";
     const source = { from_label: "From the label", customer_said: "You said", typical_estimate: "Typical estimate" }[item.confidence] || "Estimate";
     meta.textContent = [item.room, source, item.notes].filter(Boolean).join(" · ");
     card.dataset.notes = [item.room, item.notes].filter(Boolean).join(". ").slice(0, 1000);
-    card.append(keep, field("Item", name), field("How many", quantity), field("Watts each", watts), alwaysLabel, meta);
+    card.append(keep, field("Item", name), field("How many", quantity), field("Watts each", watts), always, meta);
     itemsBox.append(card);
   };
 

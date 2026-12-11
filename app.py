@@ -74,6 +74,7 @@ import breaker_box
 import commission_directory
 import commission_review
 import customer_sections
+import equipment_use
 import day_insight
 import day_report
 import affiliate_payments
@@ -1199,6 +1200,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     commission_review.ensure_tables(sys.modules[__name__], conn)
     home_profile.ensure_columns(sys.modules[__name__], conn)
     history_import.ensure_tables(conn, table_columns)
+    equipment_use.ensure_columns(sys.modules[__name__], conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -11971,15 +11973,21 @@ def serialize_load_item_row(row: sqlite3.Row | None) -> dict[str, object] | None
         return None
     mapping = dict(row)
     total_watts = float(mapping["quantity"]) * float(mapping["watts_each"])
-    return {
+    kind = mapping.get("usage_kind") or None
+    return equipment_use.enrich({
         "id": int(mapping["id"]),
         "label": mapping["label"],
         "quantity": int(mapping["quantity"]),
         "watts_each": round(float(mapping["watts_each"]), 1),
         "total_watts": round(total_watts, 1),
-        "include_when_off": bool(mapping["include_when_off"]),
+        # Runs with nobody using it. Once an item says how it runs, that decides this; the old tick box does not.
+        "include_when_off": kind in ("steady", "cycles") if kind else bool(mapping["include_when_off"]),
         "notes": mapping["notes"] or "",
-    }
+        "usage_kind": kind,
+        "hours_per_day": mapping.get("hours_per_day"),
+        "loads_per_week": mapping.get("loads_per_week"),
+        "hours_per_load": mapping.get("hours_per_load"),
+    })
 
 
 LIGHTING_LOAD_TERMS = (
@@ -12006,6 +12014,9 @@ def load_appliance_catalog() -> tuple[dict[str, object], ...]:
             "label": str(item["label"]),
             "watts_each": int(item["watts_each"]),
             "include_when_off": bool(item["always_on"]),
+            # How an appliance of this kind runs, and hours only where a published figure exists (equipment_use).
+            "runs": item.get("runs"),
+            "hours_per_day": item.get("hours_per_day"),
             "words": tuple(str(word).lower() for word in item.get("words", ())),
         }
         for item in items
@@ -12035,7 +12046,8 @@ def list_load_items(account_number: str | None = None) -> list[dict[str, object]
         account = get_or_create_account(conn, account_number)
         rows = conn.execute(
             """
-            SELECT id, label, quantity, watts_each, include_when_off, notes
+            SELECT id, label, quantity, watts_each, include_when_off, notes,
+                   usage_kind, hours_per_day, loads_per_week, hours_per_load
             FROM account_load_items
             WHERE account_id = ?
             ORDER BY id ASC
@@ -12051,39 +12063,37 @@ def list_load_items(account_number: str | None = None) -> list[dict[str, object]
 
 
 def build_load_inventory_summary(load_items: list[dict[str, object]]) -> dict[str, object]:
-    if not load_items:
-        return {
-            "all_on_watts": 0.0,
-            "all_on_kw": 0.0,
-            "off_watts": 0.0,
-            "off_kw": 0.0,
-            "item_count": 0,
-            "total_units": 0,
-            "always_on_units": 0,
-            "lighting_units": 0,
-            "lighting_watts": 0.0,
-        }
-    all_on_watts = sum(float(item["total_watts"]) for item in load_items)
-    off_watts = sum(float(item["total_watts"]) for item in load_items if item["include_when_off"])
-    total_units = sum(int(item["quantity"]) for item in load_items)
-    always_on_units = sum(int(item["quantity"]) for item in load_items if item["include_when_off"])
+    """Totals for a home's equipment list.
+
+    Two different things, kept apart. `all_on_*` is every item that is used, switched on at the
+    same moment: the most the list could draw at once, to set against a peak reading. It says
+    nothing about a day. `typical_day_kwh` is watts x the hours each item really runs, for the
+    items whose owner has said how they run. `off_*` is what the items that run by themselves
+    draw on average, to set against the home's quiet level.
+    """
+    use = equipment_use.summary(load_items)
     lighting_items = [
         item
         for item in load_items
         if any(term in f"{item['label']} {item.get('notes') or ''}".lower() for term in LIGHTING_LOAD_TERMS)
     ]
-    lighting_units = sum(int(item["quantity"]) for item in lighting_items)
-    lighting_watts = sum(float(item["total_watts"]) for item in lighting_items)
     return {
-        "all_on_watts": round(all_on_watts, 1),
-        "all_on_kw": round(all_on_watts / 1000.0, 3),
-        "off_watts": round(off_watts, 1),
-        "off_kw": round(off_watts / 1000.0, 3),
+        "all_on_watts": use["at_once_watts"],
+        "all_on_kw": round(use["at_once_watts"] / 1000.0, 3),
+        "off_watts": use["unattended_watts"],
+        "off_kw": round(use["unattended_watts"] / 1000.0, 3),
         "item_count": len(load_items),
-        "total_units": total_units,
-        "always_on_units": always_on_units,
-        "lighting_units": lighting_units,
-        "lighting_watts": round(lighting_watts, 1),
+        "total_units": sum(int(item["quantity"]) for item in load_items),
+        "always_on_units": sum(int(item["quantity"]) for item in load_items if item["include_when_off"]),
+        "lighting_units": sum(int(item["quantity"]) for item in lighting_items),
+        "lighting_watts": round(sum(float(item["total_watts"]) for item in lighting_items), 1),
+        "typical_day_kwh": use["typical_day_kwh"],
+        "described_count": use["described_count"],
+        "undescribed_count": use["undescribed_count"],
+        "undescribed": use["undescribed"],
+        "unused_count": use["unused_count"],
+        "usage_source": use["source"],
+        "usage_source_url": use["source_url"],
     }
 
 
@@ -12273,6 +12283,7 @@ def add_load_item(
     watts_each: object,
     include_when_off: bool,
     notes: str | None = None,
+    usage: dict[str, object] | None = None,
 ) -> dict[str, object]:
     clean_label = clean_form_text(label, "load name", max_length=120)
     if not clean_label:
@@ -12282,6 +12293,11 @@ def add_load_item(
     if watts_each <= 0:
         raise ValueError("Wattage must be above 0.")
     notes = clean_form_text(notes, "load notes", max_length=1000)
+    # How it runs: what was said on the form, or else where an appliance of this name starts.
+    if usage is None or not usage.get("usage_kind"):
+        usage = equipment_use.for_label(sys.modules[__name__], clean_label)
+    if usage.get("usage_kind"):
+        include_when_off = usage["usage_kind"] in ("steady", "cycles")
 
     with get_db_connection() as conn:
         account = get_or_create_account(conn, account_number)
@@ -12289,9 +12305,10 @@ def add_load_item(
         conn.execute(
             """
             INSERT INTO account_load_items (
-                account_id, label, quantity, watts_each, include_when_off, notes, created_at, updated_at
+                account_id, label, quantity, watts_each, include_when_off, notes,
+                usage_kind, hours_per_day, loads_per_week, hours_per_load, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 account["id"],
@@ -12300,19 +12317,55 @@ def add_load_item(
                 float(watts_each),
                 1 if include_when_off else 0,
                 (notes or "").strip() or None,
+                usage.get("usage_kind"),
+                usage.get("hours_per_day"),
+                usage.get("loads_per_week"),
+                usage.get("hours_per_load"),
                 timestamp,
                 timestamp,
             ),
         )
         row = conn.execute(
             """
-            SELECT id, label, quantity, watts_each, include_when_off, notes
+            SELECT id, label, quantity, watts_each, include_when_off, notes,
+                   usage_kind, hours_per_day, loads_per_week, hours_per_load
             FROM account_load_items
             WHERE account_id = ?
             ORDER BY id DESC
             LIMIT 1
             """,
             (account["id"],),
+        ).fetchone()
+        conn.commit()
+    return serialize_load_item_row(row) or {}
+
+
+def set_load_item_usage(account_number: str | None, item_id: int, usage: dict[str, object]) -> dict[str, object]:
+    """Record how one item on the list runs. The wattage and the count are not touched."""
+    with get_db_connection() as conn:
+        account = get_or_create_account(conn, account_number)
+        kind = usage.get("usage_kind")
+        # The old tick box follows the answer once there is one; with no answer it is left as it was.
+        keep_flag = "include_when_off" if kind is None else ("1" if kind in ("steady", "cycles") else "0")
+        changed = conn.execute(
+            f"""
+            UPDATE account_load_items
+            SET usage_kind = ?, hours_per_day = ?, loads_per_week = ?, hours_per_load = ?,
+                include_when_off = {keep_flag}, updated_at = ?
+            WHERE account_id = ? AND id = ?
+            """,
+            (kind, usage.get("hours_per_day"), usage.get("loads_per_week"), usage.get("hours_per_load"),
+             timestamp_now(), account["id"], int(item_id)),
+        ).rowcount
+        if changed != 1:
+            raise ValueError("That item is not on this home's list.")
+        row = conn.execute(
+            """
+            SELECT id, label, quantity, watts_each, include_when_off, notes,
+                   usage_kind, hours_per_day, loads_per_week, hours_per_load
+            FROM account_load_items WHERE account_id = ? AND id = ?
+            """,
+            (account["id"], int(item_id)),
         ).fetchone()
         conn.commit()
     return serialize_load_item_row(row) or {}
@@ -14507,6 +14560,19 @@ def choose_focus_date(summary_rows: list[dict[str, object]]) -> str | None:
     return None
 
 
+def highest_reading_kw(account_number: str | None) -> float | None:
+    """The highest reading saved for a home, in kW. One query; no analysis."""
+    with get_db_connection() as conn:
+        account = conn.execute("SELECT id FROM accounts WHERE account_number = ?", (normalize_account_number(account_number),)).fetchone()
+        if account is None:
+            return None
+        row = conn.execute(
+            "SELECT MAX(wh * 3600.0 / (duration_s * 1000.0)) AS peak FROM interval_readings WHERE account_id = ? AND duration_s > 0",
+            (int(account["id"]),),
+        ).fetchone()
+    return None if row is None or row["peak"] is None else round(float(row["peak"]), 3)
+
+
 def build_inventory_comparison(
     load_summary: dict[str, object],
     df: pd.DataFrame,
@@ -16290,6 +16356,8 @@ def create_web_app() -> Flask:
             "coned_oru_available": coned_oru.available,
             "utility_provider_status": lambda account: provider_status.for_account(sys.modules[__name__], dict(account)),
             "csrf_token": get_csrf_token,
+            "equipment_kinds": equipment_use.KINDS,
+            "highest_reading_kw": highest_reading_kw,
             "recent_history_imports": lambda account: history_import.recent_for_account(sys.modules[__name__], str(account["account_number"])) if account and account.get("account_number") else [],
             "history_import_page_url": lambda item: url_for("import_job_page", public_id=item["id"]),
             "max_upload_mb": MAX_UPLOAD_BYTES // (1024 * 1024),
@@ -21019,6 +21087,7 @@ def create_web_app() -> Flask:
                 watts_each=request.form.get("watts_each", ""),
                 include_when_off=bool(request.form.get("include_when_off")),
                 notes=request.form.get("notes"),
+                usage=equipment_use.clean(request.form),
             )
             record_actor_event(
                 actor,
@@ -21028,6 +21097,28 @@ def create_web_app() -> Flask:
                 target_id=item["id"],
                 metadata={"quantity": int(item["quantity"]), "watts_each": float(item["watts_each"])},
             )
+        except Exception as exc:
+            flash(user_facing_error_message(exc))
+        return redirect_back_or_account(account_number)
+
+    @app.post("/load-items/<int:item_id>/usage")
+    def save_load_item_usage(item_id: int):
+        """Say how one item on the list runs."""
+        account_number = request.form.get("account_number")
+        actor = require_account_actor(account_number, write=True)
+        if not isinstance(actor, dict):
+            return actor
+        try:
+            item = set_load_item_usage(account_number, item_id, equipment_use.clean(request.form))
+            record_actor_event(
+                actor,
+                "inventory.item_usage_saved",
+                account_number=account_number,
+                target_type="load_item",
+                target_id=item["id"],
+                metadata={"usage_kind": item["usage_kind"] or "", "run_hours": item["run_hours"]},
+            )
+            flash(f"Saved how the {item['label']} runs.")
         except Exception as exc:
             flash(user_facing_error_message(exc))
         return redirect_back_or_account(account_number)

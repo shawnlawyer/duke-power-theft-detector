@@ -91,96 +91,46 @@ def test_a_day_in_everyday_terms_is_plain_arithmetic():
     assert terms["average_watts"] == 13833                               # 332 kWh over 24 hours.
     assert [(home["label"], home["times"]) for home in terms["homes"]] == [("A typical U.S. home", "11.5"), ("A typical home of 2 people", "11.4")]
     by_label = {item["label"]: item for item in terms["appliances"]}
-    assert by_label["LED light bulb"]["count"] == "1,383"                # 332 / (10 W x 24 h).
-    assert by_label["Electric stove or range"]["count"] == "4.6"         # 332 / 72 kWh.
+    # The day as running time for one appliance, never as appliances left on all day.
+    assert by_label["LED light bulb"]["running"] == "33,200 hours (1,383 days)"      # 332 kWh / 10 W.
+    assert by_label["Electric stove or range"]["running"] == "111 hours (4.6 days)"     # 332 kWh / 3 kW.
     # The home's own figure is used where its inventory has one.
-    assert by_label["Electric water heater"] == {"label": "Electric water heater", "watts": 5500, "from_inventory": True, "count": "2.5", "owned": 1}
+    assert by_label["Electric water heater"] == {
+        "label": "Electric water heater", "watts": 5500, "from_inventory": True, "hours": 60.4, "running": "60 hours (2.5 days)", "owned": 1,
+    }
     assert by_label["Electric dryer"]["from_inventory"] is False
+    assert day_insight.everyday_terms(3.0, app.COMMON_LOAD_CATALOG, [], None)["appliances"][2]["running"] == "2 hours"    # 3 kWh / 1.5 kW heater.
+    assert not any("count" in item for item in terms["appliances"])
 
 
-def test_the_ceiling_is_everything_on_the_list_for_24_hours():
-    inventory = [{"label": "Electric water heater", "quantity": 1, "watts_each": 4500.0}, {"label": "LED light bulb", "quantity": 20, "watts_each": 10.0}]
+def test_the_list_is_compared_by_how_each_item_runs_not_by_24_hours():
+    refrigerator = {"label": "Refrigerator", "quantity": 1, "watts_each": 150.0, "usage_kind": "cycles", "hours_per_day": 8.0}
+    lights = {"label": "LED light bulb", "quantity": 20, "watts_each": 10.0, "usage_kind": "use", "hours_per_day": 5.0}
+    dishwasher = {"label": "Dishwasher", "quantity": 1, "watts_each": 1200.0, "usage_kind": "loads", "loads_per_week": 7.0, "hours_per_load": 1.0}
+    router = {"label": "Router", "quantity": 1, "watts_each": 15.0, "usage_kind": "steady"}
+    stove = {"label": "Electric stove or range", "quantity": 1, "watts_each": 3000.0, "usage_kind": "unused"}
+    heater = {"label": "Space heater", "quantity": 1, "watts_each": 1500.0, "usage_kind": "cycles", "hours_per_day": None}
+    inventory = [refrigerator, lights, dishwasher, router, stove, heater]
 
-    under = day_insight.ceiling(56.4, 4.0, inventory)
-    over = day_insight.ceiling(332.0, 9.0, inventory)
+    day = day_insight.ceiling(6.0, 2.0, inventory)
 
-    assert under == {"item_count": 21, "all_on_kw": 4.7, "limit_kwh": 112.8, "share_pct": 50.0, "over": False, "peak_over": False, "peak_share_pct": 85.1}
-    assert over["over"] is True and over["peak_over"] is True and over["share_pct"] == 294.3
-    assert day_insight.ceiling(10.0, 1.0, []) is None                    # No list, no ceiling: nothing is assumed.
+    # 150 W x 8 h + 200 W x 5 h + 1.2 kW x 1 h + 15 W x 24 h + nothing for the unused stove = 3.76 kWh.
+    assert day["typical_kwh"] == 3.8 and day["described_count"] == 5
+    assert day["undescribed"] == ["Space heater"] and day["complete"] is False      # Not guessed at: named as left out.
+    assert day["share_pct"] == 157.9 and day["above_kwh"] is None       # An incomplete list cannot be "exceeded".
+    whole = day_insight.ceiling(6.0, 2.0, inventory[:-1])
+    assert whole["complete"] is True and whole["typical_kwh"] == 3.8 and whole["above_kwh"] == 2.2
+    # At once: everything that is used. The stove nobody cooks on is not part of it.
+    assert day["all_on_kw"] == pytest.approx(3.065, abs=0.006) and day["peak_share_pct"] == 65.3 and day["peak_over"] is False
+    for gone in ("limit_kwh", "over"):
+        assert gone not in day                                           # Nothing is "left on for 24 hours" any more.
 
-
-# --- Pattern ----------------------------------------------------------------------------------------
-
-def kinds(found):
-    return [item["kind"] for item in found]
-
-
-def test_a_long_level_block_fits_something_that_runs_until_it_is_done():
-    inventory = [{"label": "EV charger", "quantity": 1, "watts_each": 7200.0}, {"label": "Refrigerator", "quantity": 1, "watts_each": 150.0}]
-
-    found = day_insight.patterns(day_of(CHARGE), 15, 0.4, [0.4] * 10, 1, inventory, None)
-
-    assert kinds(found) == ["long_steady"]
-    block = found[0]
-    assert block["title"] == "A steady 7.2 kW for 4 hours"
-    assert "From 1:00 a.m. to 5:00 a.m." in block["evidence"] and "about 28.8 kWh" in block["evidence"]
-    assert "car charging on a 240-volt charger" in block["fits"]
-    assert block["inventory"] == "On this home's inventory list, about this size: EV charger."
-    # The same block in a home with no charger on its list says so instead of naming one.
-    without = day_insight.patterns(day_of(CHARGE), 15, 0.4, [0.4] * 10, 1, inventory[1:], None)
-    assert without[0]["inventory"] == "Nothing on this home's inventory list is listed at about 7.2 kW."
-
-
-def test_a_smaller_long_block_fits_outlet_charging_or_a_pump():
-    found = day_insight.patterns(day_of(lambda minute: 1.9 if 600 <= minute < 900 else 0.4), 15, 0.4, [0.4] * 10, 1, [], None)
-
-    assert kinds(found) == ["long_steady"] and "ordinary outlet" in found[0]["fits"] and "pool pump" in found[0]["fits"]
-    assert found[0]["inventory"].startswith("No inventory has been entered")
-
-
-def test_repeating_bursts_of_one_size_fit_something_that_heats_and_rests():
-    found = day_insight.patterns(day_of(WATER), 15, 0.4, [0.4] * 10, 1, [{"label": "Electric water heater", "quantity": 1, "watts_each": 4500.0}], None)
-
-    assert kinds(found) == ["repeating_bursts"]
-    assert found[0]["title"] == "4 bursts of about 4.5 kW through the day"
-    assert "6:00 a.m., 12:00 p.m., 6:00 p.m., 9:00 p.m." in found[0]["evidence"] and "water heater" in found[0]["fits"]
-    assert found[0]["inventory"].endswith("Electric water heater.")
-
-
-def test_a_level_that_never_drops_fits_something_stuck_on_and_counts_the_days():
-    found = day_insight.patterns(day_of(STUCK), 15, 1.9, [0.4] * 10, 3, [], None)
-
-    assert kinds(found) == ["always_on"]
-    assert "lowest reading of the day was 1.90 kW" in found[0]["evidence"] and "typically 0.40 kW" in found[0]["evidence"]
-    assert "raised like this on 3 days in a row" in found[0]["evidence"] and "stuck on or left on" in found[0]["fits"]
-    # With too little history to know the home's usual low, nothing is claimed.
-    assert day_insight.patterns(day_of(STUCK), 15, 1.9, [0.4] * 3, 1, [], None) == []
-
-
-def test_a_quiet_day_and_a_brief_rise_are_described_as_what_they_are():
-    assert day_insight.patterns(day_of(QUIET), 15, 0.4, [0.4] * 10, 1, [], None) == []
-    brief = day_insight.patterns(day_of(lambda minute: 3.0 if 1080 <= minute < 1110 else 0.4), 15, 0.4, [0.4] * 10, 1, [], None)
-    assert kinds(brief) == ["short_rise"] and "used briefly" in brief[0]["fits"]
-
-
-def test_the_weather_station_is_quoted_only_beside_a_pattern():
-    cold = {"available": True, "summary": {"low_temp_f": 18.0, "high_temp_f": 30.0}, "station": {"name": "Asheville Regional Airport, NC"}}
-
-    found = day_insight.patterns(day_of(CHARGE), 15, 0.4, [0.4] * 10, 1, [], cold)
-
-    assert kinds(found) == ["long_steady", "weather"] and found[1]["evidence"] == "Asheville Regional Airport, NC recorded a low of 18 F."
-    assert day_insight.patterns(day_of(QUIET), 15, 0.4, [0.4] * 10, 1, [], cold) == []
-
-
-def test_no_wording_claims_a_cause():
-    everything = []
-    for levels, day_min, raised in ((CHARGE, 0.4, 1), (WATER, 0.4, 1), (STUCK, 1.9, 4), (lambda minute: 3.0 if minute == 600 else 0.4, 0.4, 1)):
-        everything += day_insight.patterns(day_of(levels), 15, day_min, [0.4] * 10, raised, [], None)
-    words = " ".join(f"{item['title']} {item['evidence']} {item['fits']} {item['inventory']}" for item in everything).lower()
-    for claim in ("theft", "stolen", "tamper", "proves", "proof", "caused by", "was caused", "is faulty", "has failed", "must be", "definitely"):
-        assert claim not in words, claim
-    assert "not" in day_insight.CAVEAT and "finding of cause" in day_insight.CAVEAT
-
+    quiet = day_insight.ceiling(2.0, 4.0, inventory)
+    assert quiet["share_pct"] == 52.6 and quiet["above_kwh"] is None and quiet["peak_over"] is True
+    # Nothing described: no typical day is made up.
+    bare = day_insight.ceiling(56.4, 4.0, [{"label": "Electric water heater", "quantity": 1, "watts_each": 4500.0}])
+    assert bare["typical_kwh"] is None and bare["share_pct"] is None and bare["undescribed"] == ["Electric water heater"] and bare["all_on_kw"] == 4.5
+    assert day_insight.ceiling(10.0, 1.0, []) is None                    # No list, nothing to compare with.
 
 # --- The page ---------------------------------------------------------------------------------------
 
@@ -194,8 +144,13 @@ def test_the_report_puts_the_whole_day_on_one_page(home):
     assert "Energy used 38.4 kWh" in text and "Highest reading 7.6 kW at 1:00 a.m." in text and "Lowest reading 0.4 kW" in text
     assert "38.4 kWh in everyday terms" in text and "1.3 times what a typical U.S. home uses in a day (28.9 kWh)" in text
     assert "1.3 times what a typical home of 2 people uses in a day (29.2 kWh)" in text
-    assert "left on for all 24 hours, would use 176.4 kWh" in text and "21.8% of that" in text
-    assert "inventory list (2 items, 7.35 kW together)" in text
+    assert "left on for all 24 hours" not in text and "would use 176.4 kWh" not in text
+    # The refrigerator starts at a third of the day; nobody has said how long the charger runs, so it is not counted.
+    assert "On a typical day, the equipment on this home's list would use about 1.2 kWh" in text
+    assert "The typical day is not complete. Not counted, because the list does not say how it runs yet: EV charger." in text
+    assert "more than the list's typical day" not in text
+    assert "everything in use on the list switched on at the same moment (7.35 kW)" in text
+    assert "As one appliance running without a break" in text and "26 hours of one space heater running" in text
     assert "A steady 7.2 kW for 4 hours" in text and "On this home's inventory list, about this size: EV charger." in text
     assert day_insight.CAVEAT in text
     assert "96, one about every 15 minutes, covering 24.0 of the day's 24.0 hours" in text
@@ -343,5 +298,6 @@ def test_whats_normal_shows_the_survey_figures_their_source_and_this_home(home):
     assert "Single-family detached house 34.0 kWh 12,402 kWh" in text and "Louisiana at 14,774 kWh" in text and "Hawaii at 6,178 kWh" in text
     assert day_insight.TYPICAL_SOURCE in text and day_insight.STATE_SOURCE in text
     assert "Average day here 16.9 kWh" in text and "15 days, 2024-02-01 to 2024-03-01" in text and "Highest day here 45.6 kWh" in text
-    assert "Electric water heater 4,500 W 108.0 kWh" in text
+    assert "Electric water heater 4,500 W 4.50 kWh" in text and "Each hour it runs" in text      # Per hour of running, never "on all 24 hours".
+    assert "If on all 24 hours" not in text and "108.0 kWh" not in text
     assert "What's normal" in text_of(home.get("/days", query_string={"account_number": "acct-1"}))     # In the menu.

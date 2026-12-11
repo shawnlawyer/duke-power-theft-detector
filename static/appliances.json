@@ -1,5 +1,5 @@
 {
- "version": 1,
+ "version": 2,
  "items": [
   {
    "label": "Refrigerator",
@@ -9,7 +9,9 @@
     "refrigerator",
     "fridge",
     "icebox"
-   ]
+   ],
+   "runs": "cycles",
+   "hours_per_day": 8
   },
   {
    "label": "Small refrigerator",
@@ -23,7 +25,9 @@
     "wine fridge",
     "wine cooler",
     "bar fridge"
-   ]
+   ],
+   "runs": "cycles",
+   "hours_per_day": 8
   },
   {
    "label": "Freezer",
@@ -34,7 +38,8 @@
     "chest freezer",
     "upright freezer",
     "deep freezer"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Ice maker",
@@ -43,7 +48,8 @@
    "words": [
     "ice maker",
     "ice machine"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Router",
@@ -54,7 +60,8 @@
     "wifi",
     "wi-fi",
     "mesh"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Modem",
@@ -62,7 +69,8 @@
    "always_on": true,
    "words": [
     "modem"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Network switch or server",
@@ -74,7 +82,8 @@
     "nas",
     "network rack",
     "home server"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Security camera",
@@ -85,7 +94,8 @@
     "camera",
     "doorbell camera",
     "video doorbell"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Security system",
@@ -95,7 +105,8 @@
     "alarm system",
     "security system",
     "alarm panel"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Smart speaker",
@@ -107,7 +118,8 @@
     "echo",
     "google home",
     "homepod"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "LED light bulb",
@@ -119,7 +131,8 @@
     "bulb",
     "lamp",
     "light"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Ceiling light fixture",
@@ -130,7 +143,8 @@
     "light fixture",
     "overhead light",
     "chandelier"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Kitchen light",
@@ -138,7 +152,8 @@
    "always_on": false,
    "words": [
     "kitchen light"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Bathroom light",
@@ -147,7 +162,8 @@
    "words": [
     "bathroom light",
     "vanity light"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Bedroom light",
@@ -155,7 +171,8 @@
    "always_on": false,
    "words": [
     "bedroom light"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Garage light",
@@ -164,7 +181,8 @@
    "words": [
     "garage light",
     "shop light"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Outdoor light",
@@ -177,7 +195,8 @@
     "floodlight",
     "yard light",
     "security light"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Holiday lights",
@@ -188,7 +207,8 @@
     "holiday lights",
     "string lights",
     "decorations"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Stove light",
@@ -196,7 +216,8 @@
    "always_on": false,
    "words": [
     "stove light"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Range hood fan",
@@ -206,7 +227,8 @@
     "range hood",
     "vent hood",
     "hood fan"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Ceiling fan",
@@ -214,7 +236,8 @@
    "always_on": false,
    "words": [
     "ceiling fan"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Bathroom exhaust fan",
@@ -223,7 +246,8 @@
    "words": [
     "exhaust fan",
     "bathroom fan"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Box fan",
@@ -235,7 +259,8 @@
     "tower fan",
     "desk fan",
     "fan"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Attic fan",
@@ -245,7 +270,8 @@
     "attic fan",
     "whole house fan",
     "whole-house fan"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Electric stove or range",
@@ -256,7 +282,8 @@
     "range",
     "cooktop",
     "induction"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Electric oven",
@@ -265,7 +292,8 @@
    "words": [
     "oven",
     "wall oven"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Microwave",
@@ -273,7 +301,8 @@
    "always_on": false,
    "words": [
     "microwave"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Toaster oven",
@@ -283,7 +312,8 @@
     "toaster oven",
     "air fryer",
     "convection oven"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Dishwasher",
@@ -291,7 +321,8 @@
    "always_on": false,
    "words": [
     "dishwasher"
-   ]
+   ],
+   "runs": "loads"
   },
   {
    "label": "Garbage disposal",
@@ -300,7 +331,8 @@
    "words": [
     "garbage disposal",
     "disposal"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Toaster",
@@ -308,7 +340,8 @@
    "always_on": false,
    "words": [
     "toaster"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Coffee maker",
@@ -319,7 +352,8 @@
     "coffee machine",
     "espresso",
     "keurig"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Electric kettle",
@@ -327,7 +361,8 @@
    "always_on": false,
    "words": [
     "kettle"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Slow cooker",
@@ -340,7 +375,8 @@
     "instant pot",
     "pressure cooker",
     "rice cooker"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Blender",
@@ -350,7 +386,8 @@
     "blender",
     "mixer",
     "food processor"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Washing machine",
@@ -360,7 +397,8 @@
     "washing machine",
     "washer",
     "clothes washer"
-   ]
+   ],
+   "runs": "loads"
   },
   {
    "label": "Electric dryer",
@@ -369,7 +407,8 @@
    "words": [
     "dryer",
     "clothes dryer"
-   ]
+   ],
+   "runs": "loads"
   },
   {
    "label": "Washer-dryer combo",
@@ -379,7 +418,8 @@
     "washer dryer combo",
     "washer-dryer",
     "all-in-one washer"
-   ]
+   ],
+   "runs": "loads"
   },
   {
    "label": "Iron",
@@ -388,7 +428,8 @@
    "words": [
     "iron",
     "steamer"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Hair dryer",
@@ -399,7 +440,8 @@
     "blow dryer",
     "hair straightener",
     "curling iron"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Television",
@@ -409,7 +451,8 @@
     "television",
     "tv",
     "t.v."
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Sound system",
@@ -422,7 +465,8 @@
     "receiver",
     "speakers",
     "subwoofer"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Streaming box or cable box",
@@ -435,7 +479,8 @@
     "roku",
     "apple tv",
     "satellite receiver"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Desktop computer",
@@ -447,7 +492,8 @@
     "pc",
     "gaming computer",
     "gaming pc"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Laptop computer",
@@ -457,7 +503,8 @@
     "laptop",
     "notebook computer",
     "chromebook"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Computer monitor",
@@ -466,7 +513,8 @@
    "words": [
     "monitor",
     "screen"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Printer",
@@ -475,7 +523,8 @@
    "words": [
     "printer",
     "3d printer"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Phone charger",
@@ -485,7 +534,8 @@
     "phone charger",
     "charger",
     "tablet"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Game console",
@@ -497,7 +547,8 @@
     "playstation",
     "nintendo",
     "switch"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Space heater",
@@ -508,7 +559,8 @@
     "portable heater",
     "oil heater",
     "radiant heater"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Electric baseboard heater",
@@ -518,7 +570,8 @@
     "baseboard heater",
     "baseboard heat",
     "wall heater"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Electric heat strips",
@@ -531,7 +584,8 @@
     "auxiliary heat",
     "aux heat",
     "emergency heat"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Electric water heater",
@@ -541,7 +595,8 @@
     "water heater",
     "hot water heater",
     "hot water tank"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Heat pump water heater",
@@ -550,7 +605,8 @@
    "words": [
     "heat pump water heater",
     "hybrid water heater"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Electric tankless water heater",
@@ -559,7 +615,28 @@
    "words": [
     "tankless water heater",
     "tankless"
-   ]
+   ],
+   "runs": "use"
+  },
+  {
+   "label": "Small tankless water heater",
+   "watts_each": 3000,
+   "always_on": false,
+   "words": [
+    "small tankless water heater",
+    "mini tankless water heater",
+    "point of use tankless water heater",
+    "point-of-use tankless water heater",
+    "point of use water heater",
+    "point-of-use water heater",
+    "under sink tankless water heater",
+    "under-sink tankless water heater",
+    "small tankless",
+    "mini tankless",
+    "point of use tankless",
+    "point-of-use tankless"
+   ],
+   "runs": "use"
   },
   {
    "label": "Central air conditioner",
@@ -572,7 +649,8 @@
     "a/c",
     "condenser",
     "air conditioning"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Heat pump",
@@ -583,7 +661,8 @@
     "mini split",
     "mini-split",
     "ductless"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Window air conditioner",
@@ -595,7 +674,8 @@
     "window air conditioner",
     "portable air conditioner",
     "portable ac"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Furnace blower",
@@ -606,7 +686,8 @@
     "blower",
     "air handler",
     "gas furnace"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Dehumidifier",
@@ -614,7 +695,8 @@
    "always_on": false,
    "words": [
     "dehumidifier"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Humidifier",
@@ -622,7 +704,8 @@
    "always_on": false,
    "words": [
     "humidifier"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Air purifier",
@@ -632,7 +715,8 @@
     "air purifier",
     "air filter",
     "hepa"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Sump pump",
@@ -640,7 +724,8 @@
    "always_on": false,
    "words": [
     "sump pump"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Well pump",
@@ -649,7 +734,8 @@
    "words": [
     "well pump",
     "well"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Septic pump",
@@ -660,7 +746,8 @@
     "septic",
     "sewage pump",
     "ejector pump"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Pool pump",
@@ -669,7 +756,8 @@
    "words": [
     "pool pump",
     "pool"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Pool heater",
@@ -677,7 +765,8 @@
    "always_on": false,
    "words": [
     "pool heater"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Hot tub",
@@ -687,7 +776,8 @@
     "hot tub",
     "spa",
     "jacuzzi"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "EV charger",
@@ -700,7 +790,8 @@
     "car charger",
     "tesla",
     "level 2"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Golf cart charger",
@@ -708,7 +799,8 @@
    "always_on": false,
    "words": [
     "golf cart"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Electric lawn mower charger",
@@ -721,7 +813,8 @@
     "weed eater",
     "trimmer",
     "battery charger"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Garage door opener",
@@ -730,7 +823,8 @@
    "words": [
     "garage door",
     "door opener"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Air compressor",
@@ -739,7 +833,8 @@
    "words": [
     "air compressor",
     "compressor"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Welder",
@@ -747,7 +842,8 @@
    "always_on": false,
    "words": [
     "welder"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Shop tools",
@@ -761,7 +857,8 @@
     "drill press",
     "lathe",
     "shop vac"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Grow lights",
@@ -772,7 +869,8 @@
     "grow lights",
     "grow tent",
     "greenhouse light"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Aquarium",
@@ -784,7 +882,8 @@
     "terrarium",
     "reptile heat lamp",
     "heat lamp"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Pipe heat tape",
@@ -795,7 +894,8 @@
     "pipe heater",
     "heat cable",
     "roof heat cable"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Heated floor",
@@ -805,7 +905,8 @@
     "heated floor",
     "floor heat",
     "radiant floor"
-   ]
+   ],
+   "runs": "cycles"
   },
   {
    "label": "Electric blanket",
@@ -815,7 +916,8 @@
     "electric blanket",
     "heated blanket",
     "heating pad"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Medical equipment",
@@ -837,7 +939,8 @@
     "exercise bike",
     "peloton",
     "elliptical"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Vacuum cleaner",
@@ -847,7 +950,8 @@
     "vacuum",
     "robot vacuum",
     "roomba"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Sewing machine",
@@ -855,7 +959,8 @@
    "always_on": false,
    "words": [
     "sewing machine"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Kiln",
@@ -863,7 +968,8 @@
    "always_on": false,
    "words": [
     "kiln"
-   ]
+   ],
+   "runs": "use"
   },
   {
    "label": "Cryptocurrency miner",
@@ -874,7 +980,8 @@
     "mining rig",
     "bitcoin miner",
     "asic"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Solar inverter",
@@ -883,7 +990,8 @@
    "words": [
     "inverter",
     "solar"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Battery backup",
@@ -894,7 +1002,8 @@
     "powerwall",
     "ups",
     "home battery"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Generator transfer switch",
@@ -903,7 +1012,8 @@
    "words": [
     "transfer switch",
     "generator"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Doorbell",
@@ -911,7 +1021,8 @@
    "always_on": true,
    "words": [
     "doorbell"
-   ]
+   ],
+   "runs": "steady"
   },
   {
    "label": "Thermostat",
@@ -919,7 +1030,12 @@
    "always_on": true,
    "words": [
     "thermostat"
-   ]
+   ],
+   "runs": "steady"
   }
- ]
+ ],
+ "notes": {
+  "runs": "How an appliance of this kind runs: steady (draws power all the time), cycles (plugged in all the time and switches itself on and off), use (only while someone uses it), loads (one load at a time). It decides which question the customer is asked. It is not a measurement.",
+  "hours_per_day": "Given only where a published rule of thumb exists. Refrigerators: one third of the day, from the U.S. Department of Energy's Energy Saver guide, Estimating Appliance and Home Electronic Energy Use. No hours are assumed for anything else."
+ }
 }

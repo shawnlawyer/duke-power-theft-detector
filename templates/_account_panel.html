@@ -749,30 +749,47 @@
 
 {% if current_section in ["all", "inventory"] %}
 <section class="section-block">
+  {% from "_usage_fields.html" import usage_fields with context %}
   <div class="summary-strip inventory-strip">
     <div>
-      <span class="label">Everything on</span>
-      <strong>{{ current_load_summary.all_on_watts|round(0)|int }} W</strong>
+      <span class="label">A typical day</span>
+      <strong>{% if current_load_summary.described_count %}{{ current_load_summary.typical_day_kwh }} kWh{% else %}n/a{% endif %}</strong>
     </div>
     <div>
-      <span class="label">Mostly off</span>
+      <span class="label">Running by themselves</span>
       <strong>{{ current_load_summary.off_watts|round(0)|int }} W</strong>
     </div>
     <div>
-      <span class="label">Loads tracked</span>
+      <span class="label">All in use at once</span>
+      <strong>{{ current_load_summary.all_on_watts|round(0)|int }} W</strong>
+    </div>
+    <div>
+      <span class="label">Items listed</span>
       <strong>{{ current_load_summary.item_count }}</strong>
     </div>
     <div>
       <span class="label">Peak on meter</span>
       <strong>
-        {% if current_comparison and current_comparison.peak_kw is not none %}
-          {{ current_comparison.peak_kw }} kW
+        {% set peak_reading = current_comparison.peak_kw if current_comparison and current_comparison.peak_kw is not none else highest_reading_kw(current_account.account_number) %}
+        {% if peak_reading is not none %}
+          {{ peak_reading }} kW
         {% else %}
           n/a
         {% endif %}
       </strong>
     </div>
   </div>
+  {% if current_load_items %}
+    <p class="plain-note" id="equipment-explained">
+      <strong>A typical day</strong> is each item's wattage times the hours it actually runs.
+      <strong>Running by themselves</strong> is what the items that are always plugged in draw on average with nobody using anything.
+      <strong>All in use at once</strong> is only for checking the highest reading: nothing here assumes anything is left on all day.
+      {% if current_load_summary.undescribed_count %}
+        <br><strong>{{ current_load_summary.undescribed_count }} {{ "item is" if current_load_summary.undescribed_count == 1 else "items are" }} not counted in the typical day yet</strong>
+        because the list does not say how {{ "it runs" if current_load_summary.undescribed_count == 1 else "they run" }}: {{ current_load_summary.undescribed|join(", ") }}.
+      {% endif %}
+    </p>
+  {% endif %}
 
   {% if is_customer and can_manage_account and profile_equipment|default([]) %}
     <div class="permission-panel" id="profile-equipment">
@@ -801,9 +818,9 @@
     <input type="hidden" name="return_to" value="{{ return_path }}">
     <div class="inventory-grid">
       <label>
-        <span>Load</span>
+        <span>Item</span>
         <input type="text" name="label" list="common-loads" data-load-label placeholder="Refrigerator" autocomplete="off" required maxlength="120" value="{{ (request.args.get('label') or '')[:120] }}">
-        <small>Choose a common load or enter your own.</small>
+        <small>Choose a common item or type your own.</small>
       </label>
       <label>
         <span>How many</span>
@@ -813,17 +830,14 @@
         <span>Watts each</span>
         <input type="number" name="watts_each" data-load-watts min="1" max="1000000" step="1" inputmode="numeric" placeholder="4500" required>
       </label>
-      <label class="checkbox-field">
-        <input type="checkbox" name="include_when_off" data-load-always-on value="1">
-        <span>Count this when the house should be mostly off</span>
-      </label>
     </div>
+    {{ usage_fields() }}
     <datalist id="common-loads">
       {% for load in common_load_catalog %}
-        <option value="{{ load.label }}" label="{{ load.watts_each }} W typical" data-watts="{{ load.watts_each }}" data-always-on="{{ 'true' if load.include_when_off else 'false' }}"></option>
+        <option value="{{ load.label }}" label="{{ load.watts_each }} W typical" data-watts="{{ load.watts_each }}" data-runs="{{ load.runs or '' }}" data-hours="{{ load.hours_per_day if load.hours_per_day is not none else '' }}"></option>
       {% endfor %}
     </datalist>
-    <button type="submit">Add load</button>
+    <button type="submit">Add to the list</button>
     </form>
     {% if is_customer %}
       <div class="button-row">
@@ -840,11 +854,11 @@
       <table>
         <thead>
           <tr>
-            <th>Load</th>
+            <th>Item</th>
             <th>Qty</th>
             <th>Watts each</th>
-            <th>Total watts</th>
-            <th>Mostly off</th>
+            <th>How it runs</th>
+            <th>Typical day</th>
             <th></th>
           </tr>
         </thead>
@@ -859,8 +873,26 @@
               </td>
               <td>{{ item.quantity }}</td>
               <td>{{ item.watts_each }}</td>
-              <td>{{ item.total_watts }}</td>
-              <td>{{ "Yes" if item.include_when_off else "No" }}</td>
+              <td class="usage-cell">
+                {% if item.usage_question %}
+                  <strong class="usage-needed">Not counted yet.</strong> {{ item.usage_question }}
+                {% else %}
+                  {{ item.usage_text }}
+                {% endif %}
+                {% if can_manage_account %}
+                  <details class="usage-editor"{% if item.usage_question %} open{% endif %}>
+                    <summary>{{ "Answer" if item.usage_question else "Change" }}</summary>
+                    <form action="{{ url_for('save_load_item_usage', item_id=item.id) }}" method="post">
+                      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                      <input type="hidden" name="account_number" value="{{ current_account.account_number }}">
+                      <input type="hidden" name="return_to" value="{{ return_path }}">
+                      {{ usage_fields(item, "item-%d"|format(item.id)) }}
+                      <button type="submit" class="button-secondary button-small">Save</button>
+                    </form>
+                  </details>
+                {% endif %}
+              </td>
+              <td>{% if item.typical_day_kwh is not none %}{{ item.typical_day_kwh }} kWh{% else %}—{% endif %}</td>
               <td class="action-cell">
                 {% if can_manage_account %}
                 <form action="{{ url_for('remove_load_item', item_id=item.id) }}" method="post">
@@ -876,8 +908,9 @@
         </tbody>
       </table>
     </div>
+    <p class="plain-note">Typical-day figures are estimates: watts times hours run, the method in the {{ current_load_summary.usage_source }}. The wattage on a label is the most an appliance draws, so real use is often lower.</p>
   {% else %}
-    <p class="plain-note">Start with the biggest draws first: HVAC, water heater, dryer, oven, EV charger, pumps, and always-on equipment.</p>
+    <p class="plain-note">Start with the biggest draws first: heating and cooling, water heater, dryer, oven, car charger, pumps, and anything that is always plugged in.</p>
   {% endif %}
 </section>
 {% endif %}
