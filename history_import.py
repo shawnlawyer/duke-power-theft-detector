@@ -12,10 +12,18 @@ Here the work is done by the database in a handful of statements, and in stages:
   succeeded  the file is recorded against the home and the staging rows are gone
   failed     the job stopped, with a sentence the customer can act on
 
-Every stage is committed before the next begins, so a job can be picked up by any later request.
-The page that shows the job is what moves it forward: each call to `advance` does a few seconds of
-work and returns. Nothing runs in a thread or a separate process, so nothing is lost when a web
-worker is recycled; the next call carries on from the last committed batch.
+Every stage is committed before the next begins, so a job can be picked up from the last
+committed batch by whoever comes next.
+
+Who moves a job forward: when a file is received, the web request starts a separate process
+(`python app.py --run-import <id>`) and answers. That process carries the job to the end and
+exits. It does not depend on any page staying open, and it is not a thread inside a web worker,
+so a recycled worker does not take it down. The job's lease is how everyone can tell it is alive:
+it is renewed with every batch, and a job whose lease has run out is shown as interrupted.
+
+If the process cannot be started, or the server is restarted while it is working, the job waits.
+Opening its page starts a new process for it, and if that fails three times the page does the
+work itself, a few seconds per request.
 
 What is kept the same as before:
 
@@ -34,6 +42,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -47,6 +58,13 @@ ADD_LEASE_SECONDS = 45
 # A job that is taken over this many times is stopped instead of being retried for ever.
 MAX_TAKEOVERS = 4
 
+# The separate process works in longer steps than a web request may.
+RUNNER_STEP_SECONDS = 20.0
+# A new process is not started for a job more often than this, however many pages ask.
+RUNNER_RESTART_SECONDS = 15
+# After this many processes have been started for one job, the page does the work itself.
+MAX_RUNNER_STARTS = 3
+
 ACTIVE = ("received", "reading", "adding")
 FINISHED = ("succeeded", "failed")
 
@@ -54,7 +72,7 @@ NOT_READ = "We could not finish reading this file after several tries. Nothing f
 NOT_FINISHED = "This import was interrupted too many times to finish."
 
 
-def ensure_tables(conn) -> None:
+def ensure_tables(conn, table_columns=None) -> None:
     postgres = conn.kind == "postgres"
     identity = "BIGSERIAL PRIMARY KEY" if postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
     big = "BIGINT" if postgres else "INTEGER"
@@ -92,6 +110,12 @@ def ensure_tables(conn) -> None:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_import_jobs_account ON import_jobs (account_id, id)")
+    if table_columns is not None:
+        # Added after the table first shipped.
+        present = table_columns(conn, "import_jobs")
+        for name, kind in (("actor_id", big), ("runner_starts", "INTEGER NOT NULL DEFAULT 0"), ("runner_started_at", real)):
+            if name not in present:
+                conn.execute(f"ALTER TABLE import_jobs ADD COLUMN {name} {kind}")
     conn.execute(f"""
         CREATE TABLE IF NOT EXISTS import_staged_readings (
             batch_key TEXT NOT NULL,
@@ -319,12 +343,13 @@ def create_job(api, *, account: dict, actor: dict, path: Path, file_name: str) -
         conn.execute(
             """
             INSERT INTO import_jobs
-                (public_id, batch_key, account_id, account_number, actor_kind, actor_email, file_path, file_name,
+                (public_id, batch_key, account_id, account_number, actor_kind, actor_email, actor_id, file_path, file_name,
                  file_bytes, file_sha256, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?)
             """,
             (public_id, f"job-{public_id}", account_id, account["account_number"], actor["kind"],
-             str(actor["user"]["email"]), Path(path).as_posix(), file_name[:200], int(Path(path).stat().st_size), digest, now, now),
+             str(actor["user"]["email"]), int(actor["user"]["id"]), Path(path).as_posix(), file_name[:200],
+             int(Path(path).stat().st_size), digest, now, now),
         )
         conn.commit()
         created = conn.execute("SELECT * FROM import_jobs WHERE public_id = ?", (public_id,)).fetchone()
@@ -577,6 +602,8 @@ def advance(api, public_id: str, seconds: float | None = None) -> tuple[dict | N
                     break
             elif _add(api, job, token, deadline):
                 finished = _finish(api, job, token)
+                if finished:
+                    _announce(api, public_id)
                 break
             if time.monotonic() >= deadline:
                 break
@@ -601,15 +628,79 @@ def advance(api, public_id: str, seconds: float | None = None) -> tuple[dict | N
     return view(find_job(api, public_id)), finished
 
 
-def run_to_end(api, public_id: str, limit_seconds: float = 3600.0) -> dict | None:
-    """Carry one job through without a browser. For tests and for an operator at a shell."""
+def _announce(api, public_id: str) -> None:
+    """Write the finished import into the audit record. Whoever finished it, a page or the process."""
+    try:
+        api.record_history_import_finished(find_job(api, public_id))
+    except Exception as exc:
+        # The readings are saved. A problem writing the record must not make the import look failed.
+        api.log_handled_exception("history_import.audit_failed", exc)
+
+
+def run_to_end(api, public_id: str, limit_seconds: float = 3600.0, step_seconds: float | None = None) -> dict | None:
+    """Carry one job through without a browser. This is what the separate process runs."""
     deadline = time.monotonic() + limit_seconds
-    state, _finished = advance(api, public_id)
+    state, _finished = advance(api, public_id, step_seconds)
     while state is not None and not state["done"] and time.monotonic() < deadline:
         if state["working"]:
             time.sleep(0.2)
-        state, _finished = advance(api, public_id)
+        state, _finished = advance(api, public_id, step_seconds)
     return state
+
+
+# ---------------------------------------------------------------------------------------------
+# The separate process that carries a job to the end.
+# ---------------------------------------------------------------------------------------------
+
+_STARTED: list = []
+
+
+def runner_enabled() -> bool:
+    """On everywhere except under test, where a test turns it on when it wants a real process."""
+    setting = os.getenv("POWER_IMPORT_RUNNER", "").strip().lower()
+    if setting in ("1", "true", "yes", "on"):
+        return True
+    if setting in ("0", "false", "no", "off"):
+        return False
+    return os.getenv("POWER_ENV", "").strip().lower() != "test"
+
+
+def start_runner(api, public_id: str) -> bool:
+    """Start the process for a job, unless one was started for it moments ago. True if one is (now) expected."""
+    if not runner_enabled():
+        return False
+    # Collect processes that have exited, so none is left as a defunct entry under this worker.
+    _STARTED[:] = [process for process in _STARTED if process.poll() is None]
+    now = time.time()
+    with api.get_db_connection() as conn:
+        booked = conn.execute(
+            f"""
+            UPDATE import_jobs
+            SET runner_starts = runner_starts + 1, runner_started_at = ?
+            WHERE public_id = ? AND status IN ({", ".join("?" for _ in ACTIVE)})
+              AND runner_starts < ? AND (runner_started_at IS NULL OR runner_started_at < ?)
+            """,
+            (now, public_id, *ACTIVE, MAX_RUNNER_STARTS, now - RUNNER_RESTART_SECONDS),
+        ).rowcount
+        conn.commit()
+        if booked != 1:
+            row = conn.execute("SELECT runner_starts, runner_started_at FROM import_jobs WHERE public_id = ?", (public_id,)).fetchone()
+            # Either one was started a moment ago (wait for it), or the allowance is used up (do not wait).
+            return bool(row and row["runner_started_at"] is not None and float(row["runner_started_at"]) >= now - RUNNER_RESTART_SECONDS)
+    program = Path(api.__file__).resolve()
+    try:
+        process = subprocess.Popen(
+            [sys.executable, str(program), "--run-import", public_id],
+            cwd=str(program.parent),
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,         # Not tied to the request, the worker or the worker's terminal.
+            close_fds=True,
+        )
+    except OSError as exc:
+        api.log_handled_exception("history_import.runner_not_started", exc)
+        return False
+    _STARTED.append(process)
+    return True
 
 
 def unfinished(api) -> list[str]:

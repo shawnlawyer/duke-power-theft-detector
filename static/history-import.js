@@ -172,18 +172,36 @@
       return response.json();
     };
 
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
     const loop = async () => {
+      // The import runs on the server in a process of its own, so this page only watches. If
+      // nothing has been at work on it for a few seconds (the server was restarted, say), the
+      // page asks the server to pick it up again. Where there is no such process, the page
+      // moves the import forward itself, a few seconds of work per request.
+      let idleSince = null;
       while (root.dataset.done !== "1") {
         try {
-          // Each call does a few seconds of work and answers with where the job is. If another
-          // request is on the job at this moment, the call only reports, and this page waits.
-          const job = await ask(advanceUrl || statusUrl, advanceUrl ? "POST" : "GET");
+          let job = await ask(statusUrl, "GET");
+          if (!job.done && advanceUrl) {
+            if (job.working) {
+              idleSince = null;
+            } else if (!job.background) {
+              job = await ask(advanceUrl, "POST");
+            } else {
+              idleSince = idleSince || Date.now();
+              if (Date.now() - idleSince > 6000) {
+                job = await ask(advanceUrl, "POST");
+                idleSince = null;
+              }
+            }
+          }
           show(job);
           if (job.done) return;
-          await new Promise((resolve) => setTimeout(resolve, job.working || !advanceUrl ? 1500 : 150));
+          await wait(job.background || job.working || !advanceUrl ? 800 : 150);
         } catch (problem) {
           if (problem.message === "signed-out") {
-            stop("You have been signed out. Sign in again and come back to this page; the import carries on from where it stopped.");
+            stop("You have been signed out. The import carries on without this page. Sign in again to see where it is.");
             return;
           }
           if (problem.message === "not-allowed") {
@@ -191,7 +209,7 @@
             return;
           }
           message.textContent = "The connection dropped. Trying again…";
-          await new Promise((resolve) => setTimeout(resolve, 3000));
+          await wait(3000);
         }
       }
     };
