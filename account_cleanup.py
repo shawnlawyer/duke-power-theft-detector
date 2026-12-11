@@ -22,6 +22,7 @@ import json
 
 ACCOUNT_TABLES = (
     # Children before parents, so foreign keys hold on Postgres too.
+    "import_jobs",
     "xcel_meter_bindings",
     "interval_reading_sources",
     "interval_readings",
@@ -167,6 +168,10 @@ def purge_accounts(api, account_numbers, *, confirm=False):
                 f"DELETE FROM {table} WHERE account_number IN ({_placeholders(numbers)})", tuple(numbers)).rowcount or 0
         removed_audit_ids.update(int(row["id"]) for row in conn.execute(
             f"SELECT id FROM audit_events WHERE account_id IN ({marks})", tuple(ids)))
+        # An upload's staged readings are filed under its job, so they go before the jobs do.
+        summary["rows"] += conn.execute(
+            f"DELETE FROM import_staged_readings WHERE batch_key IN (SELECT batch_key FROM import_jobs WHERE account_id IN ({marks}))",
+            tuple(ids)).rowcount or 0
         for table in ACCOUNT_TABLES + ("utility_connections",):
             summary["rows"] += conn.execute(f"DELETE FROM {table} WHERE account_id IN ({marks})", tuple(ids)).rowcount or 0
         conn.execute(f"UPDATE customer_users SET last_account_id = NULL WHERE last_account_id IN ({marks})", tuple(ids))

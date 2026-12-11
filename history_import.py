@@ -563,6 +563,11 @@ class _Superseded(Exception):
     """Another request holds the job now."""
 
 
+def _state(api, public_id: str) -> dict | None:
+    job = find_job(api, public_id)
+    return None if job is None else view(job)
+
+
 def advance(api, public_id: str, seconds: float | None = None) -> tuple[dict | None, bool]:
     """Do a few seconds of work on a job. Returns its state and whether this call just finished it.
 
@@ -575,7 +580,7 @@ def advance(api, public_id: str, seconds: float | None = None) -> tuple[dict | N
     with api.get_db_connection() as conn:
         token = _claim(conn, int(job["id"]), READ_LEASE_SECONDS if job["status"] != "adding" else ADD_LEASE_SECONDS)
     if token is None:
-        return view(find_job(api, public_id)), False
+        return _state(api, public_id), False
 
     deadline = time.monotonic() + (STEP_SECONDS if seconds is None else seconds)
     finished = False
@@ -608,7 +613,8 @@ def advance(api, public_id: str, seconds: float | None = None) -> tuple[dict | N
             if time.monotonic() >= deadline:
                 break
     except _Superseded:
-        return view(find_job(api, public_id)), False
+        # Someone else has the job, or it is gone (its home was deleted while it was being added).
+        return _state(api, public_id), False
     except Exception as exc:
         # Something unexpected (a database hiccup, a full disk). Keep the lease token in place so the
         # next call counts this as a takeover, and let it run out now so that call need not wait.
@@ -616,7 +622,7 @@ def advance(api, public_id: str, seconds: float | None = None) -> tuple[dict | N
         with api.get_db_connection() as conn:
             conn.execute("UPDATE import_jobs SET lease_until = ? WHERE id = ? AND lease_token = ?", (time.time() - 1, job["id"], token))
             conn.commit()
-        return view(find_job(api, public_id)), False
+        return _state(api, public_id), False
 
     if not finished:
         with api.get_db_connection() as conn:
@@ -625,7 +631,7 @@ def advance(api, public_id: str, seconds: float | None = None) -> tuple[dict | N
                 (job["id"], token),
             )
             conn.commit()
-    return view(find_job(api, public_id)), finished
+    return _state(api, public_id), finished
 
 
 def _announce(api, public_id: str) -> None:

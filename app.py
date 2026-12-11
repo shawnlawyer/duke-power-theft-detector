@@ -9209,8 +9209,10 @@ def account_managed_files(conn: DatabaseConnection, account_id: int) -> list[Pat
         SELECT source_path AS managed_path FROM interval_readings WHERE account_id = ?
         UNION
         SELECT source_path AS managed_path FROM interval_reading_sources WHERE account_id = ?
+        UNION
+        SELECT file_path AS managed_path FROM import_jobs WHERE account_id = ?
         """,
-        (int(account_id), int(account_id), int(account_id)),
+        (int(account_id), int(account_id), int(account_id), int(account_id)),
     ).fetchall()
     for row in input_rows:
         raw_path = str(row["managed_path"] or "")
@@ -9224,9 +9226,11 @@ def account_managed_files(conn: DatabaseConnection, account_id: int) -> list[Pat
                 (SELECT COUNT(*) FROM interval_readings WHERE account_id != ? AND source_path = ?)
                 +
                 (SELECT COUNT(*) FROM interval_reading_sources WHERE account_id != ? AND source_path = ?)
+                +
+                (SELECT COUNT(*) FROM import_jobs WHERE account_id != ? AND file_path = ?)
             ) AS count
             """,
-            (int(account_id), raw_path, int(account_id), raw_path, int(account_id), raw_path),
+            (int(account_id), raw_path, int(account_id), raw_path, int(account_id), raw_path, int(account_id), raw_path),
         ).fetchone()
         if int(other_reference["count"] if other_reference is not None else 0) == 0:
             path = managed_account_file(INPUT_DIR, raw_path)
@@ -9283,7 +9287,13 @@ def execute_account_data_deletion(request_id: int, staff_user_id: int) -> dict[s
 
             conn.execute("DELETE FROM xcel_oauth_states WHERE account_number = (SELECT account_number FROM accounts WHERE id = ?)", (account_id,))
             conn.execute("DELETE FROM coned_oru_oauth_states WHERE account_number = (SELECT account_number FROM accounts WHERE id = ?)", (account_id,))
+            # An upload's staged readings are filed under its job, not under the account.
+            conn.execute(
+                "DELETE FROM import_staged_readings WHERE batch_key IN (SELECT batch_key FROM import_jobs WHERE account_id = ?)",
+                (account_id,),
+            )
             tables = (
+                "import_jobs",
                 "xcel_meter_bindings",
                 "imported_files",
                 "interval_reading_sources",

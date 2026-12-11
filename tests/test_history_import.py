@@ -770,3 +770,69 @@ def test_running_an_import_that_does_not_exist_says_so(home, monkeypatch, capsys
     with pytest.raises(SystemExit) as stopped:
         app.main()
     assert stopped.value.code == 1 and "was not found" in capsys.readouterr().err
+
+
+# ---- Deleting a home takes its uploads with it. ----
+
+def jobs_left(account=None):
+    with app.get_db_connection() as conn:
+        if account is None:
+            return int(conn.execute("SELECT COUNT(*) AS n FROM import_jobs").fetchone()["n"])
+        return int(conn.execute("SELECT COUNT(*) AS n FROM import_jobs WHERE account_number = ?", (account,)).fetchone()["n"])
+
+
+def uploads_on_disk(tmp_path):
+    return sorted(path.name.rsplit("-", 1)[0] for path in (tmp_path / "input").glob("*.xml"))
+
+
+def three_uploads(client, monkeypatch, account):
+    """One finished, one stopped part-way with readings still staged, one that failed."""
+    add(client, quarter_hours(6), account=account, name="finished.xml")
+    one_step_at_a_time(monkeypatch)
+    waiting = send(client, quarter_hours(12, first=20), account=account, name="part-way.xml").get_json()["id"]
+    step(client, waiting)
+    step(client, waiting)
+    broken = send(client, None, account=account, name="broken.xml", content=b"<nothing/>").get_json()["id"]
+    finish(client, broken)
+    return waiting
+
+
+def test_purging_an_account_removes_its_uploads_staged_readings_and_files(home, monkeypatch, tmp_path):
+    import account_cleanup
+    a_home("acct-2", "owner@example.com")
+    kept = add(home, quarter_hours(5), account="acct-2", name="other-home.xml")
+    three_uploads(home, monkeypatch, "acct-1")
+    assert jobs_left("acct-1") == 3 and staged_rows() == 12
+    assert uploads_on_disk(tmp_path) == ["broken", "finished", "other-home", "part-way"]
+
+    dry = account_cleanup.purge_accounts(app, ["acct-1"])
+    assert dry["confirmed"] is False and dry["files"] == 3 and jobs_left("acct-1") == 3      # A dry run counts and deletes nothing.
+
+    summary = account_cleanup.purge_accounts(app, ["acct-1"], confirm=True)
+    assert summary["confirmed"] is True and app.find_account("acct-1") is None
+    assert jobs_left("acct-1") == 0 and staged_rows() == 0
+    assert uploads_on_disk(tmp_path) == ["other-home"]                      # The unfinished and failed uploads' files went too.
+    # The other home keeps its readings, its job and its file.
+    assert jobs_left("acct-2") == 1 and len(saved("acct-2")) == 5
+    assert history_import.view(history_import.find_job(app, kept["id"]))["status"] == "succeeded"
+
+
+def test_an_approved_deletion_removes_the_homes_uploads_too(home, monkeypatch, tmp_path):
+    monkeypatch.setenv("POWER_DATA_DELETION_ENABLED", "true")
+    monkeypatch.setenv("POWER_DATA_DELETION_POLICY_VERSION", "retention-2026-07")
+    staff = app.create_first_staff_user("commission@example.gov", "Commissioner One", "test-password-123")
+    customer = app.get_customer_user_by_email("owner@example.com")
+    waiting = three_uploads(home, monkeypatch, "acct-1")
+    assert jobs_left() == 3 and staged_rows() == 12
+
+    request = app.create_account_deletion_request("acct-1", int(customer["id"]))
+    app.review_account_deletion_request(int(request["id"]), int(staff["id"]), "approve", "Verified.")
+    result = app.execute_account_data_deletion(int(request["id"]), int(staff["id"]))
+
+    assert result["deleted_counts"]["import_jobs"] == 3
+    assert jobs_left() == 0 and staged_rows() == 0 and uploads_on_disk(tmp_path) == []
+    with app.get_db_connection() as conn:
+        assert int(conn.execute("SELECT COUNT(*) AS n FROM interval_readings").fetchone()["n"]) == 0
+    # A process still working on a deleted home's upload finds nothing and stops, without an error.
+    assert history_import.advance(app, waiting) == (None, False)
+    assert history_import.run_to_end(app, waiting) is None
