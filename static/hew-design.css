@@ -2093,7 +2093,3 @@ body.hew-app {
 .hew-app .usage-editor > summary { cursor: pointer; width: fit-content; color: var(--hew-forest-600); font-weight: 600; font-size: 0.85rem; }
 .hew-app .usage-editor form { margin-top: 8px; padding: 12px; border: 1px solid var(--hew-line); border-radius: var(--hew-radius); background: var(--hew-surface); }
 .hew-app .usage-editor .usage-fields { margin: 0 0 10px; grid-template-columns: minmax(0, 1fr); }
-
-/* A button that reads as a link, for an action inside a sentence. */
-.hew-link-button { display: inline; padding: 0; border: 0; background: none; font: inherit; color: var(--hew-forest-600); text-decoration: underline; cursor: pointer; }
-.hew-link-button:hover { color: var(--hew-forest-900); }

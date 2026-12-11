@@ -15777,7 +15777,7 @@ def create_web_app() -> Flask:
         if not raw:
             return None
         try:
-            return str(affiliate_code_serializer().loads(raw, max_age=sign_in_codes.CODE_SECONDS * sign_in_codes.MAX_SENDS))
+            return str(affiliate_code_serializer().loads(raw, max_age=sign_in_codes.CODE_SECONDS))
         except Exception:
             return None
 
@@ -15787,7 +15787,7 @@ def create_web_app() -> Flask:
             return response
         response.set_cookie(
             AFFILIATE_CODE_COOKIE, affiliate_code_serializer().dumps(reference),
-            max_age=sign_in_codes.CODE_SECONDS * sign_in_codes.MAX_SENDS, path="/affiliates",
+            max_age=sign_in_codes.CODE_SECONDS, path="/affiliates",
             secure=bool(app.config.get("SESSION_COOKIE_SECURE")), httponly=True, samesite="Lax",
         )
         return response
@@ -15826,14 +15826,22 @@ def create_web_app() -> Flask:
                                target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
             return affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
         # The password was right. Nothing is signed in until the code from their email is too.
-        if not consume_rate_limit("affiliate_sign_in_code", str(affiliate_user["id"]), 6, 15 * 60)["allowed"]:
-            flash("Too many sign-in codes have been sent. Wait 15 minutes and sign in again.")
-            return redirect(url_for("affiliate_sign_in"))
-        reference, code = sign_in_codes.start(sys.modules[__name__], "affiliate", int(affiliate_user["id"]))
+        reference, code, wait = sign_in_codes.start(sys.modules[__name__], "affiliate", int(affiliate_user["id"]))
+        if code is None:
+            # One code is emailed every ten minutes. Inside that time this browser carries on with
+            # the code already sent, if it can still be entered; nothing new goes out.
+            minutes = max(1, (int(wait) + 59) // 60)
+            again = f"A new one can be sent in {minutes} minute{'s' if minutes != 1 else ''}."
+            if reference is None:
+                flash(f"A sign-in code was emailed in the last ten minutes and can no longer be used. {again}")
+                return redirect(url_for("affiliate_sign_in"))
+            flash(f"Your sign-in code was already emailed and still works. {again}")
+            return affiliate_code_response(redirect(url_for("affiliate_sign_in_code")), reference)
         try:
             send_affiliate_sign_in_code(affiliate_user, code)
         except Exception as exc:
             log_handled_exception("affiliate.sign_in_code_email_failed", exc)
+            sign_in_codes.forget(sys.modules[__name__], "affiliate", reference)
             flash("We couldn't email your sign-in code just now. Please try again in a few minutes.")
             return redirect(url_for("affiliate_sign_in"))
         record_audit_event("affiliate.sign_in_code_sent", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
@@ -15853,7 +15861,7 @@ def create_web_app() -> Flask:
             page_title="Enter your sign-in code",
             masked_email=mask_email_address(str(affiliate["email"])),
             minutes=sign_in_codes.CODE_SECONDS // 60,
-            can_resend=int(waiting["sends"]) < sign_in_codes.MAX_SENDS,
+            every_minutes=sign_in_codes.SEND_EVERY_SECONDS // 60,
         )
         response.status_code = status
         return response
@@ -15869,7 +15877,7 @@ def create_web_app() -> Flask:
         reference = affiliate_code_reference()
         subject_id, outcome = sign_in_codes.check(sys.modules[__name__], "affiliate", reference, request.form.get("code"))
         if outcome == "wrong":
-            flash("That code isn't right. Check the newest email and try again.")
+            flash("That code isn't right. Check the email and try again.")
             return affiliate_code_page(400)
         affiliate_user = None if subject_id is None else affiliate_user_for_code(subject_id)
         if affiliate_user is None:
@@ -15880,23 +15888,6 @@ def create_web_app() -> Flask:
                            metadata={"second_step": "email_code"})
         response = affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
         return affiliate_code_response(response, None)
-
-    @app.post("/affiliates/sign-in/code/resend")
-    def affiliate_sign_in_code_resend():
-        reference = affiliate_code_reference()
-        waiting = sign_in_codes.pending(sys.modules[__name__], "affiliate", reference)
-        affiliate_user = None if waiting is None else affiliate_user_for_code(int(waiting["subject_id"]))
-        code = None if affiliate_user is None else sign_in_codes.resend(sys.modules[__name__], "affiliate", reference)
-        if code is None:
-            flash("No more codes can be sent for this sign-in. Sign in again to start over.")
-            return affiliate_code_response(redirect(url_for("affiliate_sign_in")), None)
-        try:
-            send_affiliate_sign_in_code(affiliate_user, code)
-            flash("A new code is on its way. The earlier one no longer works.")
-        except Exception as exc:
-            log_handled_exception("affiliate.sign_in_code_email_failed", exc)
-            flash("We couldn't email a new code just now. Please try again in a few minutes.")
-        return redirect(url_for("affiliate_sign_in_code"))
 
     @app.post("/affiliates/sign-out")
     def affiliate_sign_out():

@@ -9,12 +9,7 @@
       <label><span>Sign-in code</span><input name="code" required inputmode="numeric" pattern="[0-9 \-]*" maxlength="12" autocomplete="one-time-code" autofocus></label>
       <button class="hew-btn hew-btn-primary" type="submit">Finish signing in</button>
     </form>
-    {% if can_resend %}
-      <form class="hew-form" action="{{ url_for('affiliate_sign_in_code_resend') }}" method="post">
-        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-        <p class="hew-muted">Nothing in your inbox? Check spam, then <button class="hew-link-button" type="submit">send a new code</button>.</p>
-      </form>
-    {% endif %}
-    <p class="hew-muted"><a class="hew-link" href="{{ url_for('affiliate_sign_in') }}">Start over</a></p>
+    <p class="hew-muted">Nothing in your inbox? Check spam. One code is sent every {{ every_minutes }} minutes, so this is the one to use until then.</p>
+    <p class="hew-muted"><a class="hew-link" href="{{ url_for('affiliate_sign_in') }}">Back to sign-in</a></p>
   </section>
 {% endblock %}

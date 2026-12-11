@@ -90,11 +90,10 @@ def test_the_code_from_the_email_finishes_the_sign_in_once(pat):
 
     # The same code cannot be used again, by this browser or another that has the password.
     other = app.web_app.test_client()
-    password_step(other)
-    if emailed_code() != code:                                               # One time in a million the new code is the same digits.
-        assert enter(other, code).status_code == 400 and not signed_in(other)
+    assert password_step(other).headers["Location"].endswith("/affiliates/sign-in") and len(app.EMAIL_OUTBOX) == 1
+    assert enter(other, code).headers["Location"].endswith("/affiliates/sign-in") and not signed_in(other)
     with app.get_db_connection() as conn:
-        assert [int(row["used"]) for row in conn.execute("SELECT used FROM sign_in_codes ORDER BY id").fetchall()][0] == 1
+        assert [int(row["used"]) for row in conn.execute("SELECT used FROM sign_in_codes ORDER BY id").fetchall()] == [1]
 
 
 def test_wrong_codes_are_counted_and_the_sign_in_is_thrown_away_after_five(pat):
@@ -121,33 +120,85 @@ def test_a_code_stops_working_after_ten_minutes(pat, monkeypatch):
     assert late.status_code == 302 and late.headers["Location"].endswith("/affiliates/sign-in") and not signed_in(pat)
 
 
-def test_a_new_code_replaces_the_old_one_and_only_so_many_are_sent(pat):
+def later(monkeypatch, seconds):
+    real = sign_in_codes.time.time
+    monkeypatch.setattr(sign_in_codes.time, "time", lambda: real() + seconds)
+
+
+def test_only_one_code_is_emailed_in_ten_minutes(pat, monkeypatch):
+    assert sign_in_codes.SEND_EVERY_SECONDS == 600
     password_step(pat)
-    first = emailed_code()
+    code = emailed_code()
     page = pat.get("/affiliates/sign-in/code", base_url=APP).get_data(as_text=True)
-    assert "send a new code" in page
-    for sent in range(2, sign_in_codes.MAX_SENDS + 1):
-        again = pat.post("/affiliates/sign-in/code/resend", base_url=APP)
-        assert again.status_code == 302 and again.headers["Location"].endswith("/affiliates/sign-in/code")
-        assert len(app.EMAIL_OUTBOX) == sent
-    newest = emailed_code()
-    assert "send a new code" not in pat.get("/affiliates/sign-in/code", base_url=APP).get_data(as_text=True)
-    if first != newest:
-        assert enter(pat, first).status_code == 400                           # The earlier code no longer works.
-    # No more can be asked for on this sign-in.
-    stopped = pat.post("/affiliates/sign-in/code/resend", base_url=APP)
-    assert stopped.headers["Location"].endswith("/affiliates/sign-in") and len(app.EMAIL_OUTBOX) == sign_in_codes.MAX_SENDS
+    assert "One code is sent every 10 minutes" in page and "send a new code" not in page
+    # There is no way to ask for another from the code page.
+    assert pat.post("/affiliates/sign-in/code/resend", base_url=APP).status_code in (404, 405)
+
+    # Signing in again, here or on another device, sends nothing and carries on with the same code.
+    laptop = app.web_app.test_client()
+    for client in (pat, laptop, laptop):
+        again = password_step(client)
+        assert again.headers["Location"].endswith("/affiliates/sign-in/code") and len(app.EMAIL_OUTBOX) == 1
+    told = laptop.get("/affiliates/sign-in/code", base_url=APP).get_data(as_text=True)
+    assert "Your sign-in code was already emailed and still works. A new one can be sent in 10 minutes." in told
+    with app.get_db_connection() as conn:
+        assert int(conn.execute("SELECT COUNT(*) AS n FROM sign_in_codes").fetchone()["n"]) == 1
+    assert enter(laptop, code).headers["Location"].endswith("/affiliates") and signed_in(laptop)
+
+    # Used, and still inside the ten minutes: signing in again waits, and says for how long.
+    later(monkeypatch, 4 * 60 + 30)
+    waiting = app.web_app.test_client()
+    assert password_step(waiting).headers["Location"].endswith("/affiliates/sign-in") and len(app.EMAIL_OUTBOX) == 1
+    notice = waiting.get("/affiliates/sign-in", base_url=APP).get_data(as_text=True)
+    assert "A sign-in code was emailed in the last ten minutes and can no longer be used. A new one can be sent in 6 minutes." in notice
+    assert waiting.get_cookie(app.AFFILIATE_CODE_COOKIE, domain="localhost", path="/affiliates") is None
+
+    # Ten minutes after the first email, the next sign-in gets a new code.
+    later(monkeypatch, sign_in_codes.SEND_EVERY_SECONDS)
+    assert password_step(waiting).headers["Location"].endswith("/affiliates/sign-in/code") and len(app.EMAIL_OUTBOX) == 2
+    assert enter(waiting, emailed_code()).headers["Location"].endswith("/affiliates") and signed_in(waiting)
 
 
-def test_signing_in_again_cancels_the_earlier_code(pat):
+def test_five_wrong_codes_do_not_earn_a_new_email(pat):
+    password_step(pat)
+    wrong = a_wrong_code()
+    for _attempt in range(sign_in_codes.MAX_TRIES):
+        enter(pat, wrong)
+    assert password_step(pat).headers["Location"].endswith("/affiliates/sign-in") and len(app.EMAIL_OUTBOX) == 1
+    assert "can no longer be used. A new one can be sent in 10 minutes." in pat.get("/affiliates/sign-in", base_url=APP).get_data(as_text=True)
+
+
+def test_signing_in_after_ten_minutes_cancels_the_earlier_code(pat, monkeypatch):
     password_step(pat)
     first = emailed_code()
+    later(monkeypatch, sign_in_codes.SEND_EVERY_SECONDS)
     laptop = app.web_app.test_client()
     password_step(laptop)
     second = emailed_code()
+    assert len(app.EMAIL_OUTBOX) == 2
     # The first browser's pending sign-in is gone, whatever it types.
     assert enter(pat, first).headers["Location"].endswith("/affiliates/sign-in") and not signed_in(pat)
     assert enter(laptop, second).headers["Location"].endswith("/affiliates") and signed_in(laptop)
+
+
+def test_two_sign_ins_at_once_send_one_code(pat):
+    affiliate_user_id = None
+    with app.get_db_connection() as conn:
+        affiliate_user_id = int(conn.execute("SELECT id FROM affiliate_users").fetchone()["id"])
+    results = []
+
+    def begin():
+        results.append(sign_in_codes.start(app, "affiliate", affiliate_user_id))
+
+    threads = [threading.Thread(target=begin) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert len(results) == 8 and sum(1 for _reference, code, _wait in results if code is not None) == 1
+    assert len({reference for reference, _code, _wait in results}) == 1      # Everyone is pointed at the one code.
+    with app.get_db_connection() as conn:
+        assert int(conn.execute("SELECT COUNT(*) AS n FROM sign_in_codes").fetchone()["n"]) == 1
 
 
 def test_a_code_cannot_be_used_from_a_browser_that_never_gave_the_password(pat):
@@ -159,7 +210,6 @@ def test_a_code_cannot_be_used_from_a_browser_that_never_gave_the_password(pat):
     # A made-up reference is refused too.
     stranger.set_cookie(app.AFFILIATE_CODE_COOKIE, "made-up", domain="localhost", path="/affiliates")
     assert enter(stranger, code).headers["Location"].endswith("/affiliates/sign-in") and not signed_in(stranger)
-    assert stranger.post("/affiliates/sign-in/code/resend", base_url=APP).headers["Location"].endswith("/affiliates/sign-in")
     assert len(app.EMAIL_OUTBOX) == 1
     # The real browser is unaffected.
     assert enter(pat, code).headers["Location"].endswith("/affiliates") and signed_in(pat)
@@ -177,20 +227,16 @@ def test_if_the_email_cannot_be_sent_nobody_is_signed_in(pat, monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("mail service refused: secret-detail")
 
+    working = app.deliver_transactional_email
     monkeypatch.setattr(app, "deliver_transactional_email", broken)
     answer = password_step(pat)
     assert answer.headers["Location"].endswith("/affiliates/sign-in") and not signed_in(pat)
     page = pat.get("/affiliates/sign-in", base_url=APP).get_data(as_text=True)
     assert "We couldn&#39;t email your sign-in code just now." in page and "secret-detail" not in page
-
-
-def test_codes_are_not_sent_without_limit(pat):
-    for _attempt in range(6):
-        assert password_step(app.web_app.test_client()).headers["Location"].endswith("/affiliates/sign-in/code")
-    assert len(app.EMAIL_OUTBOX) == 6
-    blocked = app.web_app.test_client()
-    assert password_step(blocked).headers["Location"].endswith("/affiliates/sign-in") and len(app.EMAIL_OUTBOX) == 6
-    assert "Too many sign-in codes have been sent." in blocked.get("/affiliates/sign-in", base_url=APP).get_data(as_text=True)
+    # An email that never left does not use up the ten minutes.
+    monkeypatch.setattr(app, "deliver_transactional_email", working)
+    assert password_step(pat).headers["Location"].endswith("/affiliates/sign-in/code") and len(app.EMAIL_OUTBOX) == 1
+    assert enter(pat, emailed_code()).headers["Location"].endswith("/affiliates") and signed_in(pat)
 
 
 def test_a_paused_or_removed_affiliate_cannot_finish_with_a_code_sent_earlier(pat):

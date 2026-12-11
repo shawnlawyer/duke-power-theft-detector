@@ -4,9 +4,11 @@ Used where a sign-in starts with a password: knowing the password is the first s
 reading a code from the account's own inbox is the second. (Customer and staff sign-in already
 goes through the inbox or a passkey, so a second emailed code there would be the same step twice.)
 
-A code is six digits, lasts ten minutes and can be tried five times. Only a keyed hash of it is
-stored. The browser holds a signed reference to the pending sign-in, never the code and never
-a session: nothing is signed in until the code is right.
+A code is six digits, lasts ten minutes and can be tried five times. Only one is emailed to a
+person every ten minutes: signing in again inside that time carries on with the code already
+sent, and nothing new goes out. Only a keyed hash of a code is stored. The browser holds a signed
+reference to the pending sign-in, never the code and never a session: nothing is signed in until
+the code is right.
 """
 
 from __future__ import annotations
@@ -18,8 +20,8 @@ import time
 from uuid import uuid4
 
 CODE_SECONDS = 10 * 60
+SEND_EVERY_SECONDS = 10 * 60
 MAX_TRIES = 5
-MAX_SENDS = 3
 
 
 def ensure_tables(conn) -> None:
@@ -33,8 +35,8 @@ def ensure_tables(conn) -> None:
             subject_id {big} NOT NULL,
             code_hash TEXT NOT NULL,
             expires_epoch {big} NOT NULL,
+            sent_epoch {big} NOT NULL,
             tries INTEGER NOT NULL DEFAULT 0,
-            sends INTEGER NOT NULL DEFAULT 1,
             used INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         )
@@ -55,19 +57,53 @@ def tidy(code: object) -> str:
     return "".join(char for char in str(code or "") if char.isdigit())
 
 
-def start(api, scope: str, subject_id: int) -> tuple[str, str]:
-    """Begin the second step for someone whose password was right. Returns the reference and the code to send."""
+def _one_at_a_time(conn, scope: str, subject_id: int) -> None:
+    """Hold this person's sign-in until the transaction ends, so two requests at once send one code."""
+    if conn.kind == "postgres":
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"sign_in_code:{scope}:{int(subject_id)}",))
+    else:
+        # SQLite has one writer at a time; a write that changes nothing takes that place now.
+        conn.execute("UPDATE sign_in_codes SET used = used WHERE scope = ? AND subject_id = ?", (scope, int(subject_id)))
+
+
+def _usable(row, now: int) -> bool:
+    return not int(row["used"]) and int(row["expires_epoch"]) >= now and int(row["tries"]) < MAX_TRIES
+
+
+def start(api, scope: str, subject_id: int) -> tuple[str | None, str | None, int]:
+    """Begin the second step for someone whose password was right. Returns (reference, code, wait).
+
+    A code to send:                        (reference, code, 0).
+    One was sent in the last ten minutes:  (its reference, None, seconds until another may be sent)
+                                           when it can still be entered, else (None, None, seconds).
+    """
     public_id, code, now = uuid4().hex, _new_code(), int(time.time())
     with api.get_db_connection() as conn:
+        _one_at_a_time(conn, scope, subject_id)
+        newest = conn.execute(
+            "SELECT * FROM sign_in_codes WHERE scope = ? AND subject_id = ? ORDER BY id DESC LIMIT 1", (scope, int(subject_id))
+        ).fetchone()
+        if newest is not None and 0 <= now - int(newest["sent_epoch"]) < SEND_EVERY_SECONDS:
+            conn.commit()
+            wait = SEND_EVERY_SECONDS - (now - int(newest["sent_epoch"]))
+            return (str(newest["public_id"]) if _usable(newest, now) else None), None, wait
         # One pending sign-in per person: an older one stops working when a new one starts.
         conn.execute("UPDATE sign_in_codes SET used = 1 WHERE scope = ? AND subject_id = ? AND used = 0", (scope, int(subject_id)))
         conn.execute("DELETE FROM sign_in_codes WHERE expires_epoch < ?", (now - 24 * 60 * 60,))
         conn.execute(
-            "INSERT INTO sign_in_codes (public_id, scope, subject_id, code_hash, expires_epoch, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (public_id, scope, int(subject_id), _hash(api, public_id, code), now + CODE_SECONDS, api.timestamp_now()),
+            "INSERT INTO sign_in_codes (public_id, scope, subject_id, code_hash, expires_epoch, sent_epoch, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (public_id, scope, int(subject_id), _hash(api, public_id, code), now + CODE_SECONDS, now, api.timestamp_now()),
         )
         conn.commit()
-    return public_id, code
+    return public_id, code, 0
+
+
+def forget(api, scope: str, public_id: str) -> None:
+    """Drop a sign-in whose code never left: an email that was not sent does not use up the ten minutes."""
+    with api.get_db_connection() as conn:
+        conn.execute("DELETE FROM sign_in_codes WHERE public_id = ? AND scope = ?", (str(public_id), scope))
+        conn.commit()
 
 
 def pending(api, scope: str, public_id: str | None) -> dict | None:
@@ -76,24 +112,7 @@ def pending(api, scope: str, public_id: str | None) -> dict | None:
         return None
     with api.get_db_connection() as conn:
         row = conn.execute("SELECT * FROM sign_in_codes WHERE public_id = ? AND scope = ?", (str(public_id), scope)).fetchone()
-    if row is None or int(row["used"]) or int(row["expires_epoch"]) < int(time.time()) or int(row["tries"]) >= MAX_TRIES:
-        return None
-    return dict(row)
-
-
-def resend(api, scope: str, public_id: str | None) -> str | None:
-    """A fresh code for the same pending sign-in. None when no more may be sent."""
-    waiting = pending(api, scope, public_id)
-    if waiting is None or int(waiting["sends"]) >= MAX_SENDS:
-        return None
-    code = _new_code()
-    with api.get_db_connection() as conn:
-        changed = conn.execute(
-            "UPDATE sign_in_codes SET code_hash = ?, sends = sends + 1, tries = 0, expires_epoch = ? WHERE id = ? AND used = 0 AND sends < ?",
-            (_hash(api, waiting["public_id"], code), int(time.time()) + CODE_SECONDS, int(waiting["id"]), MAX_SENDS),
-        ).rowcount
-        conn.commit()
-    return code if changed == 1 else None
+    return dict(row) if row is not None and _usable(row, int(time.time())) else None
 
 
 def check(api, scope: str, public_id: str | None, typed: object) -> tuple[int | None, str]:
