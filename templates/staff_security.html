@@ -8,9 +8,9 @@
           <p class="section-kicker">Sign-in security</p>
           <h2>Authenticator protection.</h2>
           {% if staff_user.mfa_enabled %}
-            <p class="plain-note">Your commission sign-in requires your password and a second code.</p>
+            <p class="plain-note">Signing in with an emailed link also asks for a code from your authenticator app. A passkey signs you in without one, because your device checks it is you.</p>
           {% elif mfa_required %}
-            <p class="plain-note">Set up an authenticator before opening the commission workspace.</p>
+            <p class="plain-note">Set up an authenticator before opening anything else. Home Energy Watch requires one for every team member and commission reviewer.</p>
           {% else %}
             <p class="plain-note">Add an authenticator so a password alone cannot open your commission account.</p>
           {% endif %}
@@ -92,6 +92,9 @@
         </div>
       </div>
 
+      {% if mfa_required and not staff_user.mfa_enabled %}
+        <p class="plain-note">Set up the authenticator first. A passkey can be added here after that.</p>
+      {% else %}
       <form
         class="account-form security-form"
         action="{{ url_for('staff_passkey_enrollment_start') }}"
@@ -115,6 +118,7 @@
         <button type="button" class="button-secondary" data-passkey-enroll-button>Add passkey</button>
         <p class="plain-note" data-passkey-status></p>
       </form>
+      {% endif %}
 
       {% if passkeys %}
         <div class="table-wrap compact-table">

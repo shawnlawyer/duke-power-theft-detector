@@ -116,7 +116,7 @@
           <h3>As homes</h3>
           <ul class="report-list">
             {% for home in report.everyday.homes %}
-              <li><strong>{{ home.times }} times</strong> what {{ home.label[0]|lower }}{{ home.label[1:] }} uses in a day ({{ home.daily_kwh }} kWh).</li>
+              <li><strong>{{ home.times }} times</strong> what {{ home.name }} uses in a day ({{ home.daily_kwh }} kWh).</li>
             {% endfor %}
           </ul>
           <p class="plain-note">Typical figures: {{ report.everyday.source }}. <a class="inline-link" href="{{ url_for('whats_normal_page', account_number=account.account_number) }}">What's normal for a home</a></p>
@@ -125,7 +125,7 @@
           <h3>As one appliance running without a break</h3>
           <ul class="report-list">
             {% for item in report.everyday.appliances %}
-              <li><strong>{{ item.running }}</strong> of one {{ item.label[0]|lower }}{{ item.label[1:] }} running ({{ "{:,}".format(item.watts) }} W{% if item.from_inventory %}, the wattage on this home's equipment list{% endif %}).</li>
+              <li><strong>{{ item.running }}</strong> of one {{ item.name }} running ({{ "{:,}".format(item.watts) }} W{% if item.from_inventory %}, the wattage on this home's equipment list{% endif %}).</li>
             {% endfor %}
           </ul>
           <p class="plain-note">Each line is the whole day's energy by itself: how long that one appliance would have to run flat out to use it. Nothing runs like that. A refrigerator's compressor runs for about a third of the day, and a heater stops when the room is warm. It is only a way to picture the amount.</p>

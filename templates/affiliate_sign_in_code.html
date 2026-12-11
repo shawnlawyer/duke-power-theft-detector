@@ -1,0 +1,15 @@
+{% extends "affiliate_base.html" %}
+{% block content %}
+  <section class="hew-affiliate-auth hew-card">
+    <span class="hew-eyebrow">Affiliate portal</span>
+    <h1>Enter your sign-in code</h1>
+    <p class="hew-muted">Your password was right. We emailed a 6-digit code to {{ masked_email }}. It works for {{ minutes }} minutes.</p>
+    <form class="hew-form" action="{{ url_for('affiliate_sign_in_code_submit') }}" method="post">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label><span>Sign-in code</span><input name="code" required inputmode="numeric" pattern="[0-9 \-]*" maxlength="12" autocomplete="one-time-code" autofocus></label>
+      <button class="hew-btn hew-btn-primary" type="submit">Finish signing in</button>
+    </form>
+    <p class="hew-muted">Nothing in your inbox? Check spam. One code is sent every {{ every_minutes }} minutes, so this is the one to use until then.</p>
+    <p class="hew-muted"><a class="hew-link" href="{{ url_for('affiliate_sign_in') }}">Back to sign-in</a></p>
+  </section>
+{% endblock %}
