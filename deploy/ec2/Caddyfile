@@ -1,4 +1,19 @@
 homeenergywatch.com, www.homeenergywatch.com, app.homeenergywatch.com {
+    # Requests that only scanners and bots make are dropped here, before they reach the app.
+    # The connection is closed with no reply, so a probe learns nothing and costs the app nothing.
+    # Every pattern below is something this site has never served; tests/test_front_door.py
+    # checks each one against every real address and every static file.
+    #
+    # Code for other kinds of server, and files left behind by careless ones.
+    @probe_files path *.php *.php5 *.phtml *.asp *.aspx *.jsp *.jspx *.cgi *.sql *.bak *.old *.swp *.env *.ini *.pem *.key
+    abort @probe_files
+    # Hidden files and folders. /.well-known is not in this list and is left alone.
+    @probe_hidden path /.env* /.git* /.aws* /.ssh* /.svn* /.hg* /.vscode* /.idea* /.docker* /.kube* /.npmrc* /.htaccess* /.htpasswd* /.DS_Store
+    abort @probe_hidden
+    # Admin panels and frameworks this site does not run.
+    @probe_panels path /wp-* /wordpress* /xmlrpc* /phpmyadmin* /pma/* /myadmin* /cgi-bin/* /vendor/* /actuator* /solr/* /HNAP1* /boaform* /owa/* /autodiscover/* /ecp/* /telescope* /_ignition* /server-status* /server-info*
+    abort @probe_panels
+
     # Stylesheets, scripts and other text under /static are sent compressed. They are the same
     # for everyone and carry nothing private. Pages and data are left as they are: they carry
     # a form token next to text taken from the address, and compressing that mix is a separate

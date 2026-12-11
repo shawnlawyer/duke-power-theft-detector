@@ -99,6 +99,7 @@ import utility_onboarding
 import utility_requirements
 import security_checklist
 import setup_wizard
+import sign_in_codes
 
 try:
     import psycopg
@@ -173,6 +174,8 @@ def passkey_user_verification(kind: str) -> UserVerificationRequirement:
 CUSTOMER_AUTH_TOKEN_PURPOSES = ("verify_email", "password_reset", "login")
 STAFF_AUTH_TOKEN_PURPOSES = ("password_reset", "login")
 LOGIN_TOKEN_EXPIRY_MINUTES = 15
+# One sign-in link is emailed to an address in this long, however many times it is asked for.
+SIGN_IN_LINK_SECONDS = 10 * 60
 EMAIL_OUTBOX: list[dict[str, str]] = []
 CUSTOMER_ACCESS_LEVELS = ("Viewer", "Manager")
 APP_LOGGER_NAME = "home_energy_watch"
@@ -1201,6 +1204,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     home_profile.ensure_columns(sys.modules[__name__], conn)
     history_import.ensure_tables(conn, table_columns)
     equipment_use.ensure_columns(sys.modules[__name__], conn)
+    sign_in_codes.ensure_tables(conn)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -1388,6 +1392,19 @@ AFFILIATE_RESET_MINUTES = 60
 AFFILIATE_LOCK_AFTER_FAILURES = 5
 AFFILIATE_LOCK_MINUTES = 15
 AFFILIATE_SESSION_COOKIE = "hew_affiliate"
+# Holds a signed reference to a sign-in that is waiting for its emailed code. Not a session.
+AFFILIATE_CODE_COOKIE = "hew_affiliate_code"
+
+
+def affiliate_sign_in_code_required() -> bool:
+    """Affiliates sign in with a password, then a code from their email. On everywhere except under test."""
+    setting = (os.getenv("POWER_AFFILIATE_SIGN_IN_CODE") or "").strip().lower()
+    if setting in {"1", "true", "yes", "on"}:
+        return True
+    if setting in {"0", "false", "no", "off"}:
+        return False
+    return (os.getenv("POWER_ENV") or "").strip().lower() != "test"
+
 AFFILIATE_SESSION_SECONDS = 12 * 60 * 60
 AFFILIATE_COMMISSION_STATUSES = (
     ("pending", "Pending", "The customer paid. It's held while refunds are still possible."),
@@ -4311,6 +4328,14 @@ def consume_rate_limit(
         )
         conn.commit()
     return {"allowed": True, "retry_after": 0}
+
+
+def release_rate_limit(scope: str, identity: str) -> None:
+    """Give back what consume_rate_limit counted, for something that did not happen after all."""
+    identity_hash = hmac.new(
+        get_app_secret().encode("utf-8"), f"{scope}:{identity}".encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    clear_auth_failures(scope, identity_hash)
 
 
 def clean_role(value: str | None) -> str:
@@ -9488,7 +9513,14 @@ def reseal_all_secrets() -> dict[str, int]:
 
 
 def staff_mfa_required() -> bool:
-    return (os.getenv("POWER_STAFF_MFA_REQUIRED") or "false").strip().lower() in {"1", "true", "yes"}
+    """Team members and commission reviewers must use an authenticator app.
+
+    On a production server this cannot be switched off. Anywhere else it is on unless
+    POWER_STAFF_MFA_REQUIRED says false, so a development copy or a test can run without one.
+    """
+    if is_production_environment():
+        return True
+    return (os.getenv("POWER_STAFF_MFA_REQUIRED") or "true").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def normalize_mfa_code(value: str | None) -> str:
@@ -15753,15 +15785,126 @@ def create_web_app() -> Flask:
             return redirect(url_for("affiliate_dashboard_page"))
         return render_affiliate("affiliate_sign_in.html", page_title="Affiliate sign-in")
 
+    def affiliate_code_serializer():
+        from itsdangerous import URLSafeTimedSerializer
+        return URLSafeTimedSerializer(get_app_secret(), salt="hew-affiliate-sign-in-code-v1")
+
+    def affiliate_code_reference() -> str | None:
+        raw = request.cookies.get(AFFILIATE_CODE_COOKIE)
+        if not raw:
+            return None
+        try:
+            return str(affiliate_code_serializer().loads(raw, max_age=sign_in_codes.CODE_SECONDS))
+        except Exception:
+            return None
+
+    def affiliate_code_response(response, reference: str | None):
+        if reference is None:
+            response.delete_cookie(AFFILIATE_CODE_COOKIE, path="/affiliates")
+            return response
+        response.set_cookie(
+            AFFILIATE_CODE_COOKIE, affiliate_code_serializer().dumps(reference),
+            max_age=sign_in_codes.CODE_SECONDS, path="/affiliates",
+            secure=bool(app.config.get("SESSION_COOKIE_SECURE")), httponly=True, samesite="Lax",
+        )
+        return response
+
+    def affiliate_user_for_code(subject_id: int) -> dict[str, object] | None:
+        """The affiliate sign-in a pending code belongs to, if it may still sign in."""
+        with get_db_connection() as conn:
+            row = conn.execute(
+                """SELECT affiliate_users.*, affiliate_accounts.status FROM affiliate_users
+                   JOIN affiliate_accounts ON affiliate_accounts.id = affiliate_users.affiliate_id
+                   WHERE affiliate_users.id = ?""",
+                (int(subject_id),),
+            ).fetchone()
+        return dict(row) if row is not None and row["status"] in ("active", "paused") else None
+
+    def send_affiliate_sign_in_code(affiliate_user: dict[str, object], code: str) -> None:
+        affiliate = get_affiliate(int(affiliate_user["affiliate_id"]))
+        minutes = sign_in_codes.CODE_SECONDS // 60
+        send_transactional_email(
+            str(affiliate["email"]),
+            f"{code} is your Home Energy Watch affiliate sign-in code",
+            f"Hi {affiliate['name']},\n\nYour sign-in code is:\n\n    {code}\n\n"
+            f"It works once, for {minutes} minutes. Enter it on the page where you just signed in.\n\n"
+            "If you didn't try to sign in, someone has your password. Choose a new one from the affiliate sign-in page "
+            "with \"Forgot your password?\". They cannot get in without this code.\n",
+        )
+
     @app.post("/affiliates/sign-in")
     def affiliate_sign_in_submit():
         affiliate_user = authenticate_affiliate(request.form.get("username"), request.form.get("password") or "")
         if affiliate_user is None:
             flash("That username and password didn't match. After 5 tries, sign-in pauses for 15 minutes.")
             return redirect(url_for("affiliate_sign_in"))
-        record_audit_event("affiliate.signed_in", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+        if not affiliate_sign_in_code_required():
+            record_audit_event("affiliate.signed_in", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                               target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
+            return affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
+        # The password was right. Nothing is signed in until the code from their email is too.
+        reference, code, wait = sign_in_codes.start(sys.modules[__name__], "affiliate", int(affiliate_user["id"]))
+        if code is None:
+            # One code is emailed every ten minutes. Inside that time this browser carries on with
+            # the code already sent, if it can still be entered; nothing new goes out.
+            minutes = max(1, (int(wait) + 59) // 60)
+            again = f"A new one can be sent in {minutes} minute{'s' if minutes != 1 else ''}."
+            if reference is None:
+                flash(f"A sign-in code was emailed in the last ten minutes and can no longer be used. {again}")
+                return redirect(url_for("affiliate_sign_in"))
+            flash(f"Your sign-in code was already emailed and still works. {again}")
+            return affiliate_code_response(redirect(url_for("affiliate_sign_in_code")), reference)
+        try:
+            send_affiliate_sign_in_code(affiliate_user, code)
+        except Exception as exc:
+            log_handled_exception("affiliate.sign_in_code_email_failed", exc)
+            sign_in_codes.forget(sys.modules[__name__], "affiliate", reference)
+            flash("We couldn't email your sign-in code just now. Please try again in a few minutes.")
+            return redirect(url_for("affiliate_sign_in"))
+        record_audit_event("affiliate.sign_in_code_sent", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
                            target_type="affiliate_account", target_id=affiliate_user["affiliate_id"])
-        return affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
+        return affiliate_code_response(redirect(url_for("affiliate_sign_in_code")), reference)
+
+    def affiliate_code_page(status: int = 200):
+        reference = affiliate_code_reference()
+        waiting = sign_in_codes.pending(sys.modules[__name__], "affiliate", reference)
+        affiliate_user = None if waiting is None else affiliate_user_for_code(int(waiting["subject_id"]))
+        if affiliate_user is None:
+            flash("That sign-in ran out. Sign in again to get a new code.")
+            return affiliate_code_response(redirect(url_for("affiliate_sign_in")), None)
+        affiliate = get_affiliate(int(affiliate_user["affiliate_id"]))
+        response = render_affiliate(
+            "affiliate_sign_in_code.html",
+            page_title="Enter your sign-in code",
+            masked_email=mask_email_address(str(affiliate["email"])),
+            minutes=sign_in_codes.CODE_SECONDS // 60,
+            every_minutes=sign_in_codes.SEND_EVERY_SECONDS // 60,
+        )
+        response.status_code = status
+        return response
+
+    @app.get("/affiliates/sign-in/code")
+    def affiliate_sign_in_code():
+        if current_affiliate_user() is not None:
+            return redirect(url_for("affiliate_dashboard_page"))
+        return affiliate_code_page()
+
+    @app.post("/affiliates/sign-in/code")
+    def affiliate_sign_in_code_submit():
+        reference = affiliate_code_reference()
+        subject_id, outcome = sign_in_codes.check(sys.modules[__name__], "affiliate", reference, request.form.get("code"))
+        if outcome == "wrong":
+            flash("That code isn't right. Check the email and try again.")
+            return affiliate_code_page(400)
+        affiliate_user = None if subject_id is None else affiliate_user_for_code(subject_id)
+        if affiliate_user is None:
+            flash("That sign-in ran out. Sign in again to get a new code.")
+            return affiliate_code_response(redirect(url_for("affiliate_sign_in")), None)
+        record_audit_event("affiliate.signed_in", actor_type="affiliate", actor_id=int(affiliate_user["id"]),
+                           target_type="affiliate_account", target_id=affiliate_user["affiliate_id"],
+                           metadata={"second_step": "email_code"})
+        response = affiliate_session_response(redirect(url_for("affiliate_dashboard_page")), affiliate_user)
+        return affiliate_code_response(response, None)
 
     @app.post("/affiliates/sign-out")
     def affiliate_sign_out():
@@ -18017,7 +18160,22 @@ def create_web_app() -> Flask:
         email = request.form.get("email", "")
         identity_hash = auth_request_identity("sign_in", email)
         limit_status = auth_rate_limit_status("sign_in", identity_hash)
-        if limit_status["blocked"] or account_limit_blocked("sign_in", email, 20, 3600):
+        if limit_status["blocked"]:
+            return render_template("login_link_notice.html", page_title="Check Your Email"), 429
+        # One link per address every ten minutes, wherever the request comes from. Every address
+        # is counted the same way, connected to an account or not, so the answer does not say
+        # which it is. Asking again too soon is answered here and counts toward nothing else:
+        # nobody can lock an address out for longer by asking over and over.
+        address = str(email or "").strip().lower()
+        if address:
+            link_limit = consume_rate_limit("sign_in_link", address, 1, SIGN_IN_LINK_SECONDS)
+            if not link_limit["allowed"]:
+                return render_template(
+                    "login_link_notice.html",
+                    page_title="Check Your Email",
+                    wait_minutes=max(1, (int(link_limit["retry_after"]) + 59) // 60),
+                ), 429
+        if account_limit_blocked("sign_in", email, 20, 3600):
             return render_template("login_link_notice.html", page_title="Check Your Email"), 429
         record_auth_failure("sign_in", identity_hash)
         # The sign-in form never creates anything. Unknown emails get the same
@@ -18043,6 +18201,9 @@ def create_web_app() -> Flask:
                     send_first_sign_in_email(email, "customer", base_url)
         except Exception:
             delivered = False
+            # A link that never left does not use up the ten minutes.
+            if address:
+                release_rate_limit("sign_in_link", address)
         if customer_user is not None or staff_user is not None:
             record_audit_event(
                 "auth.login_link_requested",

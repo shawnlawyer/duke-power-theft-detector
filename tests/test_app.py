@@ -96,6 +96,9 @@ def email_token_sign_in(client, email):
     os.environ["POWER_EMAIL_BACKEND"] = "memory"
     try:
         app.EMAIL_OUTBOX.clear()
+        # Tests sign the same person in many times in a row; the ten-minute wait between
+        # links has its own tests (tests/test_sign_in_link_limit.py).
+        app.release_rate_limit("sign_in_link", str(email).strip().lower())
         client.post("/login", data={"email": email}, follow_redirects=False)
         token = token_from_latest_email()
         confirm_page = client.get("/login/token", query_string={"token": token}, follow_redirects=False)
