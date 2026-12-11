@@ -38,8 +38,8 @@
   {% if unfinished %}
     <div class="import-notice" id="import-in-progress" role="status">
       {% for item in unfinished %}
-        <p><strong>{{ item.file_name }}</strong> has not finished being added. {{ item.message }}
-          <a class="inline-link" href="{{ history_import_page_url(item) }}">{{ "Continue adding it" if can_manage_history else "See where it is" }}</a></p>
+        <p><strong>{{ item.file_name }}</strong> {{ "was interrupted before it finished." if item.interrupted else "is still being added." }} {{ item.message }}
+          <a class="inline-link" href="{{ history_import_page_url(item) }}">{{ "Open it to carry on" if item.interrupted and can_manage_history else "See its progress" }}</a></p>
       {% endfor %}
     </div>
   {% endif %}

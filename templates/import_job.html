@@ -51,11 +51,11 @@
           <noscript>
             <form method="post" action="{{ job.advance_url }}" data-no-submit-guard>
               <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-              <p class="plain-note">This page moves the import forward a step at a time. Press Continue until it says Complete.</p>
-              <button type="submit">Continue</button>
+              <p class="plain-note">{% if job.background %}The import keeps going on its own. Reload this page to see where it is.{% else %}This page moves the import forward a step at a time. Press Continue until it says Complete.{% endif %}</p>
+              <button type="submit">{{ "Check again" if job.background else "Continue" }}</button>
             </form>
           </noscript>
-          <p class="plain-note" data-import-hint>You can leave this page. Come back to it, or to Upload a file, and it carries on from where it stopped. Readings already added stay saved.</p>
+          <p class="plain-note" data-import-hint>{% if job.background %}You can close this page. The import keeps going on its own, and this page shows where it has got to whenever you come back.{% else %}Keep this page open until it says Complete. If you leave, come back to it and it carries on from where it stopped.{% endif %}</p>
         {% else %}
           <p class="plain-note">You have view-only access. An account manager can finish adding this file.</p>
         {% endif %}

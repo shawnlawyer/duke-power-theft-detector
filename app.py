@@ -784,6 +784,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--send-affiliate-statements", action="store_true",
                         help="Email each affiliate last month's statement once (safe to run again) and exit")
     parser.add_argument("--statement-month", metavar="YYYY-MM", help="Month for --send-affiliate-statements (default: last month)")
+    parser.add_argument("--run-import", metavar="ID",
+                        help="Carry one usage-file import through to the end, then exit. Started by the web app for each upload.")
     parser.add_argument("--finish-imports", action="store_true",
                         help="Carry every unfinished usage-file import through to the end, then exit.")
     parser.add_argument("--send-usage-alerts", action="store_true",
@@ -1196,7 +1198,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     alert_rules.ensure_tables(sys.modules[__name__], conn)
     commission_review.ensure_tables(sys.modules[__name__], conn)
     home_profile.ensure_columns(sys.modules[__name__], conn)
-    history_import.ensure_tables(conn)
+    history_import.ensure_tables(conn, table_columns)
 
 
 def list_affiliate_accounts() -> list[dict[str, object]]:
@@ -6181,6 +6183,26 @@ def verify_audit_chain() -> dict[str, object]:
         return audit_chain_status(conn)
 
 
+def record_history_import_finished(job: dict[str, object] | None) -> None:
+    """The audit entry for a usage file that has been added. Called by whichever process finished it."""
+    if job is None or job["status"] != "succeeded":
+        return
+    record_audit_event(
+        "history.imported",
+        actor_type=str(job["actor_kind"]),
+        actor_id=None if job.get("actor_id") is None else int(job["actor_id"]),
+        account_number=str(job["account_number"]),
+        target_type="history_import",
+        target_id=str(job["public_id"]),
+        metadata={
+            "readings_in_file": int(job["total_count"] or 0),
+            "added": int(job["added_count"]),
+            "already_saved": int(job["present_count"]),
+            "different_from_saved": int(job["conflict_count"]),
+        },
+    )
+
+
 def record_audit_event(
     action: str,
     *,
@@ -9187,8 +9209,10 @@ def account_managed_files(conn: DatabaseConnection, account_id: int) -> list[Pat
         SELECT source_path AS managed_path FROM interval_readings WHERE account_id = ?
         UNION
         SELECT source_path AS managed_path FROM interval_reading_sources WHERE account_id = ?
+        UNION
+        SELECT file_path AS managed_path FROM import_jobs WHERE account_id = ?
         """,
-        (int(account_id), int(account_id), int(account_id)),
+        (int(account_id), int(account_id), int(account_id), int(account_id)),
     ).fetchall()
     for row in input_rows:
         raw_path = str(row["managed_path"] or "")
@@ -9202,9 +9226,11 @@ def account_managed_files(conn: DatabaseConnection, account_id: int) -> list[Pat
                 (SELECT COUNT(*) FROM interval_readings WHERE account_id != ? AND source_path = ?)
                 +
                 (SELECT COUNT(*) FROM interval_reading_sources WHERE account_id != ? AND source_path = ?)
+                +
+                (SELECT COUNT(*) FROM import_jobs WHERE account_id != ? AND file_path = ?)
             ) AS count
             """,
-            (int(account_id), raw_path, int(account_id), raw_path, int(account_id), raw_path),
+            (int(account_id), raw_path, int(account_id), raw_path, int(account_id), raw_path, int(account_id), raw_path),
         ).fetchone()
         if int(other_reference["count"] if other_reference is not None else 0) == 0:
             path = managed_account_file(INPUT_DIR, raw_path)
@@ -9261,7 +9287,13 @@ def execute_account_data_deletion(request_id: int, staff_user_id: int) -> dict[s
 
             conn.execute("DELETE FROM xcel_oauth_states WHERE account_number = (SELECT account_number FROM accounts WHERE id = ?)", (account_id,))
             conn.execute("DELETE FROM coned_oru_oauth_states WHERE account_number = (SELECT account_number FROM accounts WHERE id = ?)", (account_id,))
+            # An upload's staged readings are filed under its job, not under the account.
+            conn.execute(
+                "DELETE FROM import_staged_readings WHERE batch_key IN (SELECT batch_key FROM import_jobs WHERE account_id = ?)",
+                (account_id,),
+            )
             tables = (
+                "import_jobs",
                 "xcel_meter_bindings",
                 "imported_files",
                 "interval_reading_sources",
@@ -21036,6 +21068,8 @@ def create_web_app() -> Flask:
         state["url"] = url_for("import_job_page", public_id=state["id"])
         state["status_url"] = url_for("import_job_status", public_id=state["id"])
         state["advance_url"] = url_for("import_job_advance", public_id=state["id"])
+        # Whether a process of its own carries the import, so the page knows to watch rather than push.
+        state["background"] = history_import.runner_enabled()
         return state
 
     def history_import_for_request(public_id: str, *, api: bool, write: bool = False):
@@ -21096,6 +21130,8 @@ def create_web_app() -> Flask:
             flash(message)
             return redirect(history_upload_page(actor, account_number))
         if created:
+            # From here the import no longer depends on this request, or on any page staying open.
+            history_import.start_runner(sys.modules[__name__], str(job["public_id"]))
             record_actor_event(
                 actor,
                 "history.upload_received",
@@ -21161,21 +21197,11 @@ def create_web_app() -> Flask:
         if not isinstance(found, tuple) or not isinstance(found[0], dict):
             return found
         job, actor = found
-        state, finished = history_import.advance(sys.modules[__name__], public_id)
-        if finished:
-            record_actor_event(
-                actor,
-                "history.imported",
-                account_number=str(job["account_number"]),
-                target_type="history_import",
-                target_id=public_id,
-                metadata={
-                    "readings_in_file": state["total"],
-                    "added": state["added"],
-                    "already_saved": state["present"],
-                    "different_from_saved": state["conflicts"],
-                },
-            )
+        # The import runs in its own process. Start one if none is at work on this job; do the work
+        # here only if that is not possible.
+        at_work = history_import.view(job)["working"]
+        if job["status"] in history_import.ACTIVE and not at_work and not history_import.start_runner(sys.modules[__name__], public_id):
+            history_import.advance(sys.modules[__name__], public_id)
         if wants_json:
             return jsonify(history_import_state(history_import.find_job(sys.modules[__name__], public_id)))
         return redirect(url_for("import_job_page", public_id=public_id, account_number=str(job["account_number"])))
@@ -21345,6 +21371,16 @@ def main() -> None:
 
     if args.xcel_process_queue:
         print(json.dumps(xcel.process_fetch_queue(sys.modules[__name__])))
+        return
+
+    if args.run_import:
+        ensure_data_dirs()
+        state = history_import.run_to_end(sys.modules[__name__], args.run_import, step_seconds=history_import.RUNNER_STEP_SECONDS)
+        if state is None:
+            print(f"Import {args.run_import} was not found.", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps({"event": "history_import.finished", "import": args.run_import, "status": state["status"],
+                          "readings": state["total"], "added": state["added"], "already_saved": state["present"]}))
         return
 
     if args.finish_imports:

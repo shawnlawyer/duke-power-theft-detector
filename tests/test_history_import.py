@@ -1,4 +1,6 @@
 """Uploading a usage file: answered at once, added in stages, only what is missing, with true progress."""
+import os
+import sys
 import threading
 import time
 from io import BytesIO
@@ -565,7 +567,7 @@ def test_the_pages_show_where_an_import_is_and_what_it_did(home, monkeypatch):
     assert document.xpath('string(//dd[@data-total="added"])') == "4"
     # Coming back to Upload a file finds the import and the way back to it.
     upload = home.get("/customer/history", query_string={"account_number": "acct-1"}).get_data(as_text=True)
-    assert "has not finished being added" in upload and f"/imports/{job_id}" in upload and "Continue adding it" in upload
+    assert "is still being added." in upload and f"/imports/{job_id}" in upload and "See its progress" in upload
     # Without a script, the page still has a way to move it on.
     assert document.xpath(f'//noscript//form[@action="/imports/{job_id}/advance"]')
     plain = home.post(f"/imports/{job_id}/advance")
@@ -580,7 +582,7 @@ def test_the_pages_show_where_an_import_is_and_what_it_did(home, monkeypatch):
     assert links == {"See your days": "/customer/days?account_number=acct-1", "Upload another file": "/customer/history?account_number=acct-1"}
     assert not document.xpath("//noscript//form")
     upload = home.get("/customer/history", query_string={"account_number": "acct-1"}).get_data(as_text=True)
-    assert "has not finished being added" not in upload and "Recent uploads" in upload and "Added 10 new readings." in upload
+    assert "is still being added." not in upload and "Recent uploads" in upload and "Added 10 new readings." in upload
     assert 'data-history-upload' in upload and 'action="/imports"' in upload and "Files up to 25 MB." in upload
 
 
@@ -636,3 +638,201 @@ def test_the_report_is_its_own_step_after_the_file_is_in(home, tmp_path):
     assert "Build a report of all days" not in viewer.get(f"/imports/{done['id']}", follow_redirects=True).get_data(as_text=True)
     assert app.web_app.test_client().post("/history-report", data={"account_number": "acct-1"}).status_code == 302
     assert len(list(output.glob("*.csv"))) == 1
+
+
+# ---- The import carries on by itself: a process of its own, started when the file is received. ----
+
+class FakeProcess:
+    started = []
+
+    def __init__(self, command, **options):
+        self.command, self.options = command, options
+        FakeProcess.started.append(self)
+
+    def poll(self):
+        return 0
+
+
+@pytest.fixture
+def own_process(monkeypatch):
+    """The setting a real server runs with, with the process itself replaced by a record of it."""
+    FakeProcess.started = []
+    monkeypatch.setenv("POWER_IMPORT_RUNNER", "1")
+    monkeypatch.setattr(history_import.subprocess, "Popen", FakeProcess)
+    return FakeProcess
+
+
+def long_ago(job_id):
+    with app.get_db_connection() as conn:
+        conn.execute("UPDATE import_jobs SET runner_started_at = ? WHERE public_id = ?", (time.time() - 600, job_id))
+        conn.commit()
+
+
+def test_receiving_a_file_starts_a_process_of_its_own_and_the_request_does_none_of_the_work(home, own_process):
+    answer = send(home, quarter_hours(10))
+    job = answer.get_json()
+    assert answer.status_code == 202 and job["background"] is True and job["status"] == "received"
+    assert saved() == {}                                                    # The request only received the file.
+
+    assert len(own_process.started) == 1
+    process = own_process.started[0]
+    assert process.command == [sys.executable, str((history_import.Path(app.__file__)).resolve()), "--run-import", job["id"]]
+    assert process.options["start_new_session"] is True                     # Not tied to the request or the page.
+    assert process.options["stdin"] == history_import.subprocess.DEVNULL
+    assert "shell" not in process.options
+
+    # The same file again, a second tab, a page asking: none of them starts another one.
+    assert send(home, quarter_hours(10), name="again.xml").get_json()["id"] == job["id"]
+    assert step(home, job["id"])["status"] == "received" and home.get(f"/imports/{job['id']}/status").status_code == 200
+    assert len(own_process.started) == 1 and saved() == {}
+    page = home.get(f"/imports/{job['id']}", follow_redirects=True).get_data(as_text=True)
+    assert "You can close this page. The import keeps going on its own" in page and "Keep this page open" not in page
+
+    # What that process runs carries the job to the end with no page involved.
+    done = history_import.run_to_end(app, job["id"], step_seconds=history_import.RUNNER_STEP_SECONDS)
+    assert (done["status"], done["added"]) == ("succeeded", 10) and len(saved()) == 10
+    actions = {event["action"]: event for event in app.list_audit_events(account_number="acct-1")["events"]}
+    assert "history.imported" in actions and actions["history.imported"]["actor_type"] == "customer"
+    assert step(home, job["id"])["done"] and len(own_process.started) == 1  # Finished: nothing more to start.
+
+
+def test_a_page_restarts_an_import_that_stopped_and_only_works_itself_as_a_last_resort(home, own_process, monkeypatch):
+    one_step_at_a_time(monkeypatch)
+    job_id = send(home, quarter_hours(10)).get_json()["id"]
+    assert len(own_process.started) == 1
+
+    # While something is at work on it, a page asking changes nothing.
+    hold_as_if_working(job_id)
+    long_ago(job_id)
+    assert step(home, job_id)["working"] is True and len(own_process.started) == 1
+
+    # The server was restarted: the lease ran out and nothing is working. Opening the page starts it again.
+    expire_lease(job_id)
+    stalled = step(home, job_id)
+    assert len(own_process.started) == 2 and stalled["status"] == "received" and saved() == {}
+    assert step(home, job_id)["status"] == "received" and len(own_process.started) == 2      # Asked again a moment later: wait for it.
+    long_ago(job_id)
+    step(home, job_id)
+    assert len(own_process.started) == history_import.MAX_RUNNER_STARTS == 3
+
+    # Three have been started and none got anywhere. The page does the work itself from here.
+    long_ago(job_id)
+    assert step(home, job_id)["status"] == "adding" and len(own_process.started) == 3
+    assert finish(home, job_id)["added"] == 10 and len(own_process.started) == 3
+
+
+def test_if_no_process_can_be_started_the_page_still_gets_the_file_in(home, monkeypatch):
+    monkeypatch.setenv("POWER_IMPORT_RUNNER", "1")
+
+    def cannot(*_args, **_kwargs):
+        raise OSError("cannot fork")
+
+    monkeypatch.setattr(history_import.subprocess, "Popen", cannot)
+    answer = send(home, quarter_hours(6))
+    assert answer.status_code == 202                                        # The upload is still accepted.
+    job_id = answer.get_json()["id"]
+    with app.get_db_connection() as conn:
+        conn.execute("UPDATE import_jobs SET runner_started_at = NULL WHERE public_id = ?", (job_id,))
+        conn.commit()
+    assert finish(home, job_id)["added"] == 6
+
+
+def test_the_import_finishes_with_no_page_open(home, monkeypatch, tmp_path):
+    """A real process, started by the upload. Nothing asks the server to move the import forward."""
+    monkeypatch.setenv("POWER_IMPORT_RUNNER", "1")
+    if not os.environ.get("POWER_DATABASE_URL"):
+        monkeypatch.setenv("POWER_DATABASE_URL", f"sqlite://{app.DB_PATH}")
+    monkeypatch.setenv("POWER_INPUT_DIR", str(app.INPUT_DIR))
+    monkeypatch.setenv("POWER_OUTPUT_DIR", str(app.OUTPUT_DIR))
+    app.SCHEMA_READY_TARGETS.clear()
+
+    job_id = send(home, quarter_hours(12000)).get_json()["id"]
+    # The customer closes the page here. Only looking, from now on, and not even that is needed.
+    deadline, state = time.monotonic() + 90, None
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        state = history_import.view(history_import.find_job(app, job_id))
+        if state["done"]:
+            break
+    assert state["status"] == "succeeded", state
+    assert (state["total"], state["added"], state["present"]) == (12000, 12000, 0) and len(saved()) == 12000
+    assert app.count_imported_files("acct-1") == 1 and staged_rows() == 0
+    actions = [event["action"] for event in app.list_audit_events(account_number="acct-1")["events"]]
+    assert actions.count("history.imported") == 1                           # Recorded by the process that finished it.
+    for process in history_import._STARTED:
+        process.wait(30)
+    assert [process.returncode for process in history_import._STARTED] == [0]
+    history_import._STARTED.clear()
+
+
+def test_running_an_import_that_does_not_exist_says_so(home, monkeypatch, capsys):
+    monkeypatch.setattr(app.sys, "argv", ["app.py", "--run-import", "0" * 32])
+    with pytest.raises(SystemExit) as stopped:
+        app.main()
+    assert stopped.value.code == 1 and "was not found" in capsys.readouterr().err
+
+
+# ---- Deleting a home takes its uploads with it. ----
+
+def jobs_left(account=None):
+    with app.get_db_connection() as conn:
+        if account is None:
+            return int(conn.execute("SELECT COUNT(*) AS n FROM import_jobs").fetchone()["n"])
+        return int(conn.execute("SELECT COUNT(*) AS n FROM import_jobs WHERE account_number = ?", (account,)).fetchone()["n"])
+
+
+def uploads_on_disk(tmp_path):
+    return sorted(path.name.rsplit("-", 1)[0] for path in (tmp_path / "input").glob("*.xml"))
+
+
+def three_uploads(client, monkeypatch, account):
+    """One finished, one stopped part-way with readings still staged, one that failed."""
+    add(client, quarter_hours(6), account=account, name="finished.xml")
+    one_step_at_a_time(monkeypatch)
+    waiting = send(client, quarter_hours(12, first=20), account=account, name="part-way.xml").get_json()["id"]
+    step(client, waiting)
+    step(client, waiting)
+    broken = send(client, None, account=account, name="broken.xml", content=b"<nothing/>").get_json()["id"]
+    finish(client, broken)
+    return waiting
+
+
+def test_purging_an_account_removes_its_uploads_staged_readings_and_files(home, monkeypatch, tmp_path):
+    import account_cleanup
+    a_home("acct-2", "owner@example.com")
+    kept = add(home, quarter_hours(5), account="acct-2", name="other-home.xml")
+    three_uploads(home, monkeypatch, "acct-1")
+    assert jobs_left("acct-1") == 3 and staged_rows() == 12
+    assert uploads_on_disk(tmp_path) == ["broken", "finished", "other-home", "part-way"]
+
+    dry = account_cleanup.purge_accounts(app, ["acct-1"])
+    assert dry["confirmed"] is False and dry["files"] == 3 and jobs_left("acct-1") == 3      # A dry run counts and deletes nothing.
+
+    summary = account_cleanup.purge_accounts(app, ["acct-1"], confirm=True)
+    assert summary["confirmed"] is True and app.find_account("acct-1") is None
+    assert jobs_left("acct-1") == 0 and staged_rows() == 0
+    assert uploads_on_disk(tmp_path) == ["other-home"]                      # The unfinished and failed uploads' files went too.
+    # The other home keeps its readings, its job and its file.
+    assert jobs_left("acct-2") == 1 and len(saved("acct-2")) == 5
+    assert history_import.view(history_import.find_job(app, kept["id"]))["status"] == "succeeded"
+
+
+def test_an_approved_deletion_removes_the_homes_uploads_too(home, monkeypatch, tmp_path):
+    monkeypatch.setenv("POWER_DATA_DELETION_ENABLED", "true")
+    monkeypatch.setenv("POWER_DATA_DELETION_POLICY_VERSION", "retention-2026-07")
+    staff = app.create_first_staff_user("commission@example.gov", "Commissioner One", "test-password-123")
+    customer = app.get_customer_user_by_email("owner@example.com")
+    waiting = three_uploads(home, monkeypatch, "acct-1")
+    assert jobs_left() == 3 and staged_rows() == 12
+
+    request = app.create_account_deletion_request("acct-1", int(customer["id"]))
+    app.review_account_deletion_request(int(request["id"]), int(staff["id"]), "approve", "Verified.")
+    result = app.execute_account_data_deletion(int(request["id"]), int(staff["id"]))
+
+    assert result["deleted_counts"]["import_jobs"] == 3
+    assert jobs_left() == 0 and staged_rows() == 0 and uploads_on_disk(tmp_path) == []
+    with app.get_db_connection() as conn:
+        assert int(conn.execute("SELECT COUNT(*) AS n FROM interval_readings").fetchone()["n"]) == 0
+    # A process still working on a deleted home's upload finds nothing and stops, without an error.
+    assert history_import.advance(app, waiting) == (None, False)
+    assert history_import.run_to_end(app, waiting) is None
