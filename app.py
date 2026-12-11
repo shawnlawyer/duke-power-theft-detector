@@ -9488,7 +9488,14 @@ def reseal_all_secrets() -> dict[str, int]:
 
 
 def staff_mfa_required() -> bool:
-    return (os.getenv("POWER_STAFF_MFA_REQUIRED") or "false").strip().lower() in {"1", "true", "yes"}
+    """Team members and commission reviewers must use an authenticator app.
+
+    On a production server this cannot be switched off. Anywhere else it is on unless
+    POWER_STAFF_MFA_REQUIRED says false, so a development copy or a test can run without one.
+    """
+    if is_production_environment():
+        return True
+    return (os.getenv("POWER_STAFF_MFA_REQUIRED") or "true").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def normalize_mfa_code(value: str | None) -> str:
