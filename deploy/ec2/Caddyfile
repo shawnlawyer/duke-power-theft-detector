@@ -1,3 +1,10 @@
 homeenergywatch.com, www.homeenergywatch.com, app.homeenergywatch.com {
+    # Stylesheets, scripts and other text under /static are sent compressed. They are the same
+    # for everyone and carry nothing private. Pages and data are left as they are: they carry
+    # a form token next to text taken from the address, and compressing that mix is a separate
+    # decision.
+    @static path /static/*
+    encode @static zstd gzip
+
     reverse_proxy 127.0.0.1:8000
 }
