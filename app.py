@@ -18448,6 +18448,7 @@ def create_web_app() -> Flask:
             "staff_mfa_recovery_codes.html",
             page_title="Recovery Codes",
             recovery_codes=result["recovery_codes"],
+            replaced=True,
         )
 
     @app.post("/staff/security/mfa/disable")

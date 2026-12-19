@@ -43,20 +43,23 @@
       {% elif staff_user.mfa_enabled %}
         <div class="metric-stack">
           <div class="metric-line">
-            <span>Unused recovery codes</span>
+            <span>Recovery codes remaining</span>
             <strong>{{ recovery_code_count }}</strong>
           </div>
         </div>
+        <p class="plain-note">These backup codes let you sign in if you cannot use your authenticator app. Each code works once.</p>
 
         <form class="account-form security-form" action="{{ url_for('staff_mfa_recovery_codes') }}" method="post">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-          <h3>Replace recovery codes</h3>
-          <p class="plain-note">The old recovery codes will stop working immediately.</p>
+          <h3>Replace your recovery codes</h3>
+          <p class="plain-note">Only use this form if you want a new set of recovery codes. If you already saved your codes, you do not need to do anything here.</p>
           <label>
-            <span>Authenticator or recovery code</span>
-            <input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required maxlength="32">
+            <span>Code to confirm it's you</span>
+            <input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required maxlength="32" aria-describedby="replace-codes-help replace-codes-notice">
           </label>
-          <button type="submit">Create new recovery codes</button>
+          <p class="plain-note" id="replace-codes-help">Enter the current six-digit code from your authenticator app, or one unused recovery code from the set you saved earlier.</p>
+          <p class="plain-note" id="replace-codes-notice">Replacing your codes immediately stops all your old recovery codes from working. Save the new set somewhere secure.</p>
+          <button type="submit">Replace recovery codes</button>
         </form>
 
         {% if not mfa_required %}

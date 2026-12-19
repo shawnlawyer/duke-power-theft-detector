@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pyotp
 import pytest
+from lxml import html as lxml_html
 
 import app
 from test_access_control import COMMISSION_EMAIL
@@ -134,3 +135,97 @@ def test_customers_are_not_asked_for_one(site):
     answer = email_token_sign_in(site, OWNER)
     assert answer.status_code == 302 and "/staff" not in answer.headers["Location"]
     assert site.get("/customer").status_code == 200
+
+
+# ---------------------------------------------------------------------------------------------
+# Replacing recovery codes: optional, and clear about what to type.
+# ---------------------------------------------------------------------------------------------
+
+
+def later(monkeypatch, seconds):
+    real = app.time.time
+    monkeypatch.setattr(app.time, "time", lambda: real() + seconds)
+    return real() + seconds
+
+
+def first_codes(client):
+    """Set up the authenticator and return (secret, the recovery codes shown once)."""
+    assert client.post("/staff/security/mfa/start").status_code == 302
+    page = client.get("/staff/security").get_data(as_text=True)
+    secret = re.search(r'<code class="mfa-secret">([A-Z2-7 ]+)</code>', page).group(1).replace(" ", "")
+    done = client.post("/staff/security/mfa/confirm", data={"code": pyotp.TOTP(secret).now()})
+    return secret, [code.text_content() for code in lxml_html.fromstring(done.data).xpath('//*[@class="recovery-code-grid"]/code')]
+
+
+def test_the_replacement_form_says_it_is_optional_and_what_to_type(site):
+    email_token_sign_in(site, STAFF)
+    first_codes(site)
+    document = lxml_html.fromstring(site.get("/staff/security").data)
+    text = re.sub(r"\s+", " ", document.xpath("string(//main)"))
+
+    count = document.xpath('//*[@class="metric-line"][span="Recovery codes remaining"]/strong')
+    assert len(count) == 1 and int(count[0].text_content()) == app.MFA_RECOVERY_CODE_COUNT
+    assert "These backup codes let you sign in if you cannot use your authenticator app. Each code works once." in text
+
+    form = document.xpath('//form[contains(@action, "/staff/security/mfa/recovery-codes")]')[0]
+    assert form.xpath("string(h3)") == "Replace your recovery codes"
+    words = re.sub(r"\s+", " ", form.text_content())
+    assert "Only use this form if you want a new set of recovery codes. If you already saved your codes, you do not need to do anything here." in words
+    field = form.xpath('.//input[@name="code"]')[0]
+    assert field.getparent().xpath("string(span)") == "Code to confirm it\'s you"
+    # The help and the warning sit beside the field, stay there while typing, and are read out with it.
+    described = [document.get_element_by_id(name) for name in field.get("aria-describedby").split()]
+    assert [re.sub(r"\s+", " ", note.text_content()).strip() for note in described] == [
+        "Enter the current six-digit code from your authenticator app, or one unused recovery code from the set you saved earlier.",
+        "Replacing your codes immediately stops all your old recovery codes from working. Save the new set somewhere secure.",
+    ]
+    assert all(note.getparent() is form for note in described) and field.get("placeholder") is None
+    assert form.xpath("string(.//button)") == "Replace recovery codes"
+    # What the field accepts and how the form is sent are as before.
+    assert (field.get("required"), field.get("maxlength"), field.get("autocomplete")) == ("", "32", "one-time-code")
+    assert form.get("method") == "post" and form.xpath('.//input[@name="_csrf_token"]')
+    for gone in ("Unused recovery codes", "Create new recovery codes", "Authenticator or recovery code"):
+        assert gone not in text, gone                          # The one other use of that label is on the turn-off form, hidden here.
+
+
+@pytest.mark.parametrize("confirm_with", ["authenticator", "recovery"])
+def test_either_kind_of_code_replaces_the_set_and_the_old_ones_stop_working(site, monkeypatch, confirm_with):
+    email_token_sign_in(site, STAFF)
+    secret, old = first_codes(site)
+    assert len(old) == app.MFA_RECOVERY_CODE_COUNT
+    moment = later(monkeypatch, 30)                              # A fresh authenticator code, as a person would have.
+    typed = pyotp.TOTP(secret).at(moment) if confirm_with == "authenticator" else old[0]
+
+    answer = site.post("/staff/security/mfa/recovery-codes", data={"code": typed})
+    assert answer.status_code == 200
+    document = lxml_html.fromstring(answer.data)
+    new = [code.text_content() for code in document.xpath('//*[@class="recovery-code-grid"]/code')]
+    words = re.sub(r"\s+", " ", document.xpath("string(//main)"))
+    assert "Save your new recovery codes." in words and "These replace your old codes, which no longer work." in words
+    assert "This is the only time the full codes are shown." in words
+    assert len(new) == app.MFA_RECOVERY_CODE_COUNT and not set(new) & set(old)
+
+    with app.get_db_connection() as conn:
+        staff_id = int(conn.execute("SELECT id FROM staff_users WHERE email = ?", (STAFF,)).fetchone()["id"])
+    assert app.count_staff_mfa_recovery_codes(staff_id) == app.MFA_RECOVERY_CODE_COUNT
+    assert all(app.verify_staff_mfa_code(staff_id, code) is None for code in old[1:3])           # Old codes are dead.
+    assert app.verify_staff_mfa_code(staff_id, new[0]) == "recovery_code"                        # New ones work.
+
+
+def test_a_wrong_code_replaces_nothing(site):
+    email_token_sign_in(site, STAFF)
+    _secret, old = first_codes(site)
+    answer = site.post("/staff/security/mfa/recovery-codes", data={"code": "not-a-code"})
+    assert answer.status_code == 302 and answer.headers["Location"].endswith("/staff/security")
+    with app.get_db_connection() as conn:
+        staff_id = int(conn.execute("SELECT id FROM staff_users WHERE email = ?", (STAFF,)).fetchone()["id"])
+    assert app.verify_staff_mfa_code(staff_id, old[1]) == "recovery_code"
+
+
+def test_first_setup_still_says_keep_these_codes(site):
+    email_token_sign_in(site, STAFF)
+    assert site.post("/staff/security/mfa/start").status_code == 302
+    page = site.get("/staff/security").get_data(as_text=True)
+    secret = re.search(r'<code class="mfa-secret">([A-Z2-7 ]+)</code>', page).group(1).replace(" ", "")
+    done = site.post("/staff/security/mfa/confirm", data={"code": pyotp.TOTP(secret).now()}).get_data(as_text=True)
+    assert "Keep these recovery codes." in done and "Save your new recovery codes." not in done

@@ -6,8 +6,13 @@
       <div class="section-header">
         <div>
           <p class="section-kicker">Account recovery</p>
-          <h2>Keep these recovery codes.</h2>
-          <p class="plain-note">Each code works once when your authenticator is unavailable. This is the only time the full codes are shown.</p>
+          {% if replaced %}
+            <h2>Save your new recovery codes.</h2>
+            <p class="plain-note">These replace your old codes, which no longer work. Each code works once when you cannot use your authenticator app. This is the only time the full codes are shown.</p>
+          {% else %}
+            <h2>Keep these recovery codes.</h2>
+            <p class="plain-note">Each code works once when your authenticator is unavailable. This is the only time the full codes are shown.</p>
+          {% endif %}
         </div>
       </div>
       <div class="recovery-code-grid" aria-label="Recovery codes">
