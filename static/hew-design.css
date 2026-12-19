@@ -2105,3 +2105,11 @@ body.hew-app {
   .hew-app .security-report .report-actions { display: none !important; }
   .hew-app .security-report .section-block { break-inside: avoid; box-shadow: none; border: 0; }
 }
+
+/* Rows per page, Previous and Next above a table that is sent a page at a time. */
+.hew-app .table-paging { flex-wrap: wrap; row-gap: 8px; }
+.hew-app .table-rows { display: flex; align-items: center; gap: 8px; margin: 0; }
+.hew-app .table-rows .sort-field select { min-width: 84px; }
+.hew-app .table-rows [data-auto-submit-button][hidden] { display: none !important; }
+.hew-app .table-paging .is-disabled { opacity: 0.45; cursor: default; pointer-events: none; }
+.hew-app a.filter-chip { text-decoration: none; }

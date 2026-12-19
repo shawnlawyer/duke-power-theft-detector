@@ -70,6 +70,7 @@ from werkzeug.utils import secure_filename
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
 import alert_rules
+import analysis_cache
 import breaker_box
 import commission_directory
 import commission_review
@@ -89,6 +90,7 @@ import period_reports
 import provider_status
 import signup_recovery
 import submit_guard
+import table_pages
 import usage_alerts
 import weather_noaa
 import audit_repair
@@ -13600,6 +13602,28 @@ def analyze_history_store(
     night_multiplier: float = DEFAULT_NIGHT_MULTIPLIER,
     baseline_date: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, float | None, list[dict[str, object]]]:
+    """A home's readings, its days, its baseline and its flagged readings.
+
+    Worked out once and reused while the home's readings and these rules stay the same
+    (see analysis_cache). Each caller gets its own copy.
+    """
+    return analysis_cache.analyse(
+        sys.modules[__name__],
+        lambda: analyze_history_store_now(account_number, tz_name, night_start_str, night_end_str, min_night_kw, night_multiplier, baseline_date),
+        account_number, tz_name, night_start_str, night_end_str, min_night_kw, night_multiplier, baseline_date,
+    )
+
+
+def analyze_history_store_now(
+    account_number: str | None = None,
+    tz_name: str = DEFAULT_TZ,
+    night_start_str: str = DEFAULT_NIGHT_START,
+    night_end_str: str = DEFAULT_NIGHT_END,
+    min_night_kw: float = DEFAULT_MIN_NIGHT_KW,
+    night_multiplier: float = DEFAULT_NIGHT_MULTIPLIER,
+    baseline_date: str | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, float | None, list[dict[str, object]]]:
+    """The same, read from the database and worked out now."""
     df = load_intervals_from_db(account_number=account_number, tz_name=tz_name)
     if df.empty:
         empty_summary = pd.DataFrame(
@@ -15435,7 +15459,32 @@ def create_web_app() -> Flask:
             return redirect(url_for("staff_security"))
         return None
 
+    def account_to_open_by_default() -> str | None:
+        """The home a signed-in person lands on when an address does not name one."""
+        staff_user = current_staff_user()
+        if staff_user is not None:
+            if get_staff_commission_access(int(staff_user["id"])) is not None:
+                allowed = list_commission_accounts(int(staff_user["id"]))
+                return str(allowed[0]["account_number"]) if allowed else None
+            return choose_staff_account_number(None)
+        customer_user = current_customer_user()
+        if customer_user is not None:
+            return choose_customer_account_number(str(customer_user["email"]), None)
+        return None
+
     def require_account_actor(account_number: str | None, api: bool = False, write: bool = False):
+        # A page opened without naming a home goes to the home this person would land on anyway,
+        # with the account in the address. The request that follows is checked exactly like any
+        # other, so this opens nothing that naming the account would not. Only pages are sent on:
+        # never data requests, and never anything that changes something.
+        if (
+            not api and not write and request.method == "GET" and request.endpoint
+            and not normalize_account_number(account_number) and not normalize_account_number(request.args.get("account_number"))
+        ):
+            chosen = account_to_open_by_default()
+            if chosen:
+                values = {**request.args.to_dict(flat=False), **(request.view_args or {}), "account_number": chosen}
+                return redirect(url_for(request.endpoint, **values))
         staff_user = current_staff_user()
         if staff_user is not None:
             commission_access = get_staff_commission_access(int(staff_user["id"]))
@@ -16506,6 +16555,11 @@ def create_web_app() -> Flask:
             "max_upload_mb": MAX_UPLOAD_BYTES // (1024 * 1024),
             "today_iso": ddate.today().isoformat(),
             "explained_days": lambda account: set(day_insight.labels_by_date(sys.modules[__name__], account)) if account and account.get("id") else set(),
+            "day_table": table_pages.days,
+            "spike_table": lambda analysis, args: table_pages.spikes(sys.modules[__name__], analysis, args),
+            "table_link": table_pages.link,
+            "table_sort_link": table_pages.sort_link,
+            "table_aria_sort": table_pages.aria_sort,
             "app_base_url": build_public_base_url(),
             "marketing_base_url": build_marketing_base_url(),
             "request_on_marketing_host": is_marketing_host(current_request_host()),

@@ -53,7 +53,7 @@ def page(tmp_path, monkeypatch, path):
 def sortable_headings(html, attribute):
     """(sort key, heading text, aria-sort) for each column heading that sorts its table."""
     return [(key, text, state) for state, key, text in re.findall(
-        rf'<th[^>]*aria-sort="(\w+)"><button type="button" class="sort-header" data-{attribute}="([\w_]+)">([^<]+)</button></th>', html)]
+        rf'<th[^>]*aria-sort="(\w+)"><a class="sort-header" data-{attribute}="([\w_]+)" href="[^"]+">([^<]+)</a></th>', html)]
 
 
 def test_the_day_table_is_newest_first_and_sorts_from_its_headings(tmp_path, monkeypatch):
@@ -75,13 +75,16 @@ def test_flagged_jumps_are_newest_first_by_the_moment_they_happened(tmp_path, mo
         ("previous_kw", "From kW", "none"), ("timestamp", "To", "descending"), ("kw", "To kW", "none"),
         ("delta_kw", "Change", "none"), ("excess_kw", "Above normal", "none")]
     assert 'id="spike-sort"' not in html
-    data = app.json.loads(re.search(r'<script id="spike-interval-data" type="application/json">(.*?)</script>', html, re.S).group(1))
+    # The page no longer carries every jump as data. The order is decided on the server.
+    assert "spike-interval-data" not in html
+    _account, analysis = app.build_account_view("acct-1", app.alert_rules.for_account(app, "acct-1"))
+    data = app.table_pages.spikes(app, analysis, {"rows": "all"})["rows"]
     moments = [pd.Timestamp(event["timestamp"]).timestamp() for event in data]
     assert len(moments) >= len(DAYS) and moments == sorted(moments, reverse=True)
     # The clock-change night has 1:30 a.m. twice: daylight time first, then standard time an hour later.
     night = [event["timestamp"] for event in data if event["date"] == "2024-11-03"]
     assert night == ["2024-11-03T01:30:00-05:00", "2024-11-03T01:30:00-04:00"]
-    # The first page of the table is the same order as the data behind it.
+    # The table on the page is in that same order.
     assert html.index("Nov 04, 2024") < html.index("Nov 02, 2024") < html.index("Feb 10, 2024") < html.index("Dec 31, 2023")
 
 
@@ -186,6 +189,7 @@ def test_the_jumps_table_and_question_box_work_on_pages_without_the_day_inspecto
     table on Alerts and the question box on Ask without their controls."""
     script = (app.STATIC_DIR / "app.js").read_text()
     setup = script[script.index('const root = document.getElementById("day-detail-root");'):]
-    before_wiring = setup[:setup.index("spikeSortButtons.forEach")]
+    # The jumps table is now links from the server and needs no script at all; the question box still does.
+    before_wiring = setup[:setup.index("if (loadTestInterval) {")]
     assert not re.search(r"if \(!root\) \{\s*return;", before_wiring)
     assert "if (root) {\n    renderDetail(initialDetail);" in script and "root?.dataset.accountNumber" in script

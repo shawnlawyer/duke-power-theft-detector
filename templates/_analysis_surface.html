@@ -204,6 +204,10 @@
       {% endif %}
 
       {% if view == 'days' %}
+      {# One page of days is sent, chosen from the address (table_pages.days). Sorting, filtering and
+         paging are links, so they work with scripts off and the page stays small however long the history is. #}
+      {% set table = day_table(analysis, request.args) %}
+      {% set number = analysis.account.account_number %}
       <section class="section-block day-browser" id="day-explorer">
         <div class="section-header">
           <div>
@@ -215,43 +219,29 @@
 
         <div class="table-toolbar">
           <div class="filter-chip-row">
-            <button type="button" class="filter-chip active" data-day-filter="all">All</button>
-            <button type="button" class="filter-chip" data-day-filter="flagged">Flagged</button>
-            <button type="button" class="filter-chip" data-day-filter="notes">With notes</button>
-            <button type="button" class="filter-chip" data-day-filter="quiet">Unflagged</button>
+            {% for key, label in table.filters %}
+              <a class="filter-chip{% if table.show == key %} active{% endif %}" data-day-filter="{{ key }}"{% if table.show == key %} aria-current="true"{% endif %} href="{{ table_link(days_endpoint, number, table, show=key, page=1) }}">{{ label }}</a>
+            {% endfor %}
           </div>
+          {% with endpoint = days_endpoint %}{% include "_table_paging.html" %}{% endwith %}
         </div>
 
         <div class="table-wrap day-browser-table">
           <table>
             <thead>
               <tr>
-                {# Click a heading to sort by it; click again to reverse. The page opens newest day first. #}
-                <th aria-sort="descending"><button type="button" class="sort-header" data-day-sort="date">Day</button></th>
-                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="total">kWh</button></th>
-                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="night">Night kW</button></th>
-                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="peak">Peak kW</button></th>
-                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="alerts">Alerts</button></th>
-                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="noteCount">Notes</button></th>
-                <th class="num" aria-sort="none"><button type="button" class="sort-header" data-day-sort="severity">Flag</button></th>
+                {% for key, label, numeric in table.columns %}
+                  <th{% if numeric %} class="num"{% endif %} aria-sort="{{ table_aria_sort(table, key) }}"><a class="sort-header" data-day-sort="{{ key }}" href="{{ table_sort_link(days_endpoint, number, table, key) }}">{{ label }}</a></th>
+                {% endfor %}
               </tr>
             </thead>
             {% set explained = explained_days(analysis.account) %}
             <tbody data-day-table-body>
-              {% for row in analysis.summary_rows|reverse %}
-                <tr
-                  class="day-row {% if row.date == analysis.focus_date %}active{% endif %}"
-                  data-date="{{ row.date }}"
-                  data-total="{{ row.total_kwh }}"
-                  data-night="{{ row.night_avg_kw if row.night_avg_kw is not none else -1 }}"
-                  data-peak="{{ row.max_kw }}"
-                  data-alerts="{{ row.alert_count }}"
-                  data-note-count="{{ row.note_count }}"
-                  data-suspicious="{{ 1 if row.suspicious else 0 }}"
-                  data-severity="{{ row.severity_score if row.severity_score is defined else 0 }}"
-                >
+              {% for row in table.rows %}
+                <tr class="day-row {% if row.date == analysis.focus_date %}active{% endif %}" data-date="{{ row.date }}">
                   <td class="day-date-cell">
-                    <a class="day-select" data-day-report href="{{ url_for('day_report_page', account_number=analysis.account.account_number, date=row.date) }}">{{ row.date }}</a>
+                    {# A day's report is stepped through in the order this table is in. #}
+                    <a class="day-select" data-day-report href="{{ url_for('day_report_page', account_number=number, date=row.date, sort=table.sort, dir=table.dir) }}">{{ row.date }}</a>
                     {% if row.reasons %}<div class="day-row-meta">{{ row.reasons }}</div>{% endif %}
                   </td>
                   <td class="num"><span class="day-metric">{{ row.total_kwh }}</span></td>
@@ -278,6 +268,8 @@
                     {% if row.date in explained %}<span class="pill secondary">Explained</span>{% elif row.suspicious %}<span class="pill warning">Unknown</span>{% endif %}
                   </td>
                 </tr>
+              {% else %}
+                <tr><td colspan="{{ table.columns|length }}"><div class="empty-note">No days match this choice.</div></td></tr>
               {% endfor %}
             </tbody>
           </table>
@@ -287,9 +279,10 @@
       {% endif %}
 
       {% if view == 'spikes' %}
-      <section class="section-block">
-        {% set spike_events = analysis.spike_intervals|default(analysis.alert_events|selectattr("is_spike")|list) %}
-        {% set initial_spike_count = 25 if spike_events|length > 25 else spike_events|length %}
+      {# One page of jumps is sent, chosen from the address (table_pages.spikes). #}
+      {% set table = spike_table(analysis, request.args) %}
+      {% set number = analysis.account.account_number %}
+      <section class="section-block" id="spike-intervals">
         <div class="section-header">
           <div>
             <h2>Interval-level jumps</h2>
@@ -297,41 +290,28 @@
           </div>
         </div>
 
-        <div class="table-toolbar spike-interval-toolbar" data-spike-controls{% if not spike_events %} hidden{% endif %}>
-          <label class="sort-field">
-            <span>Rows</span>
-            <select id="spike-page-size">
-              <option value="25">25</option>
-              <option value="50">50</option>
-              <option value="100">100</option>
-              <option value="all">All</option>
-            </select>
-          </label>
-          <div class="pagination-row spike-pagination" aria-live="polite">
-            <button type="button" class="button-secondary button-small" id="spike-prev" disabled>Previous</button>
-            <span id="spike-status">{% if spike_events %}1-{{ initial_spike_count }} of {{ spike_events|length }} jump{% if spike_events|length != 1 %}s{% endif %}{% else %}No jumps{% endif %}</span>
-            <button type="button" class="button-secondary button-small" id="spike-next"{% if spike_events|length <= 25 %} disabled{% endif %}>Next</button>
-          </div>
+        <div class="table-toolbar spike-interval-toolbar" data-spike-controls{% if not table.every %} hidden{% endif %}>
+          {% with endpoint = spikes_endpoint %}{% include "_table_paging.html" %}{% endwith %}
         </div>
 
         <div class="table-wrap spike-table-wrap">
-          {% if spike_events %}
+          {% if table.every %}
             <table class="spike-table">
               <thead>
                 <tr>
-                  <th>From</th>
-                  <th class="num" aria-sort="none"><button type="button" class="sort-header" data-spike-sort="previous_kw">From kW</button></th>
-                  <th aria-sort="descending"><button type="button" class="sort-header" data-spike-sort="timestamp">To</button></th>
-                  <th class="num" aria-sort="none"><button type="button" class="sort-header" data-spike-sort="kw">To kW</button></th>
-                  <th class="num" aria-sort="none"><button type="button" class="sort-header" data-spike-sort="delta_kw">Change</button></th>
-                  <th class="num" aria-sort="none"><button type="button" class="sort-header" data-spike-sort="excess_kw">Above normal</button></th>
-                  <th>Result</th>
+                  {% for key, label, numeric in table.columns %}
+                    {% if key %}
+                      <th{% if numeric %} class="num"{% endif %} aria-sort="{{ table_aria_sort(table, key) }}"><a class="sort-header" data-spike-sort="{{ key }}" href="{{ table_sort_link(spikes_endpoint, number, table, key) }}">{{ label }}</a></th>
+                    {% else %}
+                      <th>{{ label }}</th>
+                    {% endif %}
+                  {% endfor %}
                 </tr>
               </thead>
               <tbody id="spike-table-body">
-                {% for event in spike_events[:25] %}
+                {% for event in table.rows %}
                   <tr>
-                    <td>{{ event.previous_timestamp_full or "Earlier interval" }}</td>
+                    <td>{{ event.previous_timestamp_full or event.previous_timestamp_label or "Earlier interval" }}</td>
                     <td class="num">{{ event.previous_kw if event.previous_kw is not none else "n/a" }}{% if event.previous_kw is not none %} kW{% endif %}</td>
                     <td>{{ event.timestamp_label or event.timestamp }}</td>
                     <td class="num">{{ event.kw }} kW</td>
@@ -346,9 +326,9 @@
             <div class="empty-note">No interval jump stood out on this history with the current rules.</div>
           {% endif %}
         </div>
-        <script id="spike-interval-data" type="application/json">{{ spike_events|tojson }}</script>
       </section>
       {% endif %}
+
 
     </div>
 

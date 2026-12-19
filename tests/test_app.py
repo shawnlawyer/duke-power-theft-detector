@@ -5706,11 +5706,12 @@ def test_spike_table_renders_from_and_to_readings(tmp_path, monkeypatch):
     assert b"To kW" in response.data
     assert b"Above normal" in response.data
     # Sorting is by clicking the column headings, which replaced the Sort list.
-    assert b'data-spike-sort="delta_kw">Change</button>' in response.data
-    assert b'data-spike-sort="kw">To kW</button>' in response.data
-    assert b'data-spike-sort="excess_kw">Above normal</button>' in response.data
-    assert b"id=\"spike-next\"" in response.data
-    assert b"id=\"spike-interval-data\"" in response.data
+    assert b'data-spike-sort="delta_kw" href="/alerts?account_number=acct-1&amp;sort=delta_kw&amp;dir=desc#spike-intervals">Change</a>' in response.data
+    assert b'data-spike-sort="kw" href="/alerts?account_number=acct-1&amp;sort=kw&amp;dir=desc#spike-intervals">To kW</a>' in response.data
+    assert b'data-spike-sort="excess_kw" href="/alerts?account_number=acct-1&amp;sort=excess_kw&amp;dir=desc#spike-intervals">Above normal</a>' in response.data
+    # Paging is by links from the server, and the page no longer carries every jump as data.
+    assert b'<span class="button-secondary button-small is-disabled" aria-disabled="true">Next</span>' in response.data
+    assert b"spike-interval-data" not in response.data
     assert b"12:15 a.m." in response.data
     assert b"12:30 a.m." in response.data
     assert b"1.32 kW" in response.data
