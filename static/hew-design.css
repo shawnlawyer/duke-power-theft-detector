@@ -1961,9 +1961,14 @@ body.hew-app {
 .hew-app .hourly-columns { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 5px; margin: 0; padding: 0; list-style: none; }
 .hew-app .hourly-column { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 200px 24px; min-width: 0; padding: 0; }
 .hew-app .hourly-column-track { display: flex; align-items: flex-end; justify-content: center; height: 200px; border-bottom: 1px solid var(--hew-line); }
-.hew-app .hourly-column-bar { display: block; width: 100%; max-width: 25px; border-radius: 4px 4px 0 0; background: var(--hew-teal-400); }
-.hew-app .hourly-column.overnight .hourly-column-bar { background: var(--hew-amber-500); }
-.hew-app .hourly-column.zero .hourly-column-bar { height: 2px !important; border-radius: 0; }
+/* A bar is an SVG the full height of the track; the rectangle inside it carries the reading as geometry.
+   No bar is sized with a style attribute, which the site's security policy would discard. */
+.hew-app .hourly-column-bar { display: block; width: 100%; max-width: 25px; }
+.hew-app svg.hourly-column-bar { height: 100%; overflow: hidden; }
+.hew-app .hourly-column-bar rect { fill: var(--hew-teal-400); }
+.hew-app .hourly-column.overnight .hourly-column-bar rect { fill: var(--hew-amber-500); }
+.hew-app .hourly-column.zero .hourly-column-bar { height: 2px; background: var(--hew-teal-400); }
+.hew-app .hourly-column.zero.overnight .hourly-column-bar { background: var(--hew-amber-500); }
 .hew-app .hourly-missing-mark { color: var(--hew-ink-3); font-size: .85rem; line-height: 1.2; }
 .hew-app .hourly-time { padding-top: 8px; text-align: center; white-space: nowrap; font-size: .66rem; color: var(--hew-ink-2); font-variant-numeric: tabular-nums; }
 .hew-app .hourly-chart-note { margin: 8px 0 0 46px; color: var(--hew-ink-3); font-size: .75rem; }
@@ -1976,7 +1981,6 @@ body.hew-app {
   .hew-app .hourly-columns { gap: 3px; }
   .hew-app .hourly-time:not(.major) { visibility: hidden; }
   .hew-app .hourly-time.major { font-size: .65rem; }
-  .hew-app .hourly-column-bar { border-radius: 2px 2px 0 0; }
   .hew-app .hourly-value-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 }
 
@@ -2093,3 +2097,11 @@ body.hew-app {
 .hew-app .usage-editor > summary { cursor: pointer; width: fit-content; color: var(--hew-forest-600); font-weight: 600; font-size: 0.85rem; }
 .hew-app .usage-editor form { margin-top: 8px; padding: 12px; border: 1px solid var(--hew-line); border-radius: var(--hew-radius); background: var(--hew-surface); }
 .hew-app .usage-editor .usage-fields { margin: 0 0 10px; grid-template-columns: minmax(0, 1fr); }
+
+/* Text typed with line breaks that should be kept as typed. */
+.hew-app .preserve-lines { white-space: pre-wrap; }
+@media print {
+  .hew-app .security-report { display: block; }
+  .hew-app .security-report .report-actions { display: none !important; }
+  .hew-app .security-report .section-block { break-inside: avoid; box-shadow: none; border: 0; }
+}
