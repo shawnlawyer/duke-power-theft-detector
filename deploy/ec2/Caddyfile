@@ -1,3 +1,28 @@
+{
+    # Cloudflare. When the site is behind it, every connection comes from one of Cloudflare's
+    # addresses and the visitor's own address arrives in the CF-Connecting-IP header. Only
+    # connections from the ranges below are believed about that. Anyone else who sends the
+    # header is ignored, so reaching the server directly gains nothing. With Cloudflare not in
+    # front, nothing connects from these ranges and this block has no effect.
+    #
+    # The ranges are Cloudflare's published list (https://www.cloudflare.com/ips/), copied on
+    # December 18, 2026. Cloudflare changes it rarely; tests/test_front_door.py holds the same
+    # list, so a change here is deliberate. X-Forwarded-For is not used to find the visitor: a
+    # visitor can put anything in it and Cloudflare passes that along.
+    servers {
+        trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+        client_ip_headers CF-Connecting-IP
+
+        # No request may take longer than this to arrive. Uploads are held here until they are
+        # complete, so without a limit a connection that sends a little and then stalls would
+        # keep its share of memory for as long as it liked. A 100 MB file needs a connection
+        # of about 1 megabit a second to arrive in time.
+        timeouts {
+            read_body 15m
+        }
+    }
+}
+
 homeenergywatch.com, www.homeenergywatch.com, app.homeenergywatch.com {
     # Requests that only scanners and bots make are dropped here, before they reach the app.
     # The connection is closed with no reply, so a probe learns nothing and costs the app nothing.
@@ -14,12 +39,32 @@ homeenergywatch.com, www.homeenergywatch.com, app.homeenergywatch.com {
     @probe_panels path /wp-* /wordpress* /xmlrpc* /phpmyadmin* /pma/* /myadmin* /cgi-bin/* /vendor/* /actuator* /solr/* /HNAP1* /boaform* /owa/* /autodiscover/* /ecp/* /telescope* /_ignition* /server-status* /server-info*
     abort @probe_panels
 
-    # Stylesheets, scripts and other text under /static are sent compressed. They are the same
-    # for everyone and carry nothing private. Pages and data are left as they are: they carry
-    # a form token next to text taken from the address, and compressing that mix is a separate
-    # decision.
-    @static path /static/*
-    encode @static zstd gzip
+    # Pages, data and static text are sent compressed (images and other files that are already
+    # compressed are left alone, as are very small replies). Shawn decided this on December 18,
+    # 2026, knowing that pages carry a form token: the sign-in cookies are SameSite=Lax, which
+    # blocks the cross-site requests an attack on compressed pages (BREACH) depends on.
+    encode zstd gzip
 
-    reverse_proxy 127.0.0.1:8000
+    # Uploads of usage files. The whole file is taken in here first and then handed to the app
+    # in one piece. The app has two workers and stops any request at two minutes, so a large
+    # file on a slow connection would otherwise hold a worker and then be cut off. The size
+    # limit is a little above the app's own (POWER_MAX_UPLOAD_MB, 100 MB) so the app's message
+    # is the one people see; raise both together.
+    @uploads {
+        method POST
+        path /imports /analyze /api/analyze /compare
+    }
+    request_body @uploads {
+        max_size 110MB
+    }
+    reverse_proxy @uploads 127.0.0.1:8000 {
+        request_buffers 110MB
+        header_up X-Forwarded-For {client_ip}
+    }
+
+    # The app is told one address for the visitor: the one that connected, or the one Cloudflare
+    # vouches for when the connection came from Cloudflare.
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Forwarded-For {client_ip}
+    }
 }
