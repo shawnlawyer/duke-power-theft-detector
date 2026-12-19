@@ -12,6 +12,7 @@
       let timer = null;
       let activeRequest = null;
       const companySelect = form.querySelector('select[name="energy_company"]');
+      const companyChoice = form.querySelector("[data-utility-choice]");
 
       function chooseCompany(name) {
         if (!companySelect) {
@@ -28,11 +29,13 @@
 
       function showUtilityMatch(result) {
         const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+        if (companyChoice) companyChoice.open = !result.energy_company || candidates.filter(name => name !== result.energy_company).length > 0;
         const others = candidates.filter((name) => name !== result.energy_company);
         matchOutput.textContent = "";
         const lead = document.createElement("span");
         if (result.energy_company && !others.length) {
           lead.textContent = result.energy_company;
+          if (companyChoice && companySelect) companySelect.value = "";
         } else if (result.energy_company) {
           lead.textContent = `Most likely ${result.energy_company}. Other companies also serve parts of this area:`;
         } else {
@@ -90,10 +93,12 @@
             return;
           }
           matchOutput.textContent = error.message;
+          if (companyChoice) companyChoice.open = true;
         }
       }
 
       function scheduleLookup() {
+        if (companyChoice && companySelect) companySelect.value = "";
         window.clearTimeout(timer);
         timer = window.setTimeout(findUtility, 450);
       }
@@ -812,7 +817,7 @@
   }
 
   function notesForDate(date) {
-    return accountNotes.filter((note) => note.note_date === date);
+    return accountNotes.filter((note) => note.note_date && note.note_date <= date && (note.note_end_date || note.note_date) >= date);
   }
 
   function closeNotesModal() {
@@ -828,7 +833,7 @@
       return;
     }
     const notes = notesForDate(date);
-    noteModalTitle.textContent = `Notes for ${date}`;
+    noteModalTitle.textContent = `Notes for ${window.hewDates.date(date)}`;
     noteModalSubtitle.textContent = notes.length
       ? `${notes.length} note${notes.length === 1 ? "" : "s"} recorded for this day.`
       : "No saved notes for this day yet.";
@@ -838,8 +843,8 @@
             (note) => `
               <article class="modal-note-card">
                 <div class="modal-note-meta">
-                  <strong>${escapeHtml(note.note_date)}</strong>
-                  <span>${escapeHtml(note.author_label || "Homeowner")}${note.created_at ? ` · ${escapeHtml(String(note.created_at).replace("T", " "))}` : ""}</span>
+                  <strong>${escapeHtml(window.hewDates.date(note.note_date))}</strong>
+                  <span>${escapeHtml(note.author_label || "Homeowner")}${note.created_at ? ` · ${escapeHtml(window.hewDates.datetime(note.created_at))}` : ""}</span>
                 </div>
                 <div class="modal-note-body">${escapeHtml(note.body || "").replace(/\n/g, "<br>")}</div>
               </article>

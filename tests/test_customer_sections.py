@@ -132,7 +132,7 @@ def test_my_home_is_six_cards_each_leading_somewhere(home):
     assert "January 1st, 2024" in html and "Space heater in the garage overnight" in html
     for gone in ("readout-strip", "rule-strip", "dashboard-links", "What the current rules picked out", "All-on ceiling", "Source files", "Run at"):
         assert gone not in html, gone
-    assert html.count("day with a note") + html.count("days with a note") == 1
+    assert "<strong>1</strong> <span>note</span>" in html
     assert "A flag does not establish a cause, a fault or a billing error." in html
     assert "Finish setting up your home" in html and " of 5 done." in html
 
@@ -362,7 +362,7 @@ def test_the_homepage_preview_shows_what_my_home_shows(home):
             text = re.sub(r"[A-Z][a-z]+ \d{1,2}(st|nd|rd|th), \d{4}", "DATE", text)
             text = re.sub(r"\(?\d{1,2}:\d{2}(–\d{1,2}:\d{2})? [ap]\.m\.\)?", "TIME", text)
             text = re.sub(r"“.*?”", "NOTE", text)
-            said.append(re.sub(r"[+]?\d[\d,.]*", "N", text).replace("day with", "days with").replace("night →", "nights →").replace("jump →", "jumps →"))
+            said.append(re.sub(r"[+]?\d[\d,.]*", "N", text).replace("day with", "days with").replace("night →", "nights →").replace("jump →", "jumps →").replace("N note Latest", "N notes Latest"))
         return said
     sample = words(preview.xpath('.//div[contains(@class, "home-cards")]/section'))
     signed_in = words(real.xpath('//div[contains(@class, "home-cards")]/section'))
@@ -405,7 +405,7 @@ def test_the_privacy_notice_says_who_at_a_commission_can_read_a_home(home, monke
     for said in (
         "Approved reviewers at the public utility commission for the state your home is in can read your home's record.",
         "You are not asked to opt in, and a commission in another state cannot read your home's record.",
-        "A reviewer cannot change, upload, download, or delete anything.",
+        "A reviewer can add, edit or delete their own notes, but cannot edit or delete customer notes or change, upload, download or delete other account data.",
         "Home Energy Watch approves each reviewer before they can read any home.",
         "we record who they are, which commission they work for, what they opened, and when",
     ):
@@ -414,7 +414,7 @@ def test_the_privacy_notice_says_who_at_a_commission_can_read_a_home(home, monke
     for word in ("readings", "reports", "profile", "service address", "equipment", "breaker box", "notes", "rules", "map",
                  "sign-in", "email address", "people you gave access to", "billing"):
         assert word in text, word
-    assert len(commission_review.VISIBLE) == 5 and len(commission_review.HIDDEN) == 4      # A new line there needs a line here.
+    assert len(commission_review.VISIBLE) == 5 and len(commission_review.HIDDEN) == 5      # A new line there needs a line here.
     assert b"reviewers assigned to that electric account" not in page.data
     # The in-app notice no longer names a page customers do not have.
     notice = home.get("/commission-review", query_string=Q).get_data(as_text=True)

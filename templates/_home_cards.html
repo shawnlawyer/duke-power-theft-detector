@@ -39,12 +39,12 @@
 
   <section class="{{ card }}" aria-labelledby="home-notes">
     <{{ tag }} id="home-notes">Your notes</{{ tag }}>
-    <p class="home-figure"><strong>{{ home.note_days }}</strong> <span>day{{ "" if home.note_days == 1 else "s" }} with a note</span></p>
+    <p class="home-figure"><strong>{{ home.note_count|default(home.note_days) }}</strong> <span>note{{ "" if home.note_count|default(home.note_days) == 1 else "s" }}</span></p>
     {% if home.latest_note %}
       <p class="plain-note">Latest{% if home.latest_note.date %} &middot; {{ home.latest_note.date|long_date }}{% endif %}</p>
       <p>&ldquo;{{ home.latest_note.text }}&rdquo;</p>
     {% else %}
-      <p class="plain-note">Write down what was happening on a day, so it is there when you look back.</p>
+      <p class="plain-note">Keep track of repairs, outages, and changes at home.</p>
     {% endif %}
     {{ onward('customer_notes_page', "Read or add a note", {}, preview, number) }}
   </section>

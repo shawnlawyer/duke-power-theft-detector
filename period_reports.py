@@ -26,12 +26,8 @@ def bounds(period: str, day: date) -> tuple[date, date]:
 
 def label(period: str, start: date, end: date) -> str:
     if period == "week":
-        same_month = start.month == end.month
-        first = f"{start.strftime('%b')} {start.day}"
-        last = f"{end.day}, {end.year}" if same_month else f"{end.strftime('%b')} {end.day}, {end.year}"
-        if start.year != end.year:
-            first += f", {start.year}"
-        return f"{first} to {last}"
+        from display_dates import long_date
+        return f"{long_date(start)} to {long_date(end)}"
     if period == "month":
         return f"{start.strftime('%B')} {start.year}"
     return str(start.year)

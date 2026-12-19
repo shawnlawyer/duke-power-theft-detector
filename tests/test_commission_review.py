@@ -425,7 +425,7 @@ def test_a_reviewer_compares_only_homes_in_their_state(site):
     assert "basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/16/" in text
     assert re.search(r"1[23]0 ft", text) and "2 is north of 1" in text
     assert "24.0 kWh" in text and "72.0 kWh" in text                             # 1 kW and 3 kW for 24 hours.
-    assert "2024-04-01 to 2024-04-10" in text
+    assert "April 1st, 2024 to April 10th, 2024" in text
     assert "commission.homes_compared" in actions()
     assert "35.78" not in text and "-78.63" not in text                          # Pins, not coordinates.
 
@@ -443,7 +443,7 @@ def test_staff_and_households_get_the_same_page_for_the_homes_they_can_open(site
     page = household.get("/compare-homes", query_string={"account_number": "acct-mine", "home": ["acct-rental", "acct-stranger"]}).data.decode()
     assert "2 homes side by side" in page
     assert "Account acct-mine" in page and "Account acct-rental" in page and "acct-stranger" not in page
-    assert "2024-04-05 to 2024-04-10" in page, re.findall(r"Every home is measured[^.]*", page)   # The days both homes have.
+    assert "April 5th, 2024 to April 10th, 2024" in page, re.findall(r"Every home is measured[^.]*", page)   # The days both homes have.
     assert "Not on the map" in page and "Account acct-rental" in page.split("Not on the map")[1][:200]
     assert page.count('class="map-pin"') == 1
     assert household.get("/compare-homes", query_string={"account_number": "acct-stranger"}, follow_redirects=False).status_code in (302, 403, 404)

@@ -53,9 +53,9 @@
       <div class="section-header"><div><p class="section-kicker">This home</p><h2>How this home compares</h2></div></div>
       {% if own %}
         <div class="report-figures">
-          <article><span>Average day here</span><strong>{{ own.average_kwh }} kWh</strong><small>{{ own.days }} day{{ "" if own.days == 1 else "s" }}, {{ own.first }} to {{ own.last }}</small></article>
+          <article><span>Average day here</span><strong>{{ own.average_kwh }} kWh</strong><small>{{ own.days }} day{{ "" if own.days == 1 else "s" }}, {{ own.first|long_date }} to {{ own.last|long_date }}</small></article>
           <article><span>{{ here.label }}</span><strong>{{ here.daily_kwh }} kWh</strong><small>national average</small></article>
-          <article><span>Highest day here</span><strong>{{ own.highest_kwh }} kWh</strong><small><a class="inline-link" href="{{ url_for('day_report_page', account_number=account.account_number, date=own.highest_date) }}">{{ own.highest_date }}</a></small></article>
+          <article><span>Highest day here</span><strong>{{ own.highest_kwh }} kWh</strong><small><a class="inline-link" href="{{ url_for('day_report_page', account_number=account.account_number, date=own.highest_date) }}">{{ own.highest_date|long_date }}</a></small></article>
           <article><span>Lowest day here</span><strong>{{ own.lowest_kwh }} kWh</strong></article>
         </div>
         <p class="plain-note">This home's average day is {{ "%.1f"|format(own.average_kwh / here.daily_kwh) }} times the national figure beside it.</p>

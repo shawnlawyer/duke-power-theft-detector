@@ -82,7 +82,7 @@ def test_flagged_jumps_are_newest_first_by_the_moment_they_happened(tmp_path, mo
     night = [event["timestamp"] for event in data if event["date"] == "2024-11-03"]
     assert night == ["2024-11-03T01:30:00-05:00", "2024-11-03T01:30:00-04:00"]
     # The first page of the table is the same order as the data behind it.
-    assert html.index("Nov 04, 2024") < html.index("Nov 02, 2024") < html.index("Feb 10, 2024") < html.index("Dec 31, 2023")
+    assert html.index("November 4th, 2024") < html.index("November 2nd, 2024") < html.index("February 10th, 2024") < html.index("December 31st, 2023")
 
 
 def test_readings_are_put_in_order_by_moment_not_by_their_text():

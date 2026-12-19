@@ -73,6 +73,8 @@ import alert_rules
 import breaker_box
 import commission_directory
 import commission_review
+from display_dates import ordinal, long_date, long_datetime, clock_time
+import customer_notes
 import customer_sections
 import equipment_use
 import day_insight
@@ -1201,6 +1203,7 @@ def ensure_affiliate_tables(conn: DatabaseConnection) -> None:
     breaker_box.ensure_tables(sys.modules[__name__], conn)
     alert_rules.ensure_tables(sys.modules[__name__], conn)
     commission_review.ensure_tables(sys.modules[__name__], conn)
+    customer_notes.ensure_columns(sys.modules[__name__], conn)
     home_profile.ensure_columns(sys.modules[__name__], conn)
     history_import.ensure_tables(conn, table_columns)
     equipment_use.ensure_columns(sys.modules[__name__], conn)
@@ -3968,41 +3971,6 @@ def list_household_assistant_interactions(account_number: str | None = None) -> 
             (account["id"],),
         ).fetchall()
     return [dict(row) for row in rows]
-
-
-_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
-
-
-def ordinal(day: int) -> str:
-    """1st, 2nd, 3rd, 4th ... 11th, 12th, 13th ... 21st, 22nd, 23rd."""
-    if 10 <= day % 100 <= 20:
-        return f"{day}th"
-    return f"{day}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(day % 10, 'th') }"
-
-
-def long_date(value) -> str:
-    """A date as people say it: October 5th, 2026. Anything that is not a date is returned as it came."""
-    text = "" if value is None else str(value)
-    match = re.match(r"^(\d{4})-(\d{2})-(\d{2})", text)
-    if not match:
-        return text
-    year, month, day = (int(part) for part in match.groups())
-    if not 1 <= month <= 12 or not 1 <= day <= 31:
-        return text
-    return f"{_MONTHS[month - 1]} {ordinal(day)}, {year}"
-
-
-def clock_time(hour: int, minute: int) -> str:
-    return f"{(hour % 12) or 12}:{minute:02d} {'a.m.' if hour < 12 else 'p.m.'}"
-
-
-def long_datetime(value) -> str:
-    """October 5th, 2026 at 5:48 p.m. A value with no time of day comes back as the date alone."""
-    text = "" if value is None else str(value)
-    match = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})", text)
-    if not match:
-        return long_date(text)
-    return f"{long_date(match.group(1))} at {clock_time(int(match.group(2)), int(match.group(3)))}"
 
 
 def household_guide_enabled() -> bool:
@@ -8392,6 +8360,7 @@ def serialize_account_note_row(row: sqlite3.Row | None) -> dict[str, object] | N
         "id": int(mapping["id"]),
         "account_id": int(mapping["account_id"]),
         "note_date": mapping["note_date"],
+        "note_end_date": mapping.get("note_end_date"),
         "body": mapping["body"],
         "author_kind": mapping["author_kind"],
         "author_label": mapping.get("author_label") or "Homeowner",
@@ -8469,7 +8438,7 @@ def list_account_notes(
         account = get_or_create_account(conn, account_number)
         rows = conn.execute(
             """
-            SELECT id, account_id, note_date, body, author_kind, author_label,
+            SELECT id, account_id, note_date, note_end_date, body, author_kind, author_label,
                    customer_user_id, staff_user_id, created_at, updated_at
             FROM account_notes
             WHERE account_id = ?
@@ -8501,66 +8470,15 @@ def add_customer_account_note(
     customer_user: dict[str, object],
     note_date: str | None,
     body: str | None,
+    note_end_date: str | None = None,
 ) -> dict[str, object]:
-    normalized_note_date = clean_note_date(note_date)
-    normalized_body = clean_note_body(body)
-    timestamp = timestamp_now()
-    author_label = clean_optional_text(str(customer_user.get("full_name") or "")) or clean_optional_text(
-        str(customer_user.get("email") or "")
-    )
-    if not author_label:
-        author_label = "Homeowner"
-    with get_db_connection() as conn:
-        account = get_or_create_account(conn, account_number)
-        note_row = conn.execute(
-            """
-            INSERT INTO account_notes (
-                account_id, note_date, body, author_kind, author_label,
-                customer_user_id, staff_user_id, created_at, updated_at
-            )
-            VALUES (?, ?, ?, 'customer', ?, ?, NULL, ?, ?)
-            RETURNING id, account_id, note_date, body, author_kind, author_label,
-                      customer_user_id, staff_user_id, created_at, updated_at
-            """,
-            (
-                account["id"],
-                normalized_note_date,
-                normalized_body,
-                author_label,
-                int(customer_user["id"]),
-                timestamp,
-                timestamp,
-            ),
-        ).fetchone()
-    return serialize_account_note_row(note_row) or {}
+    return customer_notes.save(sys.modules[__name__], account_number,
+                               {"kind": "customer", "user": customer_user}, note_date, note_end_date, body)
 
 
-def delete_customer_account_note(
-    account_number: str | None,
-    note_id: int,
-    customer_user: dict[str, object],
-) -> dict[str, object]:
-    with get_db_connection() as conn:
-        account = get_or_create_account(conn, account_number)
-        note_row = conn.execute(
-            """
-            SELECT id, account_id, note_date, body, author_kind, author_label,
-                   customer_user_id, staff_user_id, created_at, updated_at
-            FROM account_notes
-            WHERE account_id = ? AND id = ?
-            """,
-            (account["id"], int(note_id)),
-        ).fetchone()
-        if note_row is None:
-            raise ValueError("That note could not be found.")
-        if int(note_row["customer_user_id"] or 0) != int(customer_user["id"]):
-            raise PermissionError("You can only delete notes you created.")
-        conn.execute(
-            "DELETE FROM account_notes WHERE account_id = ? AND id = ?",
-            (account["id"], int(note_id)),
-        )
-        conn.commit()
-    return serialize_account_note_row(note_row) or {}
+def delete_customer_account_note(account_number, note_id, customer_user):
+    return customer_notes.delete(sys.modules[__name__], account_number,
+                                 {"kind": "customer", "user": customer_user}, note_id)
 
 
 def delete_account_access_email(account_number: str | None, access_id: int) -> dict[str, object]:
@@ -13292,7 +13210,7 @@ def format_event_timestamp(value: str | pd.Timestamp | None) -> str:
 def format_date_label(value: ddate | None) -> str | None:
     if value is None:
         return None
-    return value.strftime("%b %d, %Y")
+    return long_date(value)
 
 
 def summarize_single_day(summary: pd.DataFrame, reading_date: ddate | None) -> dict[str, object] | None:
@@ -13373,13 +13291,7 @@ def find_top_jumps(df: pd.DataFrame, reading_date: ddate) -> list[dict[str, obje
 
 
 def build_note_date_index(account_notes: list[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
-    notes_by_date: dict[str, list[dict[str, object]]] = {}
-    for note in account_notes:
-        note_date = str(note.get("note_date") or "")
-        if not note_date:
-            continue
-        notes_by_date.setdefault(note_date, []).append(note)
-    return notes_by_date
+    return customer_notes.DateIndex(account_notes)
 
 
 def summarize_note_preview(note_body: str, limit: int = 96) -> str:
@@ -13654,7 +13566,7 @@ def analyze_history_range_comparison(
         period_summary, period_baseline = flag_suspicious_days(period_summary, min_night_kw, night_multiplier, baseline_date)
         summaries.append(period_summary)
         baselines.append(period_baseline)
-    return build_interval_comparison(summaries[0], summaries[1], baselines[0], baselines[1], f"{left_start} to {left_end}", f"{right_start} to {right_end}")
+    return build_interval_comparison(summaries[0], summaries[1], baselines[0], baselines[1], f"{long_date(left_start)} to {long_date(left_end)}", f"{long_date(right_start)} to {long_date(right_end)}")
 
 
 def build_output_path(input_path: Path) -> Path:
@@ -13940,7 +13852,7 @@ def summarize_monthly_usage(summary: pd.DataFrame) -> pd.DataFrame:
 
 
 def format_month_period(period: pd.Period) -> str:
-    return period.to_timestamp().strftime("%b %Y")
+    return period.to_timestamp().strftime("%B %Y")
 
 
 def calculate_delta(reference: float | int | None, current: float | int | None) -> float | None:
@@ -14710,7 +14622,7 @@ def build_report_context(
         "load_overview": load_overview,
         "inventory_comparison": build_inventory_comparison(load_summary, df, baseline),
         "account_notes": account_notes or [],
-        "note_day_count": len(note_index),
+        "note_day_count": sum(bool(row.get("has_note")) for row in snapshot["summary_rows"]),
     }
 
 
@@ -15351,6 +15263,8 @@ def create_web_app() -> Flask:
         "staff_passkey_delete",
         "stop_commission_preview",
     }
+    # These routes separately enforce current jurisdiction and note authorship.
+    COMMISSION_NOTE_ENDPOINTS = {"create_account_note", "update_account_note", "delete_account_note"}
 
     def is_commission_staff(staff_user: dict[str, object] | None) -> bool:
         return bool(staff_user) and get_staff_commission_access(int(staff_user["id"])) is not None
@@ -15376,7 +15290,7 @@ def create_web_app() -> Flask:
         if (
             get_staff_commission_access(int(staff_user["id"])) is not None
             and request.method == "POST"
-            and request.endpoint not in STAFF_OWN_SECURITY_ENDPOINTS
+            and request.endpoint not in STAFF_OWN_SECURITY_ENDPOINTS | COMMISSION_NOTE_ENDPOINTS
         ):
             message = "Commission access is read-only."
             if api:
@@ -16250,7 +16164,7 @@ def create_web_app() -> Flask:
 
     def build_staff_account_context(page_title: str, setup_section: str | None = None) -> dict[str, object]:
         ensure_data_dirs()
-        account_number = request.args.get("account_number")
+        account_number = request.values.get("account_number")
         account_search = request.args.get("account_search")
         account_page_number = parse_positive_int(request.args.get("account_page"), default=1)
         staff_user = current_staff_user()
@@ -16298,7 +16212,7 @@ def create_web_app() -> Flask:
         setup_section: str | None = None,
     ) -> dict[str, object] | None:
         ensure_data_dirs()
-        account_number = request.args.get("account_number")
+        account_number = request.values.get("account_number")
         account_search = request.args.get("account_search")
         account_page_number = parse_positive_int(request.args.get("account_page"), default=1)
         scaffold = build_customer_account_scaffold(customer_user, account_number, account_search, account_page_number)
@@ -16531,7 +16445,7 @@ def create_web_app() -> Flask:
         page_title: str = "Your energy history",
     ):
         ensure_data_dirs()
-        account_number = request.args.get("account_number")
+        account_number = request.values.get("account_number")
         account_search = request.args.get("account_search")
         account_page_number = parse_positive_int(request.args.get("account_page"), default=1)
         scaffold = build_customer_account_scaffold(customer_user, account_number, account_search, account_page_number)
@@ -17788,7 +17702,8 @@ def create_web_app() -> Flask:
             customer_accounts=customer_accounts,
             data_requests=data_requests,
             customer_mode=True,
-            page_title="My Data",
+            page_title="Data & privacy",
+            active_account_number=choose_customer_account_number(str(customer_user["email"]), request.args.get("account_number")) or "",
         )
 
     @app.post("/customer/data-requests")
@@ -18863,7 +18778,7 @@ def create_web_app() -> Flask:
 
     def render_staff_review(staff_user: dict[str, object], view: str, page_title: str):
         ensure_data_dirs()
-        account_number = request.args.get("account_number")
+        account_number = request.values.get("account_number")
         account_search = request.args.get("account_search")
         account_page_number = parse_positive_int(request.args.get("account_page"), default=1)
         commission_read_only = bool(get_staff_commission_access(int(staff_user["id"])))
@@ -18993,65 +18908,125 @@ def create_web_app() -> Flask:
             return staff_user
         return render_template("history_page.html", **build_staff_account_context("Upload"))
 
+    def note_actor(number, *, write=False):
+        actor = require_account_actor(number)
+        if not isinstance(actor, dict):
+            return actor
+        if write and not customer_notes.can_write(actor):
+            abort(403, description="You cannot change notes for this account.")
+        return actor
+
+    def note_context(actor, title):
+        if actor["kind"] == "customer":
+            context = build_customer_account_context(actor["user"], title)
+        else:
+            context = build_staff_account_context(title)
+        if context is None:
+            abort(404)
+        context["page_title"] = title
+        context["notes_url"] = url_for("customer_notes_page" if actor["kind"] == "customer" else "notes_page",
+                                       account_number=context["account"]["account_number"])
+        return context
+
+    @app.get("/notes/new")
+    @app.get("/customer/notes/new")
+    def customer_new_note_page():
+        number = request.args.get("account_number")
+        actor = note_actor(number, write=True)
+        if not isinstance(actor, dict):
+            return actor
+        return render_template("note_form.html", **note_context(actor, "Add a note"), note={},
+                               save_url=url_for("create_account_note"))
+
+    # A named alias keeps the review desk's links separate from the customer's navigation.
+    app.add_url_rule("/notes/new", "new_note_page", customer_new_note_page)
+
+    @app.get("/notes/<int:note_id>")
+    @app.get("/customer/notes/<int:note_id>")
+    def customer_note_page(note_id):
+        number = request.args.get("account_number")
+        actor = note_actor(number)
+        if not isinstance(actor, dict):
+            return actor
+        try:
+            note = customer_notes.get(sys.modules[__name__], number, note_id)
+        except LookupError:
+            abort(404)
+        can_edit = customer_notes.can_write(actor) and customer_notes.owns(note, actor)
+        editing = request.args.get("edit") == "1"
+        if editing and not can_edit:
+            abort(403)
+        context = note_context(actor, "Edit note" if editing else "Note")
+        return render_template("note_form.html" if editing else "note_detail.html", **context, note=note,
+                               can_edit=can_edit, edit_url=url_for("customer_note_page", account_number=number, note_id=note_id, edit=1),
+                               save_url=url_for("update_account_note", note_id=note_id))
+
+    app.add_url_rule("/notes/<int:note_id>", "note_page", customer_note_page)
+
+    def save_note_response(note_id=None):
+        number = request.form.get("account_number")
+        actor = note_actor(number, write=True)
+        if not isinstance(actor, dict):
+            return actor
+        try:
+            if note_id is None and actor["kind"] == "customer":
+                note = add_customer_account_note(number, actor["user"], request.form.get("note_date"),
+                                                 request.form.get("body"), request.form.get("note_end_date"))
+            else:
+                note = customer_notes.save(sys.modules[__name__], number, actor,
+                                           request.form.get("note_date"), request.form.get("note_end_date"),
+                                           request.form.get("body"), note_id)
+        except PermissionError:
+            abort(403)
+        except LookupError:
+            abort(404)
+        except ValueError as exc:
+            # Keep the complete draft and dates visible if validation fails.
+            context = note_context(actor, "Edit note" if note_id else "Add a note")
+            return render_template("note_form.html", **context, note=dict(request.form), note_error=str(exc),
+                                   save_url=url_for("update_account_note", note_id=note_id) if note_id else url_for("create_account_note")), 400
+        except Exception as exc:
+            message = user_facing_error_message(exc, "account.note_save_failed")
+            context = note_context(actor, "Edit note" if note_id else "Add a note")
+            return render_template("note_form.html", **context, note=dict(request.form), note_error=message,
+                                   save_url=url_for("update_account_note", note_id=note_id) if note_id else url_for("create_account_note")), 500
+        record_actor_event(actor, "account.note_updated" if note_id else "account.note_created",
+                           account_number=number, target_type="account_note", target_id=note["id"],
+                           metadata={"note_date": note["note_date"], "note_end_date": note["note_end_date"]})
+        flash("Note saved.")
+        if request.form.get("return_to"):
+            return redirect_back_or_account(number)
+        return redirect(url_for("customer_note_page" if actor["kind"] == "customer" else "note_page",
+                                account_number=number, note_id=note["id"]))
+
     @app.post("/account/notes")
     def create_account_note():
-        customer_user = require_customer_user()
-        if not isinstance(customer_user, dict):
-            return customer_user
-        account_number = request.form.get("account_number")
-        if not customer_can_manage_own_history_without_data_permission(account_number, customer_user):
-            flash("Manager access is required to add notes to this account.")
-            return redirect_back_or_account(account_number)
-        try:
-            note = add_customer_account_note(
-                account_number,
-                customer_user,
-                request.form.get("note_date"),
-                request.form.get("body"),
-            )
-        except Exception as exc:
-            flash(user_facing_error_message(exc))
-            return redirect_back_or_account(account_number)
-        actor = {"kind": "customer", "user": customer_user}
-        record_actor_event(
-            actor,
-            "account.note_created",
-            account_number=account_number,
-            target_type="account_note",
-            target_id=note["id"],
-            metadata={"note_date": note["note_date"]},
-        )
-        flash("Note saved.")
-        return redirect_back_or_account(account_number)
+        return save_note_response()
+
+    @app.post("/account/notes/<int:note_id>/edit")
+    def update_account_note(note_id):
+        return save_note_response(note_id)
 
     @app.post("/account/notes/<int:note_id>/delete")
-    def delete_account_note(note_id: int):
-        customer_user = require_customer_user()
-        if not isinstance(customer_user, dict):
-            return customer_user
-        account_number = request.form.get("account_number")
-        if not customer_can_manage_own_history_without_data_permission(account_number, customer_user):
-            flash("Manager access is required to delete notes from this account.")
-            return redirect_back_or_account(account_number)
+    def delete_account_note(note_id):
+        number = request.form.get("account_number")
+        actor = note_actor(number, write=True)
+        if not isinstance(actor, dict):
+            return actor
         try:
-            note = delete_customer_account_note(account_number, note_id, customer_user)
+            note = customer_notes.delete(sys.modules[__name__], number, actor, note_id)
         except PermissionError as exc:
             flash(str(exc))
-            return redirect_back_or_account(account_number)
-        except Exception as exc:
-            flash(user_facing_error_message(exc))
-            return redirect_back_or_account(account_number)
-        actor = {"kind": "customer", "user": customer_user}
-        record_actor_event(
-            actor,
-            "account.note_deleted",
-            account_number=account_number,
-            target_type="account_note",
-            target_id=note["id"],
-            metadata={"note_date": note["note_date"]},
-        )
+            return redirect_back_or_account(number)
+        except LookupError:
+            abort(404)
+        record_actor_event(actor, "account.note_deleted", account_number=number,
+                           target_type="account_note", target_id=note_id,
+                           metadata={"note_date": note["note_date"], "note_end_date": note["note_end_date"]})
         flash("Note deleted.")
-        return redirect_back_or_account(account_number)
+        if request.form.get("return_to"):
+            return redirect_back_or_account(number)
+        return redirect(url_for("customer_notes_page" if actor["kind"] == "customer" else "notes_page", account_number=number))
 
     def require_admin_area():
         """The Admin area is for the Owner and Admins only (never commission reviewers or previews)."""
