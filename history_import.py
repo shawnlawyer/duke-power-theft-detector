@@ -21,6 +21,10 @@ exits. It does not depend on any page staying open, and it is not a thread insid
 so a recycled worker does not take it down. The job's lease is how everyone can tell it is alive:
 it is renewed with every batch, and a job whose lease has run out is shown as interrupted.
 
+Reading is the one stage that holds a whole file in memory, and a large file takes several
+hundred megabytes. Files are therefore read one at a time on a server: a job whose turn has not
+come stays "received" and is tried again a moment later.
+
 If the process cannot be started, or the server is restarted while it is working, the job waits.
 Opening its page starts a new process for it, and if that fails three times the page does the
 work itself, a few seconds per request.
@@ -46,8 +50,14 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
+
+try:
+    import fcntl
+except ImportError:                                  # Not a Unix system. Files are then read without taking turns.
+    fcntl = None
 
 BATCH_ROWS = 5000
 # How long one call to `advance` keeps working before it answers. Well inside the web server's limit.
@@ -55,6 +65,8 @@ STEP_SECONDS = 4.0
 # A step that has not reported for this long is taken to have died, and another request may take over.
 READ_LEASE_SECONDS = 150
 ADD_LEASE_SECONDS = 45
+# How long the separate process waits before asking again for its turn to read a file.
+WAIT_FOR_TURN_SECONDS = 1.0
 # A job that is taken over this many times is stopped instead of being retried for ever.
 MAX_TAKEOVERS = 4
 
@@ -387,7 +399,7 @@ def view(job: dict) -> dict:
     # A step was started and never reported back: the request doing it was cut off.
     interrupted = status in ACTIVE and job["lease_token"] is not None and not held
     if status == "received":
-        message = "File received. Waiting to start."
+        message = "File received. Waiting for its turn to be read."
     elif status == "reading":
         message = "Reading the file."
     elif status == "adding":
@@ -465,6 +477,30 @@ def _fail(api, job_id: int, token: str, message: str) -> None:
 
 class _UnreadableFile(Exception):
     """The file itself is the problem. Trying again would not help."""
+
+
+class _NotYourTurn(Exception):
+    """Another file is being read on this server. This one waits."""
+
+
+@contextmanager
+def reading_turn(api):
+    """Hold the server's one place for reading a file into memory, or raise _NotYourTurn.
+
+    The place is a lock on a file next to the uploads. The operating system gives it up when the
+    process that holds it ends, however it ends, so a crash cannot leave it taken.
+    """
+    if fcntl is None:
+        yield
+        return
+    directory = Path(api.OUTPUT_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / "import-reading.lock", "a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise _NotYourTurn() from exc
+        yield
 
 
 def _read(api, job: dict, token: str) -> None:
@@ -593,15 +629,19 @@ def advance(api, public_id: str, seconds: float | None = None) -> tuple[dict | N
                 _fail(api, int(job["id"]), token, NOT_FINISHED if job["status"] == "adding" else NOT_READ)
                 break
             if job["status"] in ("received", "reading"):
-                if job["status"] == "received":
-                    with api.get_db_connection() as conn:
-                        conn.execute(
-                            "UPDATE import_jobs SET status = 'reading', updated_at = ? WHERE id = ? AND lease_token = ?",
-                            (api.timestamp_now(), job["id"], token),
-                        )
-                        conn.commit()
                 try:
-                    _read(api, job, token)
+                    with reading_turn(api):
+                        if job["status"] == "received":
+                            with api.get_db_connection() as conn:
+                                conn.execute(
+                                    "UPDATE import_jobs SET status = 'reading', updated_at = ? WHERE id = ? AND lease_token = ?",
+                                    (api.timestamp_now(), job["id"], token),
+                                )
+                                conn.commit()
+                        _read(api, job, token)
+                except _NotYourTurn:
+                    # Nothing was started. The job is handed back below and tried again shortly.
+                    break
                 except _UnreadableFile as exc:
                     _fail(api, int(job["id"]), token, f"{exc} Nothing from this file was added.")
                     break
@@ -650,6 +690,9 @@ def run_to_end(api, public_id: str, limit_seconds: float = 3600.0, step_seconds:
     while state is not None and not state["done"] and time.monotonic() < deadline:
         if state["working"]:
             time.sleep(0.2)
+        elif state["status"] in ("received", "reading"):
+            # Not read yet and nobody is on it: another file has the turn. Look again in a moment.
+            time.sleep(WAIT_FOR_TURN_SECONDS)
         state, _finished = advance(api, public_id, step_seconds)
     return state
 

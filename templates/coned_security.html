@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<main class="app-layout">
+<main class="app-layout security-report">
 <section class="section-block">
 <h1>{{ 'Setup 840 security readiness report' if report else 'Con Edison security requirements' }}</h1>
 <p>Epistemic Cognition Inc. · Home Energy Watch · Con Edison and Orange &amp; Rockland</p>
@@ -8,7 +8,7 @@
 {% if report %}
 <p>Prepared {{ generated_at }} · {{ completed }} of 15 required controls have reviewed evidence.</p>
 <p>Statuses below are recorded by the company. Unreviewed, incomplete and unmet controls remain outstanding. The original utility forms and their terms govern.</p>
-<button onclick="window.print()" class="report-actions">Print or save as PDF</button>
+<button type="button" data-print-page class="report-actions">Print or save as PDF</button>
 {% else %}
 <p>Add evidence, a reviewer and the review date for each requirement. Do not enter passwords, keys, customer records or background-check reports. Internal notes are excluded from the printable report.</p>
 <a href="{{ url_for('coned_security_report') }}">Open printable report</a>
@@ -34,7 +34,7 @@
 {% if report %}
 <p><strong>{{ statuses[control.status] }}</strong></p>
 <p>Reviewer: {{ control.owner or 'Not recorded' }} · Reviewed: {{ control.review_date or 'Not recorded' }}</p>
-<p style="white-space:pre-wrap">{{ control.evidence or 'No evidence recorded.' }}</p>
+<p class="preserve-lines">{{ control.evidence or 'No evidence recorded.' }}</p>
 {% else %}
 <form method="post" action="{{ url_for('coned_security_save', control_id=control.id) }}" class="account-form">
 <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ control.revision }}">
@@ -50,5 +50,4 @@
 </section>
 {% endfor %}
 </main>
-<style>@media print {nav,header,footer,.report-actions {display:none!important} .app-layout {display:block} .section-block {break-inside:avoid;box-shadow:none;border:0} body {background:white;color:black}}</style>
 {% endblock %}
