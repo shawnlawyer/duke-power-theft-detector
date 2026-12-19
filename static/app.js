@@ -28,6 +28,12 @@
       }
 
       function showUtilityMatch(result) {
+        // A preserved or newly chosen company takes precedence over an address suggestion.
+        if (companyChoice && companySelect?.value) {
+          chooseCompany(companySelect.value);
+          companyChoice.open = true;
+          return;
+        }
         const candidates = Array.isArray(result.candidates) ? result.candidates : [];
         if (companyChoice) companyChoice.open = !result.energy_company || candidates.filter(name => name !== result.energy_company).length > 0;
         const others = candidates.filter((name) => name !== result.energy_company);
@@ -97,8 +103,9 @@
         }
       }
 
-      function scheduleLookup() {
-        if (companyChoice && companySelect) companySelect.value = "";
+      function scheduleLookup(event) {
+        if (event && companyChoice && companySelect) companySelect.value = "";
+        if (activeRequest) activeRequest.abort();
         window.clearTimeout(timer);
         timer = window.setTimeout(findUtility, 450);
       }
