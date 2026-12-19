@@ -161,7 +161,13 @@
                 <li class="hourly-column{% if is_night %} overnight{% endif %}{% if hour.kw is none %} missing{% elif hour.kw == 0 %} zero{% endif %}" title="{{ hour.label }}: {{ (hour.kw|string ~ ' kW') if hour.kw is not none else 'No readings' }}{% if is_night %} · Night window{% endif %}">
                   <span class="visually-hidden">{{ hour.label }}: {{ (hour.kw|string ~ ' kW') if hour.kw is not none else 'No readings' }}{% if is_night %}, night window{% endif %}.</span>
                   <span class="hourly-column-track" aria-hidden="true">
-                    {% if hour.kw is not none %}<span class="hourly-column-bar" style="height: {{ hour.pct }}%"></span>{% else %}<span class="hourly-missing-mark">×</span>{% endif %}
+                    {#- The bar's size is SVG geometry, not a style attribute: the site's security policy
+                        does not allow inline styles, and a bar sized by one is not drawn at all.
+                        The rectangle runs a little past the baseline so only its top corners show as rounded. -#}
+                    {% if hour.kw is none %}<span class="hourly-missing-mark">×</span>
+                    {%- elif hour.kw == 0 %}<span class="hourly-column-bar"></span>
+                    {%- else %}<svg class="hourly-column-bar" viewBox="0 0 100 100" preserveAspectRatio="none" focusable="false"><rect x="0" y="{{ (100 - hour.pct)|round(2) }}" width="100" height="{{ (hour.pct + 4)|round(2) }}" rx="16" ry="2"/></svg>
+                    {%- endif %}
                   </span>
                   <span class="hourly-time{% if hour.hour % 3 == 0 %} major{% endif %}" aria-hidden="true">{{ hour.label }}</span>
                 </li>
