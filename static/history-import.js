@@ -76,7 +76,7 @@
           return;
         }
         if (request.status === 413) {
-          fail(`This file is larger than ${maxMb || 25} MB. Download a shorter date range from your utility and upload it in parts.`);
+          fail(`This file is larger than ${maxMb || 100} MB. Download a shorter date range from your utility and upload it in parts.`);
         } else if (request.status === 401) {
           fail("You have been signed out. Sign in again, then upload the file.");
         } else {

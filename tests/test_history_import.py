@@ -108,7 +108,7 @@ def test_an_upload_is_answered_at_once_and_then_moves_through_each_stage(home, m
     job = answer.get_json()
     assert answer.status_code == 202
     assert (job["status"], job["total"], job["processed"], job["done"]) == ("received", None, 0, False)
-    assert job["message"] == "File received. Waiting to start."
+    assert job["message"] == "File received. Waiting for its turn to be read."
     assert saved() == {} and app.count_imported_files("acct-1") == 0       # Nothing is added by the upload request itself.
 
     seen = [job]
@@ -549,7 +549,7 @@ def test_the_pages_show_where_an_import_is_and_what_it_did(home, monkeypatch):
     assert [item.xpath("string(strong)") for item in document.xpath('//ol[contains(@class, "import-steps")]/li')] == [
         "Uploading file", "Reading file", "Adding missing readings", "Complete",
     ]
-    assert "Adding your file." in html and "usage.xml" in html and "File received. Waiting to start." in html
+    assert "Adding your file." in html and "usage.xml" in html and "File received. Waiting for its turn to be read." in html
     assert document.xpath('//*[@data-import-totals]/@hidden') and document.xpath('//*[@data-import-actions]/@hidden')
     assert "Analys" not in document.xpath('string(//section[@id="import-job"])')                # No analysis stage inside an import.
     # It sits under Utility & Data, Upload a file, for the home the file belongs to.
@@ -583,7 +583,7 @@ def test_the_pages_show_where_an_import_is_and_what_it_did(home, monkeypatch):
     assert not document.xpath("//noscript//form")
     upload = home.get("/customer/history", query_string={"account_number": "acct-1"}).get_data(as_text=True)
     assert "is still being added." not in upload and "Recent uploads" in upload and "Added 10 new readings." in upload
-    assert 'data-history-upload' in upload and 'action="/imports"' in upload and "Files up to 25 MB." in upload
+    assert 'data-history-upload' in upload and 'action="/imports"' in upload and "Files up to 100 MB." in upload
 
 
 def test_staff_see_the_same_progress_and_reviewers_see_none(home, monkeypatch):
@@ -836,3 +836,117 @@ def test_an_approved_deletion_removes_the_homes_uploads_too(home, monkeypatch, t
     # A process still working on a deleted home's upload finds nothing and stops, without an error.
     assert history_import.advance(app, waiting) == (None, False)
     assert history_import.run_to_end(app, waiting) is None
+
+
+# ---------------------------------------------------------------------------------------------
+# Larger files: the limit, and reading one file at a time so memory stays bounded.
+# ---------------------------------------------------------------------------------------------
+
+
+def test_files_up_to_100_mb_are_accepted_by_default(home):
+    assert app.MAX_UPLOAD_BYTES == 100 * 1024 * 1024
+    assert app.web_app.config["MAX_CONTENT_LENGTH"] == app.MAX_UPLOAD_BYTES
+    # A request that says it is larger is refused before any of it is read.
+    def answer(declared_bytes):
+        return home.post(
+            "/imports", data=b"--x--\r\n", content_type="multipart/form-data; boundary=x", headers=JSON,
+            environ_overrides={"CONTENT_LENGTH": str(declared_bytes)},
+        ).status_code
+
+    assert answer(app.MAX_UPLOAD_BYTES + 1) == 413
+    assert answer(26 * 1024 * 1024) != 413                       # Over the old limit of 25 MB: no longer refused for its size.
+    assert app.count_imported_files("acct-1") == 0
+    with app.get_db_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM import_jobs").fetchone()["n"] == 0
+
+
+def test_a_file_waits_while_another_is_being_read(home, monkeypatch):
+    one_step_at_a_time(monkeypatch)
+    job = send(home, quarter_hours(8)).get_json()
+    parsed = []
+    real_parse = app.parse_interval_file
+    monkeypatch.setattr(app, "parse_interval_file", lambda path: parsed.append(path) or real_parse(path))
+
+    with history_import.reading_turn(app):                       # Some other file has the turn.
+        for _ask in range(3):
+            waiting = step(home, job["id"])
+            assert (waiting["status"], waiting["working"], waiting["interrupted"], waiting["done"]) == ("received", False, False, False)
+            assert waiting["message"] == "File received. Waiting for its turn to be read."
+        assert parsed == [] and saved() == {}
+        with app.get_db_connection() as conn:
+            row = conn.execute("SELECT takeovers, lease_token, status FROM import_jobs").fetchone()
+        # Waiting is not a failed attempt: nothing counts toward giving up on the file.
+        assert (int(row["takeovers"]), row["lease_token"], row["status"]) == (0, None, "received")
+
+    done = finish(home, job["id"])                                # The turn is free again.
+    assert done["status"] == "succeeded" and done["added"] == 8 and len(parsed) == 1
+
+
+def test_only_one_file_is_in_memory_at_a_time(home, monkeypatch):
+    """Two files sent together: the second is not opened until the first has been staged."""
+    a_home("acct-2", "second@example.com")
+    monkeypatch.setattr(history_import, "STEP_SECONDS", 0.0)
+    first = send(home, quarter_hours(40)).get_json()
+    other = app.web_app.test_client()
+    customer_sign_in(other, email="second@example.com")
+    second = send(other, quarter_hours(40, first=100), account="acct-2").get_json()
+
+    inside, most, entered, release = [0], [0], threading.Event(), threading.Event()
+    real_parse = app.parse_interval_file
+
+    def slow_parse(path):
+        inside[0] += 1
+        most[0] = max(most[0], inside[0])
+        entered.set()
+        release.wait(10)
+        try:
+            return real_parse(path)
+        finally:
+            inside[0] -= 1
+
+    monkeypatch.setattr(app, "parse_interval_file", slow_parse)
+    reader = threading.Thread(target=lambda: history_import.advance(app, first["id"]))
+    reader.start()
+    assert entered.wait(10)
+    # The first file is being read. The second asks for its turn and is told to wait.
+    state, _finished = history_import.advance(app, second["id"])
+    assert state["status"] == "received" and most[0] == 1
+    release.set()
+    reader.join(20)
+    assert history_import.run_to_end(app, first["id"], limit_seconds=30)["status"] == "succeeded"
+    assert history_import.run_to_end(app, second["id"], limit_seconds=30)["status"] == "succeeded"
+    assert most[0] == 1
+
+
+def test_the_turn_is_given_back_when_reading_fails(home, monkeypatch):
+    one_step_at_a_time(monkeypatch)
+    bad = send(home, [], content=b"this is not a usage file", name="notes.xml").get_json()
+    assert finish(home, bad["id"])["status"] == "failed"
+    with history_import.reading_turn(app):
+        pass                                                      # Free: taking it does not raise.
+    good = send(home, quarter_hours(4)).get_json()
+    assert finish(home, good["id"])["status"] == "succeeded"
+
+
+def test_the_separate_process_waits_for_its_turn_without_spinning(home, monkeypatch):
+    monkeypatch.setattr(history_import, "WAIT_FOR_TURN_SECONDS", 0.05)
+    job = send(home, quarter_hours(6)).get_json()
+    asked = []
+    real_advance = history_import.advance
+    monkeypatch.setattr(history_import, "advance", lambda *args, **kwargs: asked.append(time.monotonic()) or real_advance(*args, **kwargs))
+    holder_ready, let_go = threading.Event(), threading.Event()
+
+    def hold():
+        with history_import.reading_turn(app):
+            holder_ready.set()
+            let_go.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert holder_ready.wait(10)
+    threading.Timer(0.4, let_go.set).start()
+    state = history_import.run_to_end(app, job["id"], limit_seconds=30)
+    holder.join(10)
+    assert state["status"] == "succeeded" and state["added"] == 6
+    # It asked a handful of times while waiting, a pause between each, not thousands.
+    assert 3 <= len(asked) <= 40

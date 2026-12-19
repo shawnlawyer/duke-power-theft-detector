@@ -124,13 +124,13 @@ class CompressionConfig(unittest.TestCase):
     def setUp(self):
         self.lines = [line.strip() for line in (ROOT / "deploy/ec2/Caddyfile").read_text().splitlines() if line.strip() and not line.strip().startswith("#")]
 
-    def test_static_files_are_compressed_and_nothing_else_is(self):
-        self.assertIn("@static path /static/*", self.lines)
-        self.assertIn("encode @static zstd gzip", self.lines)
-        # One encode line, and it is tied to the static matcher: pages and data are not compressed.
-        self.assertEqual([line for line in self.lines if line.startswith("encode")], ["encode @static zstd gzip"])
+    def test_pages_data_and_static_text_are_all_compressed(self):
+        # One encode line with no matcher: it applies to every reply the proxy judges worth compressing.
+        self.assertEqual([line for line in self.lines if line.startswith("encode")], ["encode zstd gzip"])
+        self.assertFalse([line for line in self.lines if line.startswith("@static")])
 
     def test_the_site_block_still_proxies_the_three_names_to_the_app(self):
-        self.assertEqual(self.lines[0], "homeenergywatch.com, www.homeenergywatch.com, app.homeenergywatch.com {")
-        self.assertIn("reverse_proxy 127.0.0.1:8000", self.lines)
+        self.assertIn("homeenergywatch.com, www.homeenergywatch.com, app.homeenergywatch.com {", self.lines)
+        proxied = [line for line in self.lines if line.startswith("reverse_proxy")]
+        self.assertEqual(proxied, ["reverse_proxy @uploads 127.0.0.1:8000 {", "reverse_proxy 127.0.0.1:8000 {"])
         self.assertEqual(self.lines[-1], "}")

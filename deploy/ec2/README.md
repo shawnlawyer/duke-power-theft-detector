@@ -157,6 +157,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now home-energy-watch-affiliate-statements.timer
 ```
 
+## What the proxy does besides HTTPS
+
+`deploy/ec2/Caddyfile` also: drops addresses only scanners ask for; compresses pages, data and static text; takes usage-file uploads in whole (up to 110 MB, and within 15 minutes) before handing them to the app, so a slow connection does not hold one of the two web workers; and tells the app one address for each visitor. It needs Caddy 2.7 or later. Putting Cloudflare in front is described in [CLOUDFLARE.md](CLOUDFLARE.md).
+
 ## Coordinated HTTPS release and rollback
 
 The existing `scripts/deploy-production.sh deploy --confirm-production` workflow validates the candidate Caddyfile and checks that port 8000 is free (or already belongs to the loopback-only web container). Before replacing source, it saves the current Caddyfile, launcher and only the two non-secret port settings in a root-only `https-<timestamp>-<release-sha>` directory alongside source backups. A `<source-backup>.https` link associates the matching proxy rollback. Certificates and `/var/lib/caddy` are never replaced.
