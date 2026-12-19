@@ -199,18 +199,19 @@ def test_unexpected_errors_flash_generic_message_but_validation_errors_stay(tmp_
 
     monkeypatch.setattr(app, "add_customer_account_note", internal_failure)
     with caplog.at_level(logging.ERROR, logger=app.APP_LOGGER_NAME):
-        client.post("/account/notes", data={"account_number": "acct-err", "note_date": "2026-01-01", "body": "x"})
-    messages = flashed_messages(client)
-    assert app.GENERIC_ERROR_MESSAGE in messages
-    assert not any("db-internal" in message for message in messages)
+        response = client.post("/account/notes", data={"account_number": "acct-err", "note_date": "2026-01-01", "body": "x"})
+    assert response.status_code == 500
+    assert app.GENERIC_ERROR_MESSAGE in response.get_data(as_text=True)
+    assert b"db-internal" not in response.data
     assert any("RuntimeError" in record.getMessage() for record in caplog.records)
 
     def validation_failure(*args, **kwargs):
         raise ValueError("Choose a valid note date.")
 
     monkeypatch.setattr(app, "add_customer_account_note", validation_failure)
-    client.post("/account/notes", data={"account_number": "acct-err", "note_date": "bad", "body": "x"})
-    assert "Choose a valid note date." in flashed_messages(client)
+    response = client.post("/account/notes", data={"account_number": "acct-err", "note_date": "bad", "body": "x"})
+    assert response.status_code == 400
+    assert b"Choose a valid note date." in response.data
 
 
 # 4. Swallowed audit failures are logged

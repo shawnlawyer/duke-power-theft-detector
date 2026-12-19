@@ -42,7 +42,8 @@ def ordered_dates(rows: list[dict], sort: str, direction: str) -> list[str]:
 
 
 def long_date(day: date) -> str:
-    return f"{day.strftime('%A')}, {day.strftime('%B')} {day.day}, {day.year}"
+    from display_dates import long_date as display_date
+    return display_date(day)
 
 
 def _day_readings(api, account_id: int, day: date, tz_name: str) -> list[dict]:

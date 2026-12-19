@@ -61,13 +61,8 @@
             <input type="text" name="account_number" value="{{ signup_form.account_number }}" maxlength="100" required>
           </label>
           <label>
-            <span>Electric company</span>
-            {{ provider_select("energy_company", signup_form.energy_company) }}
-            <small>Pick your company, or leave it on "Find it from my ZIP code" and we'll match it from the service address. See the <a class="inline-link" href="{{ url_for('utilities_page') }}">supported utility list</a>.</small>
-          </label>
-          <label>
-            <span>Meter value</span>
-            <input type="text" name="meter_value" value="{{ signup_form.meter_value }}" maxlength="100" placeholder="Meter number or label from the bill">
+            <span>Meter ID (optional)</span>
+            <input type="text" name="meter_value" value="{{ signup_form.meter_value }}" maxlength="100" placeholder="ID shown on your meter or utility bill">
           </label>
           <label>
             <span>Service ZIP code</span>
@@ -77,13 +72,15 @@
             <span>Service address</span>
             <input type="text" name="address" value="{{ signup_form.address }}" placeholder="Street, city, state" autocomplete="street-address" maxlength="300" data-utility-address required>
           </label>
-          <label>
-            <span>Matched electric company</span>
-            <output class="utility-match" data-utility-match aria-live="polite">
-              Enter the ZIP code (and street address if you have it) and we will look up your electric company. Or choose it from the list.
-            </output>
-            <small>Works for US addresses. If the match looks wrong, pick your company from the list.</small>
-          </label>
+          <div class="wide-field">
+            <span>Electric company</span>
+            <output class="utility-match" data-utility-match aria-live="polite">Filled automatically from your service ZIP code and street address.</output>
+            <details data-utility-choice {% if signup_form.energy_company or utility_choice_needed|default(false) %}open{% endif %}>
+              <summary>Choose a company if the address cannot be matched</summary>
+              <label><span>Your electric company</span>{{ provider_select("energy_company", signup_form.energy_company) }}</label>
+              <p class="plain-note">Check the company shown on your electric bill. <a class="inline-link" href="{{ url_for('utilities_page') }}">See supported companies</a>.</p>
+            </details>
+          </div>
           <div class="consent-row wide-field">
             <input
               id="accept-policies"

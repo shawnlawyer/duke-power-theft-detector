@@ -42,7 +42,7 @@
                   <td class="num">{{ item.flagged_days or "-" }}</td>
                   <td class="num">{{ item.days_measured }} of {{ item.days_in_period }}</td>
                   <td class="num">{% if item.change_pct is not none %}{{ "%+.1f"|format(item.change_pct) }}%{% else %}-{% endif %}</td>
-                  <td><a class="inline-link" href="{{ url_for('day_report_page', account_number=account.account_number, date=item.highest_day) }}">{{ item.highest_day }}</a> · {{ item.highest_day_kwh }} kWh</td>
+                  <td><a class="inline-link" href="{{ url_for('day_report_page', account_number=account.account_number, date=item.highest_day) }}">{{ item.highest_day|long_date }}</a> · {{ item.highest_day_kwh }} kWh</td>
                 </tr>
               {% endfor %}
             </tbody>

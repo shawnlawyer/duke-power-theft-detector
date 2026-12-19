@@ -153,7 +153,7 @@ def test_the_report_puts_the_whole_day_on_one_page(home):
 
     text, html = report(home, date="2024-02-11")
 
-    assert "Sunday, February 11, 2024" in text and "Winterberry Lane · account acct-1" in text
+    assert "February 11th, 2024" in text and "Winterberry Lane · account acct-1" in text
     assert "Energy used 38.4 kWh" in text and "Highest reading 7.6 kW at 1:00 a.m." in text and "Lowest reading 0.4 kW" in text
     assert "38.4 kWh in everyday terms" in text and "1.3 times what a typical U.S. home uses in a day (28.9 kWh)" in text
     assert "1.3 times what a typical home of 2 people uses in a day (29.2 kWh)" in text
@@ -169,7 +169,7 @@ def test_the_report_puts_the_whole_day_on_one_page(home):
     assert "A steady 7.2 kW for 4 hours" in text and "On this home's inventory list, about this size: EV charger." in text
     assert day_insight.CAVEAT in text
     assert "96, one about every 15 minutes, covering 24.0 of the day's 24.0 hours" in text
-    assert "duke-export-2024.xml · 96 readings · brought in 2024-03-01 09:30:00" in text and "/data/input" not in html
+    assert "duke-export-2024.xml · 96 readings · brought in March 1st, 2024 at 9:30 a.m." in text and "/data/input" not in html
     assert "not proof of theft, tampering, a fault or a billing error" in text
     assert '<polyline points="' in html and "data-print-page" in html
 
@@ -210,7 +210,7 @@ def test_previous_and_next_follow_the_chosen_order(home):
     text, html = report(home, sort="peak", dir="asc", date="2024-02-11")
     assert "Day 15 of 15, lowest highest reading first" in text and step(html, "next") is None
     # An unknown order is treated as by date, and with no day named the first day of the order opens.
-    assert "Day 1 of 15, newest first" in report(home, sort="whatever")[0] and "Friday, March 1, 2024" in report(home, sort="whatever")[0]
+    assert "Day 1 of 15, newest first" in report(home, sort="whatever")[0] and "March 1st, 2024" in report(home, sort="whatever")[0]
 
 
 def test_every_sortable_order_lists_every_day_once(home):
@@ -312,7 +312,7 @@ def test_whats_normal_shows_the_survey_figures_their_source_and_this_home(home):
     assert "Average U.S. home, any number of people 28.9 kWh" in text and "All homes" not in text
     assert "Single-family detached house 34.0 kWh 12,402 kWh" in text and "Louisiana at 14,774 kWh" in text and "Hawaii at 6,178 kWh" in text
     assert day_insight.TYPICAL_SOURCE in text and day_insight.STATE_SOURCE in text
-    assert "Average day here 16.9 kWh" in text and "15 days, 2024-02-01 to 2024-03-01" in text and "Highest day here 45.6 kWh" in text
+    assert "Average day here 16.9 kWh" in text and "15 days, February 1st, 2024 to March 1st, 2024" in text and "Highest day here 45.6 kWh" in text
     assert "Electric water heater 4,500 W 4.50 kWh" in text and "Each hour it runs" in text      # Per hour of running, never "on all 24 hours".
     assert "If on all 24 hours" not in text and "108.0 kWh" not in text
     assert "What's normal" in text_of(home.get("/days", query_string={"account_number": "acct-1"}))     # In the menu.

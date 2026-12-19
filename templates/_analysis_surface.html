@@ -24,7 +24,7 @@
         <p class="section-kicker">Record</p>
         <h2 id="record-block-title">{{ analysis.account.energy_company or "Electric account" }} &middot; {{ analysis.account.account_number }}</h2>
         <p class="plain-note">
-          {{ analysis.account.display_name or "Household record" }}{% if analysis.coverage_start and analysis.coverage_end %} &middot; measured {{ analysis.coverage_start }} to {{ analysis.coverage_end }}{% endif %}
+          {{ analysis.account.display_name or "Household record" }}{% if analysis.coverage_start and analysis.coverage_end %} &middot; measured {{ analysis.coverage_start|long_date }} to {{ analysis.coverage_end|long_date }}{% endif %}
         </p>
       </div>
       <div class="record-identity-actions">
@@ -75,9 +75,9 @@
       <div><span class="label">Night window</span><strong>{{ analysis.settings.night_start }}&ndash;{{ analysis.settings.night_end }}</strong></div>
       <div><span class="label">Min night kW</span><strong>{{ analysis.settings.min_night_kw }}</strong></div>
       <div><span class="label">Baseline multiplier</span><strong>{{ analysis.settings.night_multiplier }}&times;</strong></div>
-      <div><span class="label">Reference day</span><strong>{{ analysis.baseline_date or "median night" }}</strong></div>
+      <div><span class="label">Reference day</span><strong>{{ analysis.baseline_date|long_date or "median night" }}</strong></div>
       <div><span class="label">Source files</span><strong>{{ analysis.imported_files_count }}</strong></div>
-      <div><span class="label">Run at</span><strong>{{ analysis.analysis_generated_at }}</strong></div>
+      <div><span class="label">Run at</span><strong>{{ analysis.analysis_generated_at|long_datetime }}</strong></div>
     </div>
 
     {% if analysis.import_result %}
@@ -142,7 +142,7 @@
         <div class="section-header">
           <div>
             <h2>A typical day in this home, hour by hour</h2>
-            <p class="plain-note">Each bar is the middle reading for that hour of the day across everything measured{% if analysis.coverage_start and analysis.coverage_end %}, {{ analysis.coverage_start }} to {{ analysis.coverage_end }}{% endif %}. The hours of the night window ({{ analysis.settings.night_start }}&ndash;{{ analysis.settings.night_end }}) are marked.</p>
+            <p class="plain-note">Each bar is the middle reading for that hour of the day across everything measured{% if analysis.coverage_start and analysis.coverage_end %}, {{ analysis.coverage_start|long_date }} to {{ analysis.coverage_end|long_date }}{% endif %}. The hours of the night window ({{ analysis.settings.night_start }}&ndash;{{ analysis.settings.night_end }}) are marked.</p>
           </div>
         </div>
 
@@ -251,7 +251,7 @@
                   data-severity="{{ row.severity_score if row.severity_score is defined else 0 }}"
                 >
                   <td class="day-date-cell">
-                    <a class="day-select" data-day-report href="{{ url_for('day_report_page', account_number=analysis.account.account_number, date=row.date) }}">{{ row.date }}</a>
+                    <a class="day-select" data-day-report href="{{ url_for('day_report_page', account_number=analysis.account.account_number, date=row.date) }}">{{ row.date|long_date }}</a>
                     {% if row.reasons %}<div class="day-row-meta">{{ row.reasons }}</div>{% endif %}
                   </td>
                   <td class="num"><span class="day-metric">{{ row.total_kwh }}</span></td>
@@ -264,7 +264,7 @@
                         type="button"
                         class="note-marker"
                         data-note-date="{{ row.date }}"
-                        aria-label="Open {{ row.note_count }} note{% if row.note_count != 1 %}s{% endif %} for {{ row.date }}"
+                        aria-label="Open {{ row.note_count }} note{% if row.note_count != 1 %}s{% endif %} for {{ row.date|long_date }}"
                       >
                         <span class="note-dot" aria-hidden="true"></span>
                         <span>{{ row.note_count }}</span>

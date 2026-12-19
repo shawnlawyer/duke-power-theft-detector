@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+{% block content %}
+<main class="app-layout section-page">
+  <a class="inline-link" href="{{ notes_url }}">← All notes</a>
+  <section class="section-block">
+    {% if note_error %}<p role="alert">{{ note_error }}</p>{% endif %}
+    <form class="notes-form" method="post" action="{{ save_url }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="account_number" value="{{ account.account_number }}">
+      <label><span>Note</span><textarea name="body" rows="8" maxlength="2000" required>{{ note.body or '' }}</textarea></label>
+      <p class="plain-note">Dates are optional. Choose one day, or a first and last day.</p>
+      <div class="field-grid">
+        <label><span>First date (optional)</span><input type="date" name="note_date" value="{{ note.note_date or '' }}"></label>
+        <label><span>Last date (optional)</span><input type="date" name="note_end_date" value="{{ note.note_end_date or '' }}"></label>
+      </div>
+      <button type="submit">Save note</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

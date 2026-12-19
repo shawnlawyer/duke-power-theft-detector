@@ -33,7 +33,7 @@
                   <td data-label="Deletion request">
                     {% if account.open_data_request %}
                       <span class="pill">{{ account.open_data_request.status_label }}</span>
-                      <div class="table-note">Requested {{ account.open_data_request.requested_at|replace("T", " ") }}</div>
+                      <div class="table-note">Requested {{ account.open_data_request.requested_at|long_datetime }}</div>
                       {% if account.open_data_request.legal_hold_active %}
                         <div class="table-note">Deletion is paused under a retention requirement.</div>
                       {% endif %}
@@ -97,9 +97,9 @@
                 <tr>
                   <td data-label="Account">{{ item.account_name }}<div class="table-note">{{ item.account_number }}</div></td>
                   <td data-label="Status">{{ item.status_label }}</td>
-                  <td data-label="Requested">{{ item.requested_at|replace("T", " ") }}</td>
-                  <td data-label="Reviewed">{{ item.reviewed_at|replace("T", " ") if item.reviewed_at else "-" }}</td>
-                  <td data-label="Completed">{{ item.completed_at|replace("T", " ") if item.completed_at else "-" }}</td>
+                  <td data-label="Requested">{{ item.requested_at|long_datetime }}</td>
+                  <td data-label="Reviewed">{{ item.reviewed_at|long_datetime if item.reviewed_at else "-" }}</td>
+                  <td data-label="Completed">{{ item.completed_at|long_datetime if item.completed_at else "-" }}</td>
                 </tr>
               {% endfor %}
             </tbody>

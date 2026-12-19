@@ -21,11 +21,11 @@
   };
   const pretty = (value) => {
     const d = parse(value);
-    return d ? `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}, ${d.getFullYear()}` : "";
+    return d ? window.hewDates.date(value) : "";
   };
   const spoken = (value) => {
     const d = parse(value);
-    return d ? `${WEEKDAY_NAMES[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}` : "";
+    return d ? `${WEEKDAY_NAMES[d.getDay()]}, ${window.hewDates.date(value)}` : "";
   };
   const addDays = (value, count) => {
     const d = parse(value);
