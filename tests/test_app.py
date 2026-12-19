@@ -2500,7 +2500,7 @@ def test_account_forms_keep_zip_lookup_and_allow_manual_provider_names(tmp_path,
     assert b"Service ZIP code" in home.data
     assert b"Service ZIP code" in signup.data
     assert b"supported utility list" in home.data
-    assert b"supported utility list" in signup.data
+    assert b"See supported companies" in signup.data
     assert b'name="energy_company"' in home.data
     assert b'name="energy_company"' in signup.data
     assert b'name="meter_value"' in home.data
