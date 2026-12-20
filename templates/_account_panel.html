@@ -271,7 +271,7 @@
           {% for passkey in current_customer_passkeys %}
             <tr>
               <td>{{ passkey.nickname or "Unnamed passkey" }}</td>
-              <td>{{ passkey.last_used_at or "Not used yet" }}</td>
+              <td>{{ passkey.last_used_at|long_datetime or "Not used yet" }}</td>
               <td class="action-cell">
                 <form action="{{ url_for('customer_passkey_delete', credential_id=passkey.id) }}" method="post">
                   <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
@@ -465,7 +465,7 @@
       <h3>{{ provider_status.headline }}</h3>
       <p class="plain-note">{{ provider_status.detail }}</p>
       {% if provider_status.last_reading %}
-        <p class="plain-note"><strong>Latest reading we have:</strong> {{ provider_status.last_reading_label }}{% if provider_status.days_since %} ({{ provider_status.days_since }} day{{ "" if provider_status.days_since == 1 else "s" }} ago){% endif %}.{% if provider_status.last_success %} Last automatic update: {{ provider_status.last_success }}.{% endif %}</p>
+        <p class="plain-note"><strong>Latest reading we have:</strong> {{ provider_status.last_reading_label }}{% if provider_status.days_since %} ({{ provider_status.days_since }} day{{ "" if provider_status.days_since == 1 else "s" }} ago){% endif %}.{% if provider_status.last_success %} Last automatic update: {{ provider_status.last_success|long_datetime }}.{% endif %}</p>
         {% if provider_status.stale %}<p class="plain-note"><strong>No new data has arrived for {{ provider_status.days_since }} days.</strong> {{ provider_status.stale_reason }}</p>{% endif %}
       {% else %}
         <p class="plain-note"><strong>No readings yet.</strong> Your report starts once the first file or connection brings some in.</p>
@@ -505,12 +505,12 @@
       </p>
       {% if data_permission_active %}
         {% if current_customer_data_authorization and current_customer_data_authorization.active %}
-          <p class="permission-detail">Granted {{ current_customer_data_authorization.granted_at|replace("T", " ") }}.</p>
+          <p class="permission-detail">Granted {{ current_customer_data_authorization.granted_at|long_datetime }}</p>
         {% elif not is_customer and current_data_authorizations %}
           {% set active_permissions = current_data_authorizations|selectattr('active')|list %}
           {% if active_permissions %}
             <p class="permission-detail">
-              Granted by {{ active_permissions[0].customer_name or active_permissions[0].customer_email }} on {{ active_permissions[0].granted_at|replace("T", " ") }}.
+              Granted by {{ active_permissions[0].customer_name or active_permissions[0].customer_email }} on {{ active_permissions[0].granted_at|long_datetime }}
             </p>
           {% endif %}
         {% endif %}
@@ -700,12 +700,12 @@
               </td>
               <td>
                 {% if connection.last_sync_attempt_at %}
-                  {{ connection.last_sync_attempt_at }}
+                  {{ connection.last_sync_attempt_at|long_datetime }}
                   {% if connection.last_sync_at and connection.last_sync_status != "success" %}
-                    <div class="table-note">Last successful sync {{ connection.last_sync_at }}</div>
+                    <div class="table-note">Last successful sync {{ connection.last_sync_at|long_datetime }}</div>
                   {% endif %}
                 {% elif connection.last_sync_at %}
-                  {{ connection.last_sync_at }}
+                  {{ connection.last_sync_at|long_datetime }}
                 {% else %}
                   Not synced yet
                 {% endif %}

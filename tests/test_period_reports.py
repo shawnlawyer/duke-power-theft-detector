@@ -23,9 +23,9 @@ def test_a_week_runs_sunday_to_saturday_across_months_and_years():
     assert period_reports.bounds("week", date(2024, 1, 6)) == (date(2023, 12, 31), date(2024, 1, 6))        # The Saturday.
     assert period_reports.bounds("month", date(2024, 2, 10)) == (date(2024, 2, 1), date(2024, 2, 29))       # Leap year.
     assert period_reports.bounds("year", date(2024, 7, 4)) == (date(2024, 1, 1), date(2024, 12, 31))
-    assert period_reports.label("week", date(2023, 12, 31), date(2024, 1, 6)) == "Dec 31, 2023 to Jan 6, 2024"
-    assert period_reports.label("week", date(2024, 2, 11), date(2024, 2, 17)) == "Feb 11 to 17, 2024"
-    assert period_reports.label("week", date(2024, 2, 25), date(2024, 3, 2)) == "Feb 25 to Mar 2, 2024"
+    assert period_reports.label("week", date(2023, 12, 31), date(2024, 1, 6)) == "December 31st, 2023 to January 6th, 2024"
+    assert period_reports.label("week", date(2024, 2, 11), date(2024, 2, 17)) == "February 11th, 2024 to February 17th, 2024"
+    assert period_reports.label("week", date(2024, 2, 25), date(2024, 3, 2)) == "February 25th, 2024 to March 2nd, 2024"
     assert period_reports.label("month", date(2024, 2, 1), date(2024, 2, 29)) == "February 2024"
 
 
@@ -57,7 +57,7 @@ def test_weeks_and_years_split_at_the_right_midnight():
     years = period_reports.build(rows, "year")["periods"]
 
     assert [(week["label"], week["days_measured"], week["complete"]) for week in weeks] == [
-        ("Dec 24 to 30, 2023", 3, False), ("Dec 31, 2023 to Jan 6, 2024", 7, True), ("Jan 7 to 13, 2024", 2, False)]
+        ("December 24th, 2023 to December 30th, 2023", 3, False), ("December 31st, 2023 to January 6th, 2024", 7, True), ("January 7th, 2024 to January 13th, 2024", 2, False)]
     assert [(year["label"], year["days_measured"], year["days_in_period"]) for year in years] == [("2024", 8, 366), ("2023", 4, 365)]
 
 
@@ -106,12 +106,12 @@ def table(client, period, **query):
 def test_the_pages_show_each_period_with_its_coverage(home):
     _doc, months = table(home, "month")
     assert [row[:4] + row[5:] for row in months] == [                    # Everything but the flagged-days column.
-        ["November 2024 Incomplete", "121.0", "24.2 kWh", "1.0 kW", "5 of 30", "+0.8%", "2024-11-03 · 25.0 kWh"],
-        ["October 2024 Incomplete", "48.0", "24.0 kWh", "1.0 kW", "2 of 31", "-", "2024-10-30 · 24.0 kWh"],
+        ["November 2024 Incomplete", "121.0", "24.2 kWh", "1.0 kW", "5 of 30", "+0.8%", "November 3rd, 2024 · 25.0 kWh"],
+        ["October 2024 Incomplete", "48.0", "24.0 kWh", "1.0 kW", "2 of 31", "-", "October 30th, 2024 · 24.0 kWh"],
     ]
     # The 25-hour day when the clocks go back is one day with 25 kWh, in its own week.
     _doc, weeks = table(home, "week", sort="start", dir="asc")
-    assert [(row[0], row[1], row[5]) for row in weeks] == [("Oct 27 to Nov 2, 2024 Incomplete", "96.0", "4 of 7"), ("Nov 3 to 9, 2024 Incomplete", "73.0", "3 of 7")]
+    assert [(row[0], row[1], row[5]) for row in weeks] == [("October 27th, 2024 to November 2nd, 2024 Incomplete", "96.0", "4 of 7"), ("November 3rd, 2024 to November 9th, 2024 Incomplete", "73.0", "3 of 7")]
     document, years = table(home, "year")
     assert years[0][0] == "2024 Incomplete" and years[0][5] == "7 of 366"
     assert "Nothing is estimated for days without readings." in document.text_content()

@@ -82,9 +82,9 @@ def test_another_person_with_the_same_id_is_not_mistaken_for_a_repeat(env):
 def test_a_crash_or_a_page_of_errors_is_not_remembered(env, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("unexpected")
-    monkeypatch.setattr(app, "customer_can_manage_own_history_without_data_permission", boom)
+    monkeypatch.setattr(app.customer_notes, "can_write", boom)
     assert note(env).status_code == 500
-    monkeypatch.setattr(app, "customer_can_manage_own_history_without_data_permission", lambda *a, **k: True)
+    monkeypatch.setattr(app.customer_notes, "can_write", lambda *a, **k: True)
     with app.get_db_connection() as conn:
         assert conn.execute("SELECT COUNT(*) AS n FROM form_submissions").fetchone()["n"] == 0
 

@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block content %}
+<main class="app-layout section-page">
+  <a class="inline-link" href="{{ notes_url }}">← All notes</a>
+  <article class="section-block note-entry {{ 'commission-note' if note.author_kind == 'commission' else 'customer-note' }}">
+    <div class="note-toolbar">
+      <div>{% if note.note_date %}<strong>{{ note.note_date|long_date }}{% if note.note_end_date %} to {{ note.note_end_date|long_date }}{% endif %}</strong>{% endif %}</div>
+      {% if can_edit %}<div class="note-actions">
+        <a class="button-secondary button-small" href="{{ edit_url }}">Edit note</a>
+        <form method="post" action="{{ url_for('delete_account_note', note_id=note.id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="account_number" value="{{ account.account_number }}">
+          <input type="hidden" name="return_to" value="{{ notes_url }}">
+          <button class="button-secondary button-small" type="submit">Delete note</button>
+        </form>
+      </div>{% endif %}
+    </div>
+    <div class="note-body">{{ note.body }}</div>
+    <footer class="note-meta">Created {{ note.created_at|long_datetime }} by {{ note.author_label }}{% if note.author_kind == 'commission' %} · Commission{% endif %}</footer>
+  </article>
+</main>
+{% endblock %}

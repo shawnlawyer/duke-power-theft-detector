@@ -144,4 +144,4 @@ def test_freshness_is_shown_and_missing_data_is_explained(env):
     client = app.web_app.test_client()
     customer_sign_in(client, "owner@example.com")
     page = client.get("/customer/utility?account_number=acct-1").get_data(as_text=True)
-    assert "No new data has arrived for 9 days." in page and "needs to be connected again" in page and "Last automatic update: 2026-11-20" in page
+    assert "No new data has arrived for 9 days." in page and "needs to be connected again" in page and "Last automatic update: November 20th, 2026" in page

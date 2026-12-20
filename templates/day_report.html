@@ -9,7 +9,7 @@
     <section class="section-block report-head">
       <div class="section-header">
         <div>
-          <h2>{{ report.long_date }}</h2>
+          <h2>{{ report.date|long_date }}</h2>
           <p class="plain-note">
             {{ account.display_name }} · account {{ account.account_number }}{% if account.energy_company %} · {{ account.energy_company }}{% endif %}{% if account.meter_value %} · meter {{ account.meter_value }}{% endif %}
             {% if household_profile.address %}<br>{{ household_profile.address }}{% endif %}
@@ -225,7 +225,7 @@
           {% for label in report.labels %}
             <li>
               <strong>{{ label.kind_label }}</strong>{% if label.time_label %} around {{ label.time_label }}{% endif %}{% if label.detail %}: {{ label.detail }}{% endif %}
-              <br><span class="plain-note">Said by {{ label.author_label }} on {{ label.created_at[:10] }}</span>
+              <br><span class="plain-note">Said by {{ label.author_label }} on {{ label.created_at|long_datetime }}</span>
               {% if can_label %}
                 <form class="inline-form" action="{{ url_for('remove_day_label', label_id=label.id) }}" method="post">
                   <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
@@ -317,7 +317,7 @@
         {% if report.notes %}
           <ul class="report-list">
             {% for note in report.notes %}
-              <li>{{ note.body }}<br><span class="plain-note">{{ note.author_label or "" }}{% if note.created_at %} · written {{ note.created_at[:10] }}{% endif %}</span></li>
+              <li>{{ note.body }}<br><span class="plain-note">{{ note.author_label or "" }}{% if note.created_at %} · written {{ note.created_at|long_datetime }}{% endif %}</span></li>
             {% endfor %}
           </ul>
         {% else %}
@@ -357,10 +357,10 @@
             <tr><th scope="row">Readings held for this day</th><td>{{ report.record.readings }}, one about every {{ report.record.interval_minutes }} minutes, covering {{ report.record.hours_covered }} of the day's {{ report.record.hours_in_day }} hours{% if not report.record.complete %} <strong>(incomplete day)</strong>{% endif %}</td></tr>
             <tr><th scope="row">Time zone used</th><td>{{ report.record.time_zone }}</td></tr>
             {% for source in report.record.sources %}
-              <tr><th scope="row">Source file</th><td>{{ source.file }} · {{ source.readings }} reading{{ "" if source.readings == 1 else "s" }} · brought in {{ source.imported_at|replace("T", " ") }}</td></tr>
+              <tr><th scope="row">Source file</th><td>{{ source.file }} · {{ source.readings }} reading{{ "" if source.readings == 1 else "s" }} · brought in {{ source.imported_at|long_datetime }}</td></tr>
             {% endfor %}
             <tr><th scope="row">Record fingerprint</th><td><code class="fingerprint">{{ report.record.fingerprint }}</code></td></tr>
-            <tr><th scope="row">Report prepared</th><td>{{ report.record.prepared_at|replace("T", " ") }} by Home Energy Watch</td></tr>
+            <tr><th scope="row">Report prepared</th><td>{{ report.record.prepared_at|long_datetime }} by Home Energy Watch</td></tr>
           </tbody>
         </table>
       </div>

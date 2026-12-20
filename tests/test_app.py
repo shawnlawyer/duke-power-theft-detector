@@ -252,7 +252,7 @@ def test_compute_alert_events_finds_midnight_spike():
 
     assert events
     assert events[0]["date"] == "2024-01-01"
-    assert events[0]["timestamp_label"].startswith("Jan 01, 2024 at ")
+    assert events[0]["timestamp_label"].startswith("January 1st, 2024 at ")
     assert any(event["previous_timestamp_label"] for event in events)
     assert any(event["previous_kw"] is not None for event in events)
     assert events[0]["expected_kw"] is not None
@@ -265,8 +265,8 @@ def test_build_spike_intervals_keeps_all_spikes_sorted_by_jump():
         [
             {
                 "timestamp": "2024-01-01T02:15:00",
-                "timestamp_label": "Jan 01, 2024 at 2:15 a.m.",
-                "previous_timestamp_full": "Jan 01, 2024 at 2:00 a.m.",
+                "timestamp_label": "January 1st, 2024 at 2:15 a.m.",
+                "previous_timestamp_full": "January 1st, 2024 at 2:00 a.m.",
                 "date": "2024-01-01",
                 "kw": 3.2,
                 "previous_kw": 1.0,
@@ -278,7 +278,7 @@ def test_build_spike_intervals_keeps_all_spikes_sorted_by_jump():
             {
                 "timestamp": "2024-01-02T02:15:00",
                 "timestamp_label": "Jan 02, 2024 at 2:15 a.m.",
-                "previous_timestamp_full": "Jan 02, 2024 at 2:00 a.m.",
+                "previous_timestamp_full": "January 2nd, 2024 at 2:00 a.m.",
                 "date": "2024-01-02",
                 "kw": 5.5,
                 "previous_kw": 1.0,
@@ -301,7 +301,7 @@ def test_build_spike_intervals_keeps_all_spikes_sorted_by_jump():
 
     assert [interval["date"] for interval in intervals] == ["2024-01-02", "2024-01-01"]
     assert intervals[0]["delta_kw"] == 4.5
-    assert intervals[0]["previous_timestamp_full"] == "Jan 02, 2024 at 2:00 a.m."
+    assert intervals[0]["previous_timestamp_full"] == "January 2nd, 2024 at 2:00 a.m."
 
 
 def test_find_top_jumps_includes_previous_reading_time():
@@ -1019,7 +1019,7 @@ def test_build_interval_comparison_aligns_year_over_year_months():
     assert comparison["overview"]["matched_periods"] == 2
     assert comparison["left_only_periods"] == []
     assert comparison["right_only_periods"] == []
-    assert comparison["rows"][0]["comparison_label"] == "Jan 2024 vs Jan 2025"
+    assert comparison["rows"][0]["comparison_label"] == "January 2024 vs January 2025"
     assert round(float(comparison["rows"][0]["total_kwh_delta"]), 1) == 60.0
     assert round(float(comparison["rows"][0]["overnight_baseline_delta_kw"]), 2) == 0.30
     assert comparison["rows"][0]["flagged_nights_delta"] == 1
@@ -1052,11 +1052,11 @@ def test_build_interval_comparison_excludes_unmatched_months_in_mismatched_range
 
     assert comparison["alignment_mode"] == "year_over_year"
     assert comparison["overview"]["matched_periods"] == 2
-    assert comparison["left_only_periods"] == ["Jan 2024"]
-    assert comparison["right_only_periods"] == ["Apr 2025"]
+    assert comparison["left_only_periods"] == ["January 2024"]
+    assert comparison["right_only_periods"] == ["April 2025"]
     assert [row["comparison_label"] for row in comparison["rows"]] == [
-        "Feb 2024 vs Feb 2025",
-        "Mar 2024 vs Mar 2025",
+        "February 2024 vs February 2025",
+        "March 2024 vs March 2025",
     ]
 
 
@@ -2496,11 +2496,11 @@ def test_account_forms_keep_zip_lookup_and_allow_manual_provider_names(tmp_path,
     assert home.status_code == 200
     assert signup.status_code == 200
     assert b"Matched electric company" in home.data
-    assert b"Matched electric company" in signup.data
+    assert b"Matched electric company" not in signup.data
     assert b"Service ZIP code" in home.data
     assert b"Service ZIP code" in signup.data
     assert b"supported utility list" in home.data
-    assert b"supported utility list" in signup.data
+    assert b"See supported companies" in signup.data
     assert b'name="energy_company"' in home.data
     assert b'name="energy_company"' in signup.data
     assert b'name="meter_value"' in home.data
@@ -5435,10 +5435,10 @@ def test_history_notes_are_account_scoped_newest_first_and_owner_deletable(tmp_p
     history_page = client.get("/customer/notes", query_string={"account_number": "acct-1"})
     assert history_page.status_code == 200
     assert b"Notes" in history_page.data
-    assert b"Save note" in history_page.data
-    assert b"Breaker test" in history_page.data
-    assert b"Lighting check" in history_page.data
-    assert b"Delete" in history_page.data
+    assert b"Add a note" in history_page.data
+    assert b"Read note" in history_page.data
+    assert b"Created " in history_page.data
+    assert b"Delete" not in history_page.data
     assert history_page.data.index(b"Second note") < history_page.data.index(b"First note")
 
     customer_sign_in(client, email="reviewer@example.com", password="customer-password-456")
@@ -5473,8 +5473,8 @@ def test_history_notes_are_account_scoped_newest_first_and_owner_deletable(tmp_p
     staff_history = client.get("/notes", query_string={"account_number": "acct-1"})
     assert staff_history.status_code == 200
     assert b"First note" in staff_history.data
-    assert notes[1]["created_at"].replace("T", " ").encode() in staff_history.data
-    assert notes[0]["created_at"].replace("T", " ").encode() not in staff_history.data
+    assert app.long_datetime(notes[1]["created_at"]).encode() in staff_history.data
+    assert app.long_datetime(notes[0]["created_at"]).encode() not in staff_history.data
     assert b"name=\"body\"" not in staff_history.data
 
 
@@ -5540,7 +5540,7 @@ def test_web_comparison_upload_creates_downloadable_packet(tmp_path, monkeypatch
     assert "- Flagged nights: 0 -> 2 (+2)" in packet_text
     assert "Biggest follow-up points:" in packet_text
     assert "comparison_label" in csv_text
-    assert "Jan 2024 vs Jan 2024" in csv_text
+    assert "January 2024 vs January 2024" in csv_text
 
     download = client.get(f"/reports/{packets[0].name}")
     assert download.status_code == 200
@@ -6193,7 +6193,7 @@ def test_each_section_has_its_own_page_and_menu_entry(tmp_path, monkeypatch):
         "/customer/compare": b"data-range-picker",
         "/customer/history": b'name="xml_file"',
         "/customer/get-history": b"guide-index",
-        "/customer/notes": b"Save note",
+        "/customer/notes": b"Add a note",
     }
     for path, marker in pages.items():
         response = client.get(path, query_string={"account_number": "acct-1"})

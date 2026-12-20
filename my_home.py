@@ -81,7 +81,7 @@ def build(api, analysis: dict, account: dict, setup: dict, freshness: dict) -> d
             "reached_kw": None if event.get("kw") is None else round(float(event["kw"]), 2),
         }
 
-    notes = sorted(analysis.get("account_notes") or [], key=lambda note: (str(note.get("note_date") or ""), int(note.get("id") or 0)), reverse=True)
+    notes = sorted(analysis.get("account_notes") or [], key=lambda note: (str(note.get("created_at") or ""), int(note.get("id") or 0)), reverse=True)
     latest_note = None
     if notes:
         text = " ".join(str(notes[0].get("body") or "").split())
@@ -95,7 +95,7 @@ def build(api, analysis: dict, account: dict, setup: dict, freshness: dict) -> d
         "baseline_kw": None if baseline is None else round(float(baseline), 3),
         "night": night,
         "flagged_nights": len(flagged), "jumps": len(jumps),
-        "note_days": int(analysis.get("note_day_count") or 0), "latest_note": latest_note,
+        "note_days": int(analysis.get("note_day_count") or 0), "note_count": len(notes), "latest_note": latest_note,
         "highest_night": highest_night, "largest_jump": largest_jump,
         "setup": None if setup.get("complete") else setup,
     }

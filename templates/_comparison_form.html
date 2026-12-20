@@ -27,7 +27,7 @@
     {% set compare_account = analysis.account if analysis else account %}
     {% set saved_range = history_date_range(compare_account.account_number) %}
     {% if saved_range.start %}
-      <p class="plain-note">Saved readings run from {{ saved_range.start }} to {{ saved_range.end }}.</p>
+      <p class="plain-note">Saved readings run from {{ saved_range.start|long_date }} to {{ saved_range.end|long_date }}.</p>
     {% endif %}
     <div class="range-pair">
       {% for period, period_label in [('left', 'Earlier period'), ('right', 'Later period')] %}

@@ -1,4 +1,4 @@
-"""Utility commission review: a commission reads the homes in its own state, and only reads.
+"""Utility commission review: a commission reads the homes in its own state, and may add its own notes.
 
 Two things have to be true before a reviewer can open a home:
 
@@ -23,14 +23,15 @@ VISIBLE = (
     "yearly, hourly pattern, spike intervals and side-by-side comparisons",
     "The home's profile: service address, utility, people in the home, size, heating, cooling and water heater",
     "Everything listed in the home: appliances and other loads, and the breaker box",
-    "Dated notes and day labels written for this home, and the rules used to flag days",
+    "Customer and commission notes, day labels, and the rules used to flag days",
     "Where the home is on a map, and how it compares with other homes in the same state",
 )
 HIDDEN = (
     "Your sign-in, password, email address and the other people you gave access to",
     "Billing, payment and subscription details",
     "Questions asked in the Household Guide and the answers given",
-    "Any way to change, upload, download or delete anything",
+    "Editing or deleting customer notes or another reviewer\'s notes",
+    "Changing the home, its readings or settings, or uploading or downloading data",
 )
 
 STATES = {

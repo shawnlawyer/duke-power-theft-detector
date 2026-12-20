@@ -1807,3 +1807,16 @@ label > small {
 .analysis-grid.is-single { grid-template-columns: minmax(0, 1fr); }
 .analysis-grid.is-single .analysis-sidebar:empty,
 .analysis-grid.view-alerts .analysis-sidebar { display: none; }
+
+/* Notes retain the existing cards, with authorship visible in text as well as color. */
+.note-entry.customer-note { border-left: 4px solid #278b63; }
+.note-entry.commission-note { border-left: 4px solid #3979be; }
+.note-link { color: inherit; text-decoration: none; display: block; }
+.note-link .note-body { margin: 12px 0; }
+.note-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border, #dce5e3); padding-bottom: 16px; margin-bottom: 24px; }
+.note-actions { display: flex; gap: 8px; align-items: center; }
+.note-actions form { margin: 0; }
+.note-entry > .note-meta { margin-top: 24px; }
+
+.notes-list .note-entry { padding: 16px; }
+.note-entry .note-body { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -156,7 +156,7 @@ def test_a_column_heading_sorts_on_the_server_and_a_second_click_reverses(site):
 def test_a_days_report_steps_in_the_order_the_table_is_in(site):
     _response, document = get(site, "/days", sort="peak", dir="asc")
     first = document.xpath('//tbody[@data-day-table-body]//a[@data-day-report]')[0]
-    assert first.get("href") == f"/day-report?account_number=acct-1&date={first.text}&sort=peak&dir=asc"
+    assert first.get("href") == f"/day-report?account_number=acct-1&date={listed_days(document)[0]}&sort=peak&dir=asc"
     report = site.get(first.get("href"))
     assert report.status_code == 200 and f"Day 1 of {DAYS}, lowest highest reading first" in report.get_data(as_text=True)
     # In the usual order the links say so too, so the report and the table can never disagree.
@@ -440,7 +440,7 @@ def test_everything_else_in_the_address_is_kept(site):
     answer = site.get("/day-report", query_string={"date": "2024-03-01", "sort": "total", "dir": "asc"})
     assert answer.headers["Location"] == "/day-report?date=2024-03-01&sort=total&dir=asc&account_number=acct-1"
     page = site.get(answer.headers["Location"])
-    assert page.status_code == 200 and "March 1, 2024" in page.get_data(as_text=True)
+    assert page.status_code == 200 and "March 1st, 2024" in page.get_data(as_text=True)
 
 
 def test_the_last_home_opened_is_the_one(site):
