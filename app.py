@@ -16313,7 +16313,9 @@ def create_web_app() -> Flask:
             "customer_signup.html",
             page_title="Add an Electric Account" if adding_for is not None else "Create Your Account",
             adding_for=adding_for,
-            active_account_number=(choose_customer_account_number(str(adding_for["email"])) or "") if adding_for else "",
+            active_account_number=(
+                choose_customer_account_number(str(adding_for["email"]), request.args.get("account_number")) or ""
+            ) if adding_for else "",
             selected_plan_id=signup_form["plan_id"],
             signup_form=signup_form,
             commission_notice=commission_notice,
