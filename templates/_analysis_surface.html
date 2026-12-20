@@ -356,7 +356,7 @@
     <div class="analysis-sidebar">
 
       {% if view == 'setup' %}
-      <section class="section-block assistant-panel" id="household-onboarding" data-proposal-url="{{ url_for('api_equipment_proposal') }}" data-confirm-url="{{ url_for('api_confirm_equipment_proposal') }}" data-account-number="{{ analysis.account.account_number }}">
+      <section class="section-block assistant-panel" id="household-onboarding" data-proposal-url="{{ url_for('api_equipment_proposal') }}" data-csrf="{{ csrf_token() }}" data-confirm-url="{{ url_for('api_confirm_equipment_proposal') }}" data-account-number="{{ analysis.account.account_number }}">
         <div class="section-header">
           <div>
             <p class="section-kicker">Home setup</p>
@@ -376,7 +376,7 @@
       {% endif %}
 
       {% if view == 'ask' %}
-      <section class="section-block assistant-panel" id="household-assistant" data-api-url="{{ url_for('api_household_assistant') }}" data-history-url="{{ url_for('api_household_assistant_history') }}" data-account-number="{{ analysis.account.account_number }}">
+      <section class="section-block assistant-panel" id="household-assistant" data-api-url="{{ url_for('api_household_assistant') }}" data-csrf="{{ csrf_token() }}" data-history-url="{{ url_for('api_household_assistant_history') }}" data-account-number="{{ analysis.account.account_number }}">
         <div class="section-header">
           <div>
             <h2>Ask what happened</h2>

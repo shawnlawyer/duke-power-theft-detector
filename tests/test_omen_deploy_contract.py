@@ -27,6 +27,16 @@ class OmenDeployContractTest(unittest.TestCase):
         self.assertNotIn("tests/", ignored_paths)
         self.assertNotIn("tests", ignored_paths)
 
+    def test_docker_build_context_omits_secret_files_whatever_they_are_called(self):
+        ignored_paths = (ROOT / ".dockerignore").read_text().splitlines()
+
+        for entry in (".env", ".env.*", "**/.env", "**/.env.*", "*.pem", "*.key"):
+            self.assertIn(entry, ignored_paths)
+        # The example files hold placeholders only and stay available to the tests in the image.
+        for entry in ("!.env.omen.example", "!deploy/ec2/.env.production.example"):
+            self.assertIn(entry, ignored_paths)
+            self.assertGreater(ignored_paths.index(entry), ignored_paths.index("**/.env.*"))
+
     def test_gitignore_covers_local_clutter(self):
         ignored_paths = (ROOT / ".gitignore").read_text().splitlines()
 
