@@ -505,12 +505,12 @@
       </p>
       {% if data_permission_active %}
         {% if current_customer_data_authorization and current_customer_data_authorization.active %}
-          <p class="permission-detail">Granted {{ current_customer_data_authorization.granted_at|long_datetime }}.</p>
+          <p class="permission-detail">Granted {{ current_customer_data_authorization.granted_at|long_datetime }}</p>
         {% elif not is_customer and current_data_authorizations %}
           {% set active_permissions = current_data_authorizations|selectattr('active')|list %}
           {% if active_permissions %}
             <p class="permission-detail">
-              Granted by {{ active_permissions[0].customer_name or active_permissions[0].customer_email }} on {{ active_permissions[0].granted_at|long_datetime }}.
+              Granted by {{ active_permissions[0].customer_name or active_permissions[0].customer_email }} on {{ active_permissions[0].granted_at|long_datetime }}
             </p>
           {% endif %}
         {% endif %}
