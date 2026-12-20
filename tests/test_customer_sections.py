@@ -314,7 +314,9 @@ def test_alert_settings_hold_the_rules_the_reference_day_and_the_email_choices(h
 def test_flagged_days_is_the_days_table_opened_on_the_flagged_ones(home):
     document, html = doc(home, "/customer/days", show="flagged")
     assert title(document) == "Flagged days" and "data-day-table-body" in html
-    assert 'new URLSearchParams(window.location.search).get("show")' in (Path(app.__file__).parent / "static" / "app.js").read_text()
+    # The server chooses the flagged days; the page script is not involved.
+    assert document.xpath('//a[@data-day-filter][@aria-current="true"]/text()') == ["Flagged"]
+    assert 'get("show")' not in (Path(app.__file__).parent / "static" / "app.js").read_text()
     plain, _html = doc(home, "/customer/days")
     assert title(plain) == "Days"
 

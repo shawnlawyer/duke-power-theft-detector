@@ -612,14 +612,6 @@
   const subheadingTarget = document.getElementById("detail-subheading");
   // Day names are plain links to each day's report. Only an inspector on the page loads a day in place.
   const dayButtons = root ? Array.from(document.querySelectorAll("button.day-select")) : [];
-  const dayRows = Array.from(document.querySelectorAll(".day-row"));
-  const dayTableBody = document.querySelector("[data-day-table-body]");
-  const dayFilterButtons = Array.from(document.querySelectorAll("[data-day-filter]"));
-  const daySortButtons = Array.from(document.querySelectorAll("[data-day-sort]"));
-  const spikeSortButtons = Array.from(document.querySelectorAll("[data-spike-sort]"));
-  // Both tables open newest first. A click on a column heading sorts by it; a second click reverses it.
-  const daySort = { key: "date", direction: "desc" };
-  const spikeSort = { key: "timestamp", direction: "desc" };
   const initialEl = document.getElementById("initial-day-detail");
   const notesEl = document.getElementById("analysis-notes-data");
   const noteModal = document.getElementById("note-modal");
@@ -637,15 +629,7 @@
   const loadTestAllOn = document.getElementById("load-test-all-on");
   const loadTestClear = document.getElementById("load-test-clear");
   const loadTestInputs = Array.from(document.querySelectorAll(".load-test-count"));
-  const spikeDataEl = document.getElementById("spike-interval-data");
-  const spikeTableBody = document.getElementById("spike-table-body");
-  const spikePageSizeSelect = document.getElementById("spike-page-size");
-  const spikePrevButton = document.getElementById("spike-prev");
-  const spikeNextButton = document.getElementById("spike-next");
-  const spikeStatusTarget = document.getElementById("spike-status");
   let currentDetail = null;
-  let activeDayFilter = "all";
-  let spikePageIndex = 0;
 
   const settings = {
     account_number: root?.dataset.accountNumber,
@@ -663,15 +647,8 @@
       accountNotes = [];
     }
   }
-  let spikeIntervals = [];
-  if (spikeDataEl?.textContent) {
-    try {
-      const parsedSpikes = JSON.parse(spikeDataEl.textContent);
-      spikeIntervals = Array.isArray(parsedSpikes) ? parsedSpikes : [];
-    } catch (error) {
-      spikeIntervals = [];
-    }
-  }
+  // The daily table and the spike table are sorted, filtered and paged by the server (table_pages.py):
+  // their headings, filters and Previous/Next are ordinary links.
 
   function escapeHtml(value) {
     return String(value)
@@ -698,105 +675,11 @@
     return `${prefix}${numeric.toFixed(3).replace(/\.?0+$/, "")}${suffix || ""}`;
   }
 
-  function numericValue(value, fallback = Number.NEGATIVE_INFINITY) {
-    if (value === null || value === undefined || value === "") {
-      return fallback;
-    }
-    const numeric = Number(value);
-    return Number.isFinite(numeric) ? numeric : fallback;
-  }
-
   // The moment a reading was taken, as a number. Sorting the text would put the repeated hour
   // at the end of daylight time, and anything written like "1:15 p.m.", in the wrong place.
   function instantOf(value) {
     const parsed = Date.parse(String(value || ""));
     return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-  }
-
-  function chooseSort(state, key, buttons, attribute) {
-    if (state.key === key) {
-      state.direction = state.direction === "desc" ? "asc" : "desc";
-    } else {
-      state.key = key;
-      state.direction = "desc";        // A new column starts newest or highest first.
-    }
-    showSort(state, buttons, attribute);
-  }
-
-  function showSort(state, buttons, attribute) {
-    buttons.forEach((button) => {
-      const heading = button.closest("th");
-      if (!heading) {
-        return;
-      }
-      const active = button.dataset[attribute] === state.key;
-      heading.setAttribute("aria-sort", active ? (state.direction === "desc" ? "descending" : "ascending") : "none");
-    });
-  }
-
-  function compareSpikeIntervals(left, right) {
-    const newestFirst = instantOf(right.timestamp) - instantOf(left.timestamp);
-    if (spikeSort.key === "timestamp") {
-      return spikeSort.direction === "desc" ? newestFirst : -newestFirst;
-    }
-    const difference = numericValue(right[spikeSort.key]) - numericValue(left[spikeSort.key]);
-    // Equal values fall back to newest first, so the order never looks random.
-    return (spikeSort.direction === "desc" ? difference : -difference) || newestFirst;
-  }
-
-  function renderSpikeIntervals() {
-    if (!spikeTableBody) {
-      return;
-    }
-
-    const total = spikeIntervals.length;
-    if (!total) {
-      if (spikeStatusTarget) {
-        spikeStatusTarget.textContent = "No jumps";
-      }
-      if (spikePrevButton) {
-        spikePrevButton.disabled = true;
-      }
-      if (spikeNextButton) {
-        spikeNextButton.disabled = true;
-      }
-      return;
-    }
-
-    const sortedSpikes = [...spikeIntervals].sort(compareSpikeIntervals);
-    const pageSizeValue = spikePageSizeSelect?.value || "25";
-    const pageSize = pageSizeValue === "all" ? total : Math.max(1, Number(pageSizeValue) || 25);
-    const pageCount = Math.max(1, Math.ceil(total / pageSize));
-    spikePageIndex = Math.max(0, Math.min(spikePageIndex, pageCount - 1));
-    const start = spikePageIndex * pageSize;
-    const pageRows = sortedSpikes.slice(start, start + pageSize);
-    const end = start + pageRows.length;
-
-    spikeTableBody.innerHTML = pageRows
-      .map(
-        (row) => `
-          <tr>
-            <td>${escapeHtml(row.previous_timestamp_full || row.previous_timestamp_label || "Earlier interval")}</td>
-            <td class="num">${escapeHtml(formatNumber(row.previous_kw, " kW"))}</td>
-            <td>${escapeHtml(row.timestamp_label || row.timestamp || "Later interval")}</td>
-            <td class="num">${escapeHtml(formatNumber(row.kw, " kW"))}</td>
-            <td class="num">${escapeHtml(formatSigned(row.delta_kw, " kW"))}</td>
-            <td class="num">${escapeHtml(formatSigned(row.excess_kw, " kW"))}</td>
-            <td><span class="pill danger">Spike</span></td>
-          </tr>
-        `
-      )
-      .join("");
-
-    if (spikeStatusTarget) {
-      spikeStatusTarget.textContent = `${start + 1}-${end} of ${total} jump${total === 1 ? "" : "s"}`;
-    }
-    if (spikePrevButton) {
-      spikePrevButton.disabled = spikePageIndex <= 0;
-    }
-    if (spikeNextButton) {
-      spikeNextButton.disabled = spikePageIndex >= pageCount - 1;
-    }
   }
 
   function describeChange(value, suffix) {
@@ -879,55 +762,6 @@
     detailNoteButton.dataset.noteDate = detail.date;
     detailNoteIndicator.hidden = false;
     detailNoteIndicator.textContent = `${noteCount} note${noteCount === 1 ? "" : "s"}`;
-  }
-
-  function sortRows(rows) {
-    const byNumber = (row, key, fallback = -1) => {
-      const numeric = Number(row.dataset[key]);
-      return Number.isFinite(numeric) ? numeric : fallback;
-    };
-    // Dates here are written year-month-day, so comparing them as text is comparing them as dates.
-    const newestFirst = (left, right) => String(right.dataset.date).localeCompare(String(left.dataset.date));
-    const sign = daySort.direction === "desc" ? 1 : -1;
-    const sorted = [...rows];
-    sorted.sort((left, right) => {
-      if (daySort.key === "date") {
-        return sign * newestFirst(left, right);
-      }
-      let difference = byNumber(right, daySort.key) - byNumber(left, daySort.key);
-      if (daySort.key === "severity" && difference === 0) {
-        difference = byNumber(right, "suspicious") - byNumber(left, "suspicious");
-      }
-      return sign * difference || newestFirst(left, right);
-    });
-    return sorted;
-  }
-
-  function applyDayExplorerState() {
-    if (!dayTableBody || !dayRows.length) {
-      return;
-    }
-    const filteredRows = dayRows.filter((row) => {
-      if (activeDayFilter === "flagged") {
-        return row.dataset.suspicious === "1";
-      }
-      if (activeDayFilter === "notes") {
-        return Number(row.dataset.noteCount || 0) > 0;
-      }
-      if (activeDayFilter === "quiet") {
-        return row.dataset.suspicious === "0";
-      }
-      return true;
-    });
-
-    dayRows.forEach((row) => {
-      row.hidden = !filteredRows.includes(row);
-    });
-
-    const sortedRows = sortRows(filteredRows);
-    sortedRows.forEach((row) => {
-      dayTableBody.appendChild(row);
-    });
   }
 
   function setActiveRow(date) {
@@ -1452,65 +1286,6 @@
     }
   });
 
-  dayFilterButtons.forEach((button) => {
-    button.addEventListener("click", () => {
-      activeDayFilter = button.dataset.dayFilter || "all";
-      dayFilterButtons.forEach((candidate) => {
-        candidate.classList.toggle("active", candidate === button);
-      });
-      applyDayExplorerState();
-    });
-  });
-  // "Flagged days" opens this same table with the flagged days already chosen.
-  const shownFirst = new URLSearchParams(window.location.search).get("show");
-  if (shownFirst) dayFilterButtons.find((button) => button.dataset.dayFilter === shownFirst)?.click();
-
-  // A day's full report is stepped through in the order the table is in when the link is used.
-  document.querySelectorAll("[data-day-report]").forEach((link) => {
-    link.addEventListener("click", () => {
-      const target = new URL(link.href, window.location.href);
-      target.searchParams.set("sort", daySort.key);
-      target.searchParams.set("dir", daySort.direction);
-      link.href = target.toString();
-    });
-  });
-
-  daySortButtons.forEach((button) => {
-    button.addEventListener("click", () => {
-      chooseSort(daySort, button.dataset.daySort, daySortButtons, "daySort");
-      applyDayExplorerState();
-    });
-  });
-
-  spikeSortButtons.forEach((button) => {
-    button.addEventListener("click", () => {
-      chooseSort(spikeSort, button.dataset.spikeSort, spikeSortButtons, "spikeSort");
-      spikePageIndex = 0;
-      renderSpikeIntervals();
-    });
-  });
-
-  if (spikePageSizeSelect) {
-    spikePageSizeSelect.addEventListener("change", () => {
-      spikePageIndex = 0;
-      renderSpikeIntervals();
-    });
-  }
-
-  if (spikePrevButton) {
-    spikePrevButton.addEventListener("click", () => {
-      spikePageIndex -= 1;
-      renderSpikeIntervals();
-    });
-  }
-
-  if (spikeNextButton) {
-    spikeNextButton.addEventListener("click", () => {
-      spikePageIndex += 1;
-      renderSpikeIntervals();
-    });
-  }
-
   if (loadTestInterval) {
     loadTestInterval.addEventListener("change", updateLoadTest);
   }
@@ -1553,8 +1328,6 @@
     currentDetail = initialDetail;
     populateLoadTestIntervals(initialDetail);
   }
-  renderSpikeIntervals();
-  applyDayExplorerState();
   updateLoadTest();
 
   const assistant = document.getElementById("household-assistant");
@@ -1587,7 +1360,7 @@
       try {
         const response = await fetch(assistant.dataset.apiUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": assistant.dataset.csrf || "" },
           body: JSON.stringify({ account_number: assistant.dataset.accountNumber, question, date: assistantDate?.value || null }),
         });
         const payload = await response.json();
@@ -1712,7 +1485,7 @@
       try {
         const response = await fetch(onboarding.dataset.proposalUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": onboarding.dataset.csrf || "" },
           body: JSON.stringify({ account_number: onboarding.dataset.accountNumber, statement }),
         });
         const payload = await response.json();
@@ -1735,7 +1508,7 @@
       try {
         const response = await fetch(onboarding.dataset.confirmUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": onboarding.dataset.csrf || "" },
           body: JSON.stringify({ account_number: onboarding.dataset.accountNumber, proposal }),
         });
         const payload = await response.json();
@@ -1775,8 +1548,7 @@
     loadDetail(initialDetail.date)
       .then((detail) => {
         renderDetail(detail);
-        applyDayExplorerState();
-        updateLoadTest();
+              updateLoadTest();
       })
       .catch(() => {
         // Keep the weather column hidden when the initial detail refresh is unavailable.

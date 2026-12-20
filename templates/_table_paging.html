@@ -1,0 +1,31 @@
+{# Rows per page, Previous and Next for a table from table_pages. Needs: table, endpoint, number. #}
+<div class="pagination-row table-paging" aria-live="polite">
+  <form class="table-rows" method="get" action="{{ url_for(endpoint) }}#{{ table.anchor }}">
+    <input type="hidden" name="account_number" value="{{ number }}">
+    {% if table.show != 'all' %}<input type="hidden" name="show" value="{{ table.show }}">{% endif %}
+    {% if table.sort != table.default_sort or table.dir != 'desc' %}
+      <input type="hidden" name="sort" value="{{ table.sort }}">
+      <input type="hidden" name="dir" value="{{ table.dir }}">
+    {% endif %}
+    <label class="sort-field">
+      <span>Rows</span>
+      <select name="rows" data-auto-submit>
+        {% for choice in (25, 50, 100, 'all') %}
+          <option value="{{ choice }}"{% if table.per_page == choice %} selected{% endif %}>{{ 'All' if choice == 'all' else choice }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit" class="button-secondary button-small" data-auto-submit-button>Show</button>
+  </form>
+  {% if table.previous %}
+    <a class="button-secondary button-small" rel="prev" href="{{ table_link(endpoint, number, table, page=table.previous) }}">Previous</a>
+  {% else %}
+    <span class="button-secondary button-small is-disabled" aria-disabled="true">Previous</span>
+  {% endif %}
+  <span class="table-paging-status">{% if table.total %}{{ table.first }}-{{ table.last }} of {{ table.total }} {{ table.noun }}{% if table.total != 1 %}s{% endif %}{% else %}No {{ table.noun }}s{% endif %}</span>
+  {% if table.next %}
+    <a class="button-secondary button-small" rel="next" href="{{ table_link(endpoint, number, table, page=table.next) }}">Next</a>
+  {% else %}
+    <span class="button-secondary button-small is-disabled" aria-disabled="true">Next</span>
+  {% endif %}
+</div>

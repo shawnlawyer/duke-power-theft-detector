@@ -33,6 +33,7 @@ from datetime import date as ddate, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+from xml.sax.saxutils import escape as xml_escape
 from urllib.request import Request, urlopen
 import urllib.request
 import http.client
@@ -70,6 +71,7 @@ from werkzeug.utils import secure_filename
 from utility_guides import UTILITY_DOWNLOAD_GUIDES, get_utility_download_guide
 import account_cleanup
 import alert_rules
+import analysis_cache
 import breaker_box
 import commission_directory
 import commission_review
@@ -91,6 +93,7 @@ import period_reports
 import provider_status
 import signup_recovery
 import submit_guard
+import table_pages
 import usage_alerts
 import weather_noaa
 import audit_repair
@@ -185,6 +188,19 @@ FLAGGED_INTERVAL_CAVEAT = "Flagged intervals are prompts for review, not proof o
 HOUSEHOLD_ASSISTANT_MAX_QUESTION_CHARS = 2000
 HOUSEHOLD_ASSISTANT_RATE_LIMIT = 20
 HOUSEHOLD_ASSISTANT_RATE_WINDOW_SECONDS = 60 * 60
+# The equipment description helper can call a paid model, so it has the same hourly limit.
+EQUIPMENT_PROPOSAL_MAX_STATEMENT_CHARS = 4000
+EQUIPMENT_PROPOSAL_RATE_LIMIT = 20
+EQUIPMENT_PROPOSAL_RATE_WINDOW_SECONDS = 60 * 60
+# Passkey sign-in starts: enough for a household behind one address, too few to probe with.
+PASSKEY_START_LIMIT_PER_ADDRESS = 30
+PASSKEY_START_LIMIT_PER_EMAIL = 30
+PASSKEY_START_WINDOW_SECONDS = 10 * 60
+# Guesses at an authenticator code or password by someone already signed in.
+STAFF_CONFIRMATION_ATTEMPTS = 5
+STAFF_CONFIRMATION_WINDOW_SECONDS = 15 * 60
+CUSTOMER_DATA_EXPORT_LIMIT = 5
+CUSTOMER_DATA_EXPORT_WINDOW_SECONDS = 10 * 60
 
 
 def get_application_log_level() -> int:
@@ -4203,43 +4219,78 @@ def auth_rate_limit_status(scope: str, identity_hash: str, now_epoch: int | None
     }
 
 
+def count_rate_limit_attempt(
+    conn,
+    scope: str,
+    identity_hash: str,
+    now: int,
+    window_seconds: int,
+    block_at: int | None = None,
+    block_seconds: int = 0,
+) -> dict[str, int | None]:
+    """Add one attempt in a single statement and return the row as it now stands.
+
+    Reading the count and then writing count + 1 lets two requests that arrive together
+    both read the same number, so one attempt goes uncounted. Here the database adds one
+    to whatever is stored at the moment it writes, so every attempt is counted even when
+    many arrive at once.
+    """
+    first_block = now + block_seconds if block_at is not None and block_at <= 1 else None
+    conn.execute(
+        """
+        INSERT INTO auth_rate_limits (
+            scope, identity_hash, window_start_epoch, attempt_count, blocked_until_epoch, updated_at
+        )
+        VALUES (?, ?, ?, 1, ?, ?)
+        ON CONFLICT(scope, identity_hash) DO UPDATE SET
+            window_start_epoch = CASE
+                WHEN excluded.window_start_epoch - auth_rate_limits.window_start_epoch >= ?
+                THEN excluded.window_start_epoch ELSE auth_rate_limits.window_start_epoch END,
+            attempt_count = CASE
+                WHEN excluded.window_start_epoch - auth_rate_limits.window_start_epoch >= ?
+                THEN 1 ELSE auth_rate_limits.attempt_count + 1 END,
+            blocked_until_epoch = CASE
+                WHEN ? = 0 THEN auth_rate_limits.blocked_until_epoch
+                WHEN (CASE
+                    WHEN excluded.window_start_epoch - auth_rate_limits.window_start_epoch >= ?
+                    THEN 1 ELSE auth_rate_limits.attempt_count + 1 END) >= ?
+                THEN excluded.window_start_epoch + ? ELSE NULL END,
+            updated_at = excluded.updated_at
+        """,
+        (
+            scope, identity_hash, now, first_block, timestamp_now(),
+            window_seconds, window_seconds,
+            0 if block_at is None else 1, window_seconds, block_at or 0, block_seconds,
+        ),
+    )
+    row = conn.execute(
+        """
+        SELECT window_start_epoch, attempt_count, blocked_until_epoch
+        FROM auth_rate_limits
+        WHERE scope = ? AND identity_hash = ?
+        """,
+        (scope, identity_hash),
+    ).fetchone()
+    return {
+        "window_start": int(row["window_start_epoch"]),
+        "attempt_count": int(row["attempt_count"]),
+        "blocked_until": None if row["blocked_until_epoch"] is None else int(row["blocked_until_epoch"]),
+    }
+
+
 def record_auth_failure(scope: str, identity_hash: str, now_epoch: int | None = None) -> dict[str, int | bool]:
     now = int(time.time()) if now_epoch is None else int(now_epoch)
     with get_db_connection() as conn:
-        row = conn.execute(
-            """
-            SELECT window_start_epoch, attempt_count, blocked_until_epoch
-            FROM auth_rate_limits
-            WHERE scope = ? AND identity_hash = ?
-            """,
-            (scope, identity_hash),
-        ).fetchone()
-        if row is None or now - int(row["window_start_epoch"]) >= AUTH_RATE_LIMIT_WINDOW_SECONDS:
-            window_start = now
-            attempt_count = 1
-        else:
-            window_start = int(row["window_start_epoch"])
-            attempt_count = int(row["attempt_count"]) + 1
-        blocked_until = now + AUTH_RATE_LIMIT_BLOCK_SECONDS if attempt_count >= AUTH_RATE_LIMIT_MAX_ATTEMPTS else None
-        conn.execute(
-            """
-            INSERT INTO auth_rate_limits (
-                scope, identity_hash, window_start_epoch, attempt_count, blocked_until_epoch, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(scope, identity_hash) DO UPDATE SET
-                window_start_epoch = excluded.window_start_epoch,
-                attempt_count = excluded.attempt_count,
-                blocked_until_epoch = excluded.blocked_until_epoch,
-                updated_at = excluded.updated_at
-            """,
-            (scope, identity_hash, window_start, attempt_count, blocked_until, timestamp_now()),
+        counted = count_rate_limit_attempt(
+            conn, scope, identity_hash, now, AUTH_RATE_LIMIT_WINDOW_SECONDS,
+            block_at=AUTH_RATE_LIMIT_MAX_ATTEMPTS, block_seconds=AUTH_RATE_LIMIT_BLOCK_SECONDS,
         )
         conn.commit()
+    blocked = counted["blocked_until"] is not None
     return {
-        "blocked": blocked_until is not None,
-        "retry_after": AUTH_RATE_LIMIT_BLOCK_SECONDS if blocked_until is not None else 0,
-        "attempt_count": attempt_count,
+        "blocked": blocked,
+        "retry_after": AUTH_RATE_LIMIT_BLOCK_SECONDS if blocked else 0,
+        "attempt_count": int(counted["attempt_count"]),
     }
 
 
@@ -4265,36 +4316,12 @@ def consume_rate_limit(
         get_app_secret().encode("utf-8"), f"{scope}:{identity}".encode("utf-8"), hashlib.sha256
     ).hexdigest()
     with get_db_connection() as conn:
-        row = conn.execute(
-            """
-            SELECT window_start_epoch, attempt_count
-            FROM auth_rate_limits
-            WHERE scope = ? AND identity_hash = ?
-            """,
-            (scope, identity_hash),
-        ).fetchone()
-        if row is None or now - int(row["window_start_epoch"]) >= window_seconds:
-            window_start = now
-            attempt_count = 0
-        else:
-            window_start = int(row["window_start_epoch"])
-            attempt_count = int(row["attempt_count"])
-        if attempt_count >= max_attempts:
-            return {"allowed": False, "retry_after": max(1, window_start + window_seconds - now)}
-        conn.execute(
-            """
-            INSERT INTO auth_rate_limits (
-                scope, identity_hash, window_start_epoch, attempt_count, blocked_until_epoch, updated_at
-            )
-            VALUES (?, ?, ?, ?, NULL, ?)
-            ON CONFLICT(scope, identity_hash) DO UPDATE SET
-                window_start_epoch = excluded.window_start_epoch,
-                attempt_count = excluded.attempt_count,
-                updated_at = excluded.updated_at
-            """,
-            (scope, identity_hash, window_start, attempt_count + 1, timestamp_now()),
-        )
+        # Every request is counted, allowed or not, in one statement. The request that
+        # takes the count past the limit is the first one refused, however many arrive together.
+        counted = count_rate_limit_attempt(conn, scope, identity_hash, now, window_seconds)
         conn.commit()
+    if int(counted["attempt_count"]) > max_attempts:
+        return {"allowed": False, "retry_after": max(1, int(counted["window_start"]) + window_seconds - now)}
     return {"allowed": True, "retry_after": 0}
 
 
@@ -6369,7 +6396,9 @@ def audit_csv_value(value: object | None) -> object:
         return ""
     if not isinstance(value, str):
         return value
-    if value.startswith(("=", "+", "-", "@", "\t", "\r")):
+    # A spreadsheet runs a cell as a formula when it starts with one of these, and some
+    # skip leading spaces, tabs and line breaks before deciding.
+    if value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")):
         return f"'{value}"
     return value
 
@@ -13512,6 +13541,28 @@ def analyze_history_store(
     night_multiplier: float = DEFAULT_NIGHT_MULTIPLIER,
     baseline_date: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, float | None, list[dict[str, object]]]:
+    """A home's readings, its days, its baseline and its flagged readings.
+
+    Worked out once and reused while the home's readings and these rules stay the same
+    (see analysis_cache). Each caller gets its own copy.
+    """
+    return analysis_cache.analyse(
+        sys.modules[__name__],
+        lambda: analyze_history_store_now(account_number, tz_name, night_start_str, night_end_str, min_night_kw, night_multiplier, baseline_date),
+        account_number, tz_name, night_start_str, night_end_str, min_night_kw, night_multiplier, baseline_date,
+    )
+
+
+def analyze_history_store_now(
+    account_number: str | None = None,
+    tz_name: str = DEFAULT_TZ,
+    night_start_str: str = DEFAULT_NIGHT_START,
+    night_end_str: str = DEFAULT_NIGHT_END,
+    min_night_kw: float = DEFAULT_MIN_NIGHT_KW,
+    night_multiplier: float = DEFAULT_NIGHT_MULTIPLIER,
+    baseline_date: str | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, float | None, list[dict[str, object]]]:
+    """The same, read from the database and worked out now."""
     df = load_intervals_from_db(account_number=account_number, tz_name=tz_name)
     if df.empty:
         empty_summary = pd.DataFrame(
@@ -14912,6 +14963,17 @@ def create_web_app() -> Flask:
             emit_application_log("auth.account_limit_reached", scope=scope)
         return blocked
 
+    STAFF_CONFIRMATION_BLOCKED_MESSAGE = "Too many attempts. Wait 15 minutes, then try again."
+
+    def staff_confirmation_blocked(staff_user: dict[str, object]) -> bool:
+        """A signed-in team member is asked for their authenticator code or password again
+        before a sensitive change. Without a limit, someone at an unlocked screen (or with a
+        stolen session) could keep guessing. Every try counts, right or wrong."""
+        return account_limit_blocked(
+            "staff_confirmation", f"staff:{staff_user['id']}",
+            STAFF_CONFIRMATION_ATTEMPTS, STAFF_CONFIRMATION_WINDOW_SECONDS,
+        )
+
     def auth_limit_message(retry_after: int) -> str:
         minutes = max(1, (int(retry_after) + 59) // 60)
         return f"Too many sign-in attempts. Try again in {minutes} minute{'s' if minutes != 1 else ''}."
@@ -15080,6 +15142,25 @@ def create_web_app() -> Flask:
             log_handled_exception("commission.review_audit_failed", exc)
         return response
 
+    # Pages that carry a one-time link, a code box or a half-finished sign-in. A browser or a
+    # shared proxy must not keep a copy: the address or the page can hold a token that still works.
+    SIGN_IN_PAGE_ENDPOINTS = {
+        "login", "login_post", "login_token", "login_token_post",
+        "customer_login", "customer_login_post",
+        "staff_mfa_challenge", "staff_mfa_challenge_post",
+        "accept_staff_invite_route", "accept_staff_invite_post",
+        "forgot_password", "forgot_password_post",
+        "staff_forgot_password", "staff_forgot_password_post",
+        "staff_reset_password", "staff_reset_password_post",
+        "customer_forgot_password", "customer_forgot_password_post",
+        "customer_reset_password", "customer_reset_password_post",
+        "customer_verify_email", "customer_verify_email_post", "customer_verification_sent",
+        "first_run", "create_first_run_user",
+        "affiliate_sign_in", "affiliate_sign_in_submit", "affiliate_sign_in_code", "affiliate_sign_in_code_submit",
+        "affiliate_forgot", "affiliate_forgot_submit", "affiliate_setup", "affiliate_reset",
+        "sign_in_passkey_start", "sign_in_passkey_finish", "customer_passkey_start", "customer_passkey_finish",
+    }
+
     @app.after_request
     def add_security_headers(response):
         response.headers["X-Request-ID"] = str(getattr(g, "request_id", "") or uuid4().hex)
@@ -15104,6 +15185,8 @@ def create_web_app() -> Flask:
             + form_action,
         )
         if session.get("staff_user_id") or session.get("customer_user_id"):
+            response.headers["Cache-Control"] = "no-store, private"
+        elif request.endpoint in SIGN_IN_PAGE_ENDPOINTS and "no-store" not in response.headers.get("Cache-Control", ""):
             response.headers["Cache-Control"] = "no-store, private"
         elif request.endpoint == "static" and response.status_code in (200, 304) and request.path.lower().endswith(STATIC_LONG_CACHE_SUFFIXES):
             # Images and fonts change rarely; let browsers keep them for a week instead of re-checking each visit.
@@ -15174,9 +15257,9 @@ def create_web_app() -> Flask:
             return None
         session_auth_version = session.get("staff_auth_version")
         current_auth_version = int(staff_user.get("auth_version") or 1)
-        if session_auth_version is None:
-            session["staff_auth_version"] = current_auth_version
-        elif int(session_auth_version) != current_auth_version:
+        # Every sign-in writes the version. A session without one is not trusted with
+        # whatever the version is today: that would let it outlive a password change.
+        if not str(session_auth_version or "").isdigit() or int(session_auth_version) != current_auth_version:
             session.pop("staff_user_id", None)
             session.pop("staff_auth_version", None)
             return None
@@ -15193,9 +15276,7 @@ def create_web_app() -> Flask:
             return None
         session_auth_version = session.get("customer_auth_version")
         current_auth_version = int(customer_user.get("auth_version") or 1)
-        if session_auth_version is None:
-            session["customer_auth_version"] = current_auth_version
-        elif int(session_auth_version) != current_auth_version:
+        if not str(session_auth_version or "").isdigit() or int(session_auth_version) != current_auth_version:
             session.pop("customer_user_id", None)
             session.pop("customer_auth_version", None)
             return None
@@ -15349,7 +15430,32 @@ def create_web_app() -> Flask:
             return redirect(url_for("staff_security"))
         return None
 
+    def account_to_open_by_default() -> str | None:
+        """The home a signed-in person lands on when an address does not name one."""
+        staff_user = current_staff_user()
+        if staff_user is not None:
+            if get_staff_commission_access(int(staff_user["id"])) is not None:
+                allowed = list_commission_accounts(int(staff_user["id"]))
+                return str(allowed[0]["account_number"]) if allowed else None
+            return choose_staff_account_number(None)
+        customer_user = current_customer_user()
+        if customer_user is not None:
+            return choose_customer_account_number(str(customer_user["email"]), None)
+        return None
+
     def require_account_actor(account_number: str | None, api: bool = False, write: bool = False):
+        # A page opened without naming a home goes to the home this person would land on anyway,
+        # with the account in the address. The request that follows is checked exactly like any
+        # other, so this opens nothing that naming the account would not. Only pages are sent on:
+        # never data requests, and never anything that changes something.
+        if (
+            not api and not write and request.method == "GET" and request.endpoint
+            and not normalize_account_number(account_number) and not normalize_account_number(request.args.get("account_number"))
+        ):
+            chosen = account_to_open_by_default()
+            if chosen:
+                values = {**request.args.to_dict(flat=False), **(request.view_args or {}), "account_number": chosen}
+                return redirect(url_for(request.endpoint, **values))
         staff_user = current_staff_user()
         if staff_user is not None:
             commission_access = get_staff_commission_access(int(staff_user["id"]))
@@ -16423,6 +16529,11 @@ def create_web_app() -> Flask:
             "max_upload_mb": MAX_UPLOAD_BYTES // (1024 * 1024),
             "today_iso": ddate.today().isoformat(),
             "explained_days": lambda account: set(day_insight.labels_by_date(sys.modules[__name__], account)) if account and account.get("id") else set(),
+            "day_table": table_pages.days,
+            "spike_table": lambda analysis, args: table_pages.spikes(sys.modules[__name__], analysis, args),
+            "table_link": table_pages.link,
+            "table_sort_link": table_pages.sort_link,
+            "table_aria_sort": table_pages.aria_sort,
             "app_base_url": build_public_base_url(),
             "marketing_base_url": build_marketing_base_url(),
             "request_on_marketing_host": is_marketing_host(current_request_host()),
@@ -17669,6 +17780,14 @@ def create_web_app() -> Flask:
         customer_user = require_customer_user()
         if not isinstance(customer_user, dict):
             return customer_user
+        # The whole archive is built in memory, so one sign-in may not ask for it over and over.
+        export_limit = consume_rate_limit(
+            "customer_data_export", f"customer:{customer_user['id']}",
+            CUSTOMER_DATA_EXPORT_LIMIT, CUSTOMER_DATA_EXPORT_WINDOW_SECONDS,
+        )
+        if not export_limit["allowed"]:
+            flash("You have downloaded your data several times in the last few minutes. Please wait a little, then try again.")
+            return redirect(url_for("customer_data_requests_page"))
         archive, account_count = build_customer_data_archive(customer_user)
         record_audit_event(
             "customer.data_exported",
@@ -18134,6 +18253,22 @@ def create_web_app() -> Flask:
     @app.post("/login/passkey/start")
     def sign_in_passkey_start():
         email = request.form.get("email", "")
+        # Counted before the email is looked at, and the same for every email, so the
+        # limit says nothing about which addresses have an account.
+        by_address = consume_rate_limit(
+            "passkey_start_address", request.remote_addr or "unknown",
+            PASSKEY_START_LIMIT_PER_ADDRESS, PASSKEY_START_WINDOW_SECONDS,
+        )
+        by_email = consume_rate_limit(
+            "passkey_start_email", email.strip().lower() or "blank",
+            PASSKEY_START_LIMIT_PER_EMAIL, PASSKEY_START_WINDOW_SECONDS,
+        )
+        if not (by_address["allowed"] and by_email["allowed"]):
+            emit_application_log("auth.passkey_start_limited")
+            retry_after = max(int(by_address["retry_after"]), int(by_email["retry_after"]), 1)
+            response = jsonify({"error": auth_limit_message(retry_after)})
+            response.headers["Retry-After"] = str(retry_after)
+            return response, 429
         resolved = resolve_passkey_login(email)
         if resolved is None:
             # Answer exactly like a real challenge so this endpoint cannot be used to
@@ -18345,6 +18480,9 @@ def create_web_app() -> Flask:
         staff_user = require_staff_user()
         if not isinstance(staff_user, dict):
             return staff_user
+        if staff_confirmation_blocked(staff_user):
+            flash(STAFF_CONFIRMATION_BLOCKED_MESSAGE)
+            return redirect(url_for("staff_security"))
         try:
             result = regenerate_staff_mfa_recovery_codes(
                 int(staff_user["id"]),
@@ -18376,6 +18514,9 @@ def create_web_app() -> Flask:
             return staff_user
         if staff_mfa_required():
             flash("Authenticator protection is required for commission access.")
+            return redirect(url_for("staff_security"))
+        if staff_confirmation_blocked(staff_user):
+            flash(STAFF_CONFIRMATION_BLOCKED_MESSAGE)
             return redirect(url_for("staff_security"))
         try:
             updated_user = disable_staff_mfa(
@@ -19682,6 +19823,9 @@ def create_web_app() -> Flask:
         staff_user = require_commissioner()
         if not isinstance(staff_user, dict):
             return staff_user
+        if staff_confirmation_blocked(staff_user):
+            flash(STAFF_CONFIRMATION_BLOCKED_MESSAGE)
+            return redirect(url_for("data_requests_page"))
         if not verify_staff_password(int(staff_user["id"]), request.form.get("password")):
             flash("That password did not work.")
             return redirect(url_for("data_requests_page"))
@@ -19825,7 +19969,7 @@ def create_web_app() -> Flask:
             '<?xml version="1.0" encoding="UTF-8"?>',
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
         ]
-        xml_lines.extend(f"  <url><loc>{url}</loc></url>" for url in urls)
+        xml_lines.extend(f"  <url><loc>{xml_escape(url)}</loc></url>" for url in urls)
         xml_lines.append("</urlset>")
         return app.response_class("\n".join(xml_lines) + "\n", mimetype="application/xml")
 
@@ -20493,6 +20637,20 @@ def create_web_app() -> Flask:
         statement = str(payload.get("statement") or "").strip()
         if not statement:
             return jsonify({"error": "Tell me about the equipment, appliances, and changes in the home."}), 400
+        if len(statement) > EQUIPMENT_PROPOSAL_MAX_STATEMENT_CHARS:
+            return jsonify(
+                {"error": f"Please keep the description under {EQUIPMENT_PROPOSAL_MAX_STATEMENT_CHARS} characters."}
+            ), 400
+        proposal_limit = consume_rate_limit(
+            "equipment_proposal",
+            f"{actor.get('kind')}:{actor['user']['id']}",
+            EQUIPMENT_PROPOSAL_RATE_LIMIT,
+            EQUIPMENT_PROPOSAL_RATE_WINDOW_SECONDS,
+        )
+        if not proposal_limit["allowed"]:
+            response = jsonify({"error": "You have sent a lot of descriptions recently. Please try again later."})
+            response.headers["Retry-After"] = str(proposal_limit["retry_after"])
+            return response, 429
         try:
             proposal = extract_equipment_proposal(statement)
         except Exception:
