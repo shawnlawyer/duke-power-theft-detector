@@ -1360,7 +1360,7 @@
       try {
         const response = await fetch(assistant.dataset.apiUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": assistant.dataset.csrf || "" },
           body: JSON.stringify({ account_number: assistant.dataset.accountNumber, question, date: assistantDate?.value || null }),
         });
         const payload = await response.json();
@@ -1485,7 +1485,7 @@
       try {
         const response = await fetch(onboarding.dataset.proposalUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": onboarding.dataset.csrf || "" },
           body: JSON.stringify({ account_number: onboarding.dataset.accountNumber, statement }),
         });
         const payload = await response.json();
@@ -1508,7 +1508,7 @@
       try {
         const response = await fetch(onboarding.dataset.confirmUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": onboarding.dataset.csrf || "" },
           body: JSON.stringify({ account_number: onboarding.dataset.accountNumber, proposal }),
         });
         const payload = await response.json();

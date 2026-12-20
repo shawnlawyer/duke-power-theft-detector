@@ -19,3 +19,14 @@ _to_delete/
 
 # Separate service with its own image
 voice/
+
+# Secrets never go into an image, whatever the file is called. The two example
+# files hold placeholders only and are read by the tests that run inside the image.
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.omen.example
+!deploy/ec2/.env.production.example
+*.pem
+*.key
